@@ -1460,10 +1460,21 @@ def test_union_against_its_parts(g, first, second, data, all_rows, limit):
                                                          engine=engine))
         assert list(zip(*projection.table(None, False)[0])) == rows, (text, engine)
         assert projection.count()[0] == len(rows), (text, engine)
-    # with UNION ALL, limit= is passed to each query, where it stops the search before the
-    # aggregation and ORDER BY
-    if limit is not None and (not all_rows or first_plain and second_plain):
+    # with UNION, limit= cuts the table after the repeated rows are dropped
+    if limit is not None and not all_rows:
         assert g.match(text, params=params, limit=limit).rows() == rows[:limit], text
+    # with UNION ALL, each query searches for the rows still needed, where limit= stops the
+    # search before the aggregation and ORDER BY. A search stopped early gives the rows it
+    # found, sorted, which aren't always those that sort first: on an undirected graph, a
+    # node's edges from it come before those to it
+    if limit is not None and all_rows and first_plain and second_plain:
+        found = g.match(first, params=params, limit=limit).rows()
+        found += [row[::-1] for row in
+                  g.match(second, params=params, limit=limit - len(found)).rows()]
+        limited = g.match(text, params=params, limit=limit).rows()
+        assert limited == found, text
+        assert len(limited) == min(limit, len(rows)), text
+        assert not Counter(limited) - Counter(rows), text
 
 
 _CELLS = st.one_of(
