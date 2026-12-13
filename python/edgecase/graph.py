@@ -3412,44 +3412,54 @@ class Graph:
         graph.get_node_df()
         ```
 
-        ### Entities from several chunks
+        ### Entities from the text units
 
-        A language model reading *A Christmas Carol* a chunk at a time writes out the characters
-        in each one, with a short description. The same characters come back chunk after chunk:
-
-        ```{python}
-        found = pl.DataFrame(
-            {
-                "label": [
-                    "Scrooge", "Marley", "Marley", "Scrooge",
-                    "Bob Cratchit", "Scrooge", "Tiny Tim",
-                ],
-                "description": [
-                    "A miserly moneylender", "Scrooge's late partner",
-                    "A ghost in chains", "Visited by Marley's ghost",
-                    "Scrooge's clerk", "Bob's employer", "Bob's ill son",
-                ],
-                "chunk": ["c1", "c1", "c2", "c2", "c3", "c3", "c3"],
-                "mentions": [1] * 7,
-            }
-        )
-
-        carol = ec.Graph(directed=True).upsert_nodes(
-            found,
-            type="PERSON",
-            combine={"description": "append", "chunk": "union", "mentions": "sum"},
-        )
-        carol.get_node_df()
-        ```
-
-        Each character is one node. Scrooge's three descriptions wait in a list, ready to be
-        summarized into one, and his chunks show where in the book to look for him. Sized by
-        their mentions, the characters show who the chunks so far are about (the relationships
-        between them come with `upsert_edges()`):
+        `christmas_carol_extraction()` holds what a language model wrote reading *A Christmas
+        Carol* a text unit at a time, including 328 records of the entities in each text unit,
+        with a type and a description. Most entities come up in more than one:
 
         ```{python}
-        carol.plot(size_by="mentions", label_by="label", seed=1)
+        found = ec.christmas_carol_extraction()["entities"]
+        found.head(3)
         ```
+
+        Upserted by title, the records of an entity make one node. Each record adds 1 to its
+        `frequency`, its descriptions and text units are put together in lists, and `"keep"`
+        gives it the type of its first record (the model called `SPIRITS` a person once and an
+        event once):
+
+        ```{python}
+        carol = ec.Graph().upsert_nodes(
+            found.select(
+                pl.col("title").alias("label"),
+                "type",
+                pl.col("description").alias("descriptions"),
+                pl.col("text_unit_id").alias("text_unit_ids"),
+                frequency=1,
+            ),
+            combine={
+                "type": "keep",
+                "frequency": "sum",
+                "descriptions": "union",
+                "text_unit_ids": "union",
+            },
+        )
+
+        (
+            carol.get_node_df()
+            .select(
+                "label", "type", "frequency",
+                pl.col("descriptions", "text_unit_ids").list.len(),
+            )
+            .sort("frequency", "label", descending=[True, False])
+            .head(5)
+        )
+        ```
+
+        The 328 records make 179 nodes, those of `christmas_carol()`, which also has a summary
+        of each list of descriptions, written by the model (`upsert_edges()` makes its edges).
+        Scrooge is in 36 of the 38 text units, and a few of them gave him more than one record,
+        which makes 41.
         """
         policy = _combine_lookup(combine)
         if isinstance(nodes, pl.DataFrame):
@@ -3672,39 +3682,58 @@ class Graph:
         by_kind.get_edge_df(labels=True)
         ```
 
-        ### Relationships from several chunks
+        ### Relationships from the text units
 
-        A language model reading *A Christmas Carol* a chunk at a time writes out the
-        relationships between characters it finds in each one. Some come back from several
-        chunks. Upserting them with a weight of 1 each, summed, counts how often each was found,
-        and `"union"` keeps the chunks:
+        `christmas_carol_extraction()` holds what a language model wrote reading *A Christmas
+        Carol* a text unit at a time, including 491 relationships between the entities in each
+        text unit, each with the strength the model gave it, out of 10, as its `weight`. Bob
+        Cratchit and Tiny Tim come up in six text units:
 
         ```{python}
-        found = [
-            ("Marley", "Scrooge", "PARTNER_OF", "c1"),
-            ("Scrooge", "Fred", "UNCLE_OF", "c1"),
-            ("Marley", "Scrooge", "WARNS", "c2"),
-            ("Scrooge", "Bob Cratchit", "EMPLOYS", "c3"),
-            ("Bob Cratchit", "Tiny Tim", "FATHER_OF", "c3"),
-            ("Scrooge", "Bob Cratchit", "EMPLOYS", "c4"),
-            ("Scrooge", "Fred", "UNCLE_OF", "c5"),
-            ("Bob Cratchit", "Tiny Tim", "FATHER_OF", "c5"),
-            ("Scrooge", "Tiny Tim", "HELPS", "c5"),
-        ]
+        import polars as pl
 
-        carol = ec.Graph(directed=True).upsert_edges(
-            [(s, t, 1, {"rel": rel, "chunks": c}) for s, t, rel, c in found],
-            combine={"weight": "sum", "chunks": "union"},
-            auto_create_nodes=True,
+        found = ec.christmas_carol_extraction()["relationships"]
+        pair = ["BOB CRATCHIT", "TINY TIM"]
+
+        (
+            found
+            .filter(pl.col("source").is_in(pair) & pl.col("target").is_in(pair))
+            .select("text_unit_id", "source", "target", "weight")
         )
-        carol.get_edge_df(labels=True)
         ```
 
-        The nine relationships make six edges. Marley's two, as partner and as warning ghost,
-        stay apart, since their `rel` differs, and the three found twice are drawn thicker:
+        The model gives its relationships no type, so `key=("source", "target")` makes all of
+        them between two entities one edge, either way round in an undirected graph. Their
+        weights add up to the edge's strength, and their descriptions and text units are put
+        together in lists:
 
         ```{python}
-        carol.plot(edge_width_by="weight", label_by="label", seed=1)
+        carol = ec.Graph().upsert_edges(
+            found.select(
+                "source", "target", "weight",
+                pl.col("description").alias("descriptions"),
+                pl.col("text_unit_id").alias("text_unit_ids"),
+            ),
+            key=("source", "target"),
+            combine={"weight": "sum", "descriptions": "union", "text_unit_ids": "union"},
+            auto_create_nodes=True,
+        )
+        carol.count_nodes(), carol.count_edges()
+        ```
+
+        The 491 relationships make 377 edges, those of `christmas_carol()`, between 175 of its
+        179 entities (the other four have no relationships, and come in with `upsert_nodes()`).
+        Bob Cratchit and Tiny Tim's six weights add up to 56, the fourth strongest edge:
+
+        ```{python}
+        (
+            carol.get_edge_df(labels=True)
+            .select(
+                "source", "target", "weight", pl.col("text_unit_ids").list.len()
+            )
+            .sort("weight", "source", "target", descending=[True, False, False])
+            .head(5)
+        )
         ```
         """
         policy = _combine_lookup(combine)
@@ -3998,45 +4027,64 @@ class Graph:
         names.get_edge_df(labels=True)
         ```
 
-        ### One Scrooge, not three
+        ### Scrooge's nephew, under three names
 
-        A language model reading *A Christmas Carol* a chunk at a time names Scrooge in three
-        ways, and each name becomes a node of its own:
+        `christmas_carol()` is a knowledge graph that a language model made from *A Christmas
+        Carol*, reading the book a text unit at a time, and it called Scrooge's nephew whatever
+        each text unit called him. He is mostly `SCROOGE'S NEPHEW` in the early staves and
+        `FRED` in the later ones, and once `MR. SCROOGE'S NEPHEW`, and each name is a node of
+        its own:
 
         ```{python}
-        found = [
-            ("Marley", "Scrooge", "PARTNER_OF", "c1"),
-            ("Ebenezer Scrooge", "Bob Cratchit", "EMPLOYS", "c1"),
-            ("Mr. Scrooge", "Bob Cratchit", "EMPLOYS", "c2"),
-            ("Scrooge", "Fred", "UNCLE_OF", "c3"),
-            ("Bob Cratchit", "Tiny Tim", "FATHER_OF", "c3"),
-            ("Mr. Scrooge", "Fred", "UNCLE_OF", "c4"),
-            ("Scrooge", "Tiny Tim", "HELPS", "c5"),
-        ]
-        policies = {"weight": "sum", "chunks": "union"}
+        import polars as pl
 
-        carol = ec.Graph(directed=True).upsert_edges(
-            [(s, t, 1, {"rel": rel, "chunks": c}) for s, t, rel, c in found],
-            combine=policies,
-            auto_create_nodes=True,
+        carol = ec.christmas_carol()
+        names = ["FRED", "SCROOGE'S NEPHEW", "MR. SCROOGE'S NEPHEW"]
+
+        (
+            carol.get_node_df()
+            .filter(pl.col("label").is_in(names))
+            .select(
+                "label", "frequency", "degree",
+                pl.col("text_unit_ids").list.join(", "),
+            )
         )
-        carol.count_nodes(), carol.count_edges()
         ```
 
-        Merging the three names leaves the plain "Scrooge", which has the most edges. Each
-        relationship found under two names is now one edge, found twice and in both chunks:
+        Each node's `frequency` counts the records the model wrote for it, and each edge's
+        `weight` adds up the strengths it gave a relationship, so both are summed, while the
+        lists of text units and of descriptions are put together. `FRED` has the most edges
+        and survives, keeping his summary `description` by the default `"keep"`:
 
         ```{python}
         carol.merge_nodes(
-            ["Scrooge", "Ebenezer Scrooge", "Mr. Scrooge"], combine=policies
+            names,
+            combine={
+                "frequency": "sum",
+                "weight": "sum",
+                "text_unit_ids": "union",
+                "descriptions": "union",
+            },
         )
-        carol.get_edge_df(labels=True)
+
+        (
+            carol.get_edge_df(labels=True)
+            .filter((pl.col("source") == "FRED") | (pl.col("target") == "FRED"))
+            .select("source", "target", "weight")
+            .sort("weight", "source", "target", descending=[True, False, False])
+            .head(3)
+        )
         ```
 
-        The relationships found twice are drawn thicker:
+        The graph has 177 nodes and 374 edges now, two nodes and three edges fewer. Scrooge knew
+        his nephew under all three names, and the three edges between them are one of weight 62,
+        the third strongest of Scrooge's ties. The nephew's neighborhood, with the thicker edges
+        the stronger ties, has his family and his Christmas party in it:
 
         ```{python}
-        carol.plot(edge_width_by="weight", label_by="label", seed=1)
+        carol.ego_graph("FRED", weighted=False).plot(
+            edge_width_by="weight", label_by="label", seed=2
+        )
         ```
 
         [Transforming graphs](../user-guide/transforming.qmd#merging-nodes) compares the methods
@@ -4357,33 +4405,52 @@ class Graph:
 
         ### Tidying a language model's names
 
-        A model extracting relationships from *A Christmas Carol* a chunk at a time doesn't
-        always write a name the same way:
+        `christmas_carol()` is a knowledge graph that a language model made from *A Christmas
+        Carol*, reading the book a text unit at a time, and the model didn't always write a name
+        the same way. No two names are the same once case is folded, but six pairs are close:
 
         ```{python}
-        found = [
-            ("Scrooge", "Bob Cratchit", "EMPLOYS"),
-            ("scrooge", "Fred", "UNCLE_OF"),
-            ("Bob Cratchitt", "Tiny Tim", "FATHER_OF"),
-            ("Bob Cratchit", "Mrs. Cratchit", "MARRIED_TO"),
-            ("Tiny  Tim", "Mrs. Cratchit", "SON_OF"),
-            ("Marley", "Scrooge", "PARTNER_OF"),
-        ]
-        carol = ec.Graph(directed=True).upsert_edges(
-            [(s, t, 1, {"rel": rel}) for s, t, rel in found],
-            auto_create_nodes=True,
+        carol = ec.christmas_carol()
+
+        pairs = carol.find_duplicate_nodes("fuzzy")
+        pairs
+        ```
+
+        A score only says that two names look alike, so the pairs need reading, and here half
+        of them are wrong. Mr. and Mrs. Fezziwig are husband and wife, Christmas Past is
+        Scrooge's and the Christmas party is Fred's, and the `SPIRITS` are all three spirits
+        at once. The other three are one entity each: the firm of Scrooge and Marley, the last
+        of the spirits with and without "the", and the Royal Exchange, which Dickens calls
+        "'Change". The rows of those three give the groups to merge:
+
+        ```{python}
+        same = pairs[[1, 2, 4]]
+
+        carol.merge_nodes(
+            same.select("id_1", "id_2").rows(),
+            combine={
+                "frequency": "sum",
+                "weight": "sum",
+                "text_unit_ids": "union",
+                "descriptions": "union",
+            },
         )
+        carol.count_nodes(), carol.count_edges()
+        ```
+
+        The graph has three nodes and four edges fewer: Scrooge had an edge to both names of
+        each of the three, and Marley to both names of the firm. The pairs that are left are
+        the three that aren't duplicates:
+
+        ```{python}
         carol.find_duplicate_nodes("fuzzy")
         ```
 
-        The three pairs look right, so their groups go to `merge_nodes()` in one call. Each
-        group keeps its most connected name, and "Mrs. Cratchit", four edits from "Bob
-        Cratchit", stays apart:
-
-        ```{python}
-        carol.merge_nodes(carol.find_duplicate_nodes("fuzzy", groups=True))
-        carol.plot(label_by="label", seed=1)
-        ```
+        Some of the duplicates aren't spelled alike. `SCROOGE` and `EBENEZER SCROOGE` score
+        0.4375, the same as `SCROOGE` and `SCROOGE'S NEPHEW`, so no threshold takes the one pair
+        without the other. What sets them apart is what their descriptions say, which vectors of
+        the descriptions compare, with `method="vector"`. Or a group can be written by hand, as
+        for the three names of Scrooge's nephew in `merge_nodes()`.
 
         [Transforming graphs](../user-guide/transforming.qmd#merging-nodes) shows the other
         methods that merge nodes.
@@ -36626,6 +36693,35 @@ class Graph:
         schema["patterns"]
         ```
 
+        ### The schema of a knowledge graph
+
+        `christmas_carol(text_units=True)` is a knowledge graph of *A Christmas Carol* that a
+        language model made, with the text units it read the book in as nodes too. Its schema
+        is what a query about it needs to know. The entities' labels are the types the model
+        gave them, and the text units are `TextUnit` nodes. With `sample=0` the schema keeps no
+        values, which here would be the model's long descriptions:
+
+        ```{python}
+        carol = ec.christmas_carol(text_units=True)
+        schema = carol.get_schema(sample=0)
+
+        {label: info["count"] for label, info in schema["nodes"].items()}
+        ```
+
+        The model gives the relationships it finds no type, so they're under `None`. Only the
+        edges from each text unit to the entities found in it have one, `MENTIONS`:
+
+        ```{python}
+        {rel: info["count"] for rel, info in schema["relationships"].items()}
+        ```
+
+        The patterns show that half the relationships join two people, and that over two thirds
+        of the mentions are of people:
+
+        ```{python}
+        schema["patterns"][:4]
+        ```
+
         ### Labels hiding in a property
 
         `payments()` is a month of payments between 18 accounts at a made-up bank. Its nodes
@@ -37029,30 +37125,40 @@ class Graph:
 
         ### Keeping to a budget
 
-        `les_miserables()` has 77 characters and 254 edges, which join characters who appear
-        in the same chapters, weighted by how many. Its tables take over 2,000 tokens. With a
-        budget of 200, the context holds the most connected characters and the edges among
-        them:
+        `christmas_carol()` is a knowledge graph of *A Christmas Carol* that a language model
+        made, with 179 entities and 377 relationships. Each has a `description` that the model
+        summarized from everything it found about it, and these are long, so the whole graph's
+        tables take about 50,000 tokens:
 
         ```{python}
-        lesmis = ec.les_miserables()
-        context = lesmis.to_context(max_tokens=200)
-        print(context)
+        carol = ec.christmas_carol()
+        carol.to_context().tokens
         ```
 
-        The context is a string that also says what it holds:
+        With a budget of 8,000 tokens, the context holds only the most connected entities and
+        the relationships among them. The context is a string that also says what it holds:
 
         ```{python}
+        context = carol.to_context(max_tokens=8000)
         context.tokens, context.truncated, len(context.node_ids), len(context.edge_ids)
         ```
 
-        A context goes into a prompt as any string does. Here the characters are ranked by
-        PageRank instead, the weights follow the triples, and the budget is counted in words,
-        as a stand-in for a tokenizer:
+        Five entities fit, and the nine relationships among them. Scrooge comes first, with
+        the most relationships, and his description alone takes nearly 800 tokens:
 
         ```{python}
-        lesmis.pagerank()
-        context = lesmis.to_context(
+        print(context[:600])
+        ```
+
+        Triples leave the descriptions out. A context goes into a prompt as any string does, and
+        here it's Tiny Tim's neighborhood that goes in, ranked by PageRank, with the strength
+        the model gave each relationship after its triple. The model gives its relationships no
+        type, so each is `related to`. The budget is counted in words, as a stand-in for a
+        tokenizer:
+
+        ```{python}
+        tim = carol.ego_graph("TINY TIM", weighted=False).pagerank()
+        context = tim.to_context(
             "triples",
             max_tokens=60,
             edge_attrs="weight",
@@ -37062,7 +37168,7 @@ class Graph:
         prompt = (
             "Answer the question using only these relationships.\\n"
             f"{context}\\n"
-            "Question: Who shares the most chapters with Valjean?"
+            "Question: Who is closest to Tiny Tim?"
         )
         print(prompt)
         ```
@@ -54284,13 +54390,14 @@ class Graph:
         ### How large communities may be
 
         GraphRAG writes a report on each community, so `max_cluster_size=` sets how much a report
-        covers. In *Les Misérables*, the smaller it is, the more levels it takes and the more
-        communities there are:
+        covers. `christmas_carol()` is a knowledge graph of *A Christmas Carol* made as GraphRAG
+        makes one, with 179 entities, and the smaller the limit, the more levels it takes and
+        the more communities there are:
 
         ```{python}
         import polars as pl
 
-        miserables = ec.les_miserables()
+        carol = ec.christmas_carol()
 
         pl.DataFrame([
             {
@@ -54300,33 +54407,41 @@ class Graph:
                 "largest_final": table.filter(pl.col("children").list.len() == 0)["size"].max(),
             }
             for size in [40, 20, 10, 5]
-            for table in [miserables.cmty_leiden_hierarchical(max_cluster_size=size, seed=1)]
+            for table in [carol.cmty_leiden_hierarchical(max_cluster_size=size, seed=1)]
         ])
         ```
 
         The limit isn't a guarantee: a final community can be larger than it, when Leiden finds
-        no better split of it than the whole.
+        no better split of it than the whole. Here it's the community of Scrooge and 25 of the
+        entities around him, which stays whole at every limit from 20 down.
 
         ### From a community to its parts
 
-        The `parent` and `children` columns link the levels. With labels in place of IDs, the
-        largest community of level 0 and the communities it splits into:
+        The `parent` and `children` columns link the levels. With labels in place of IDs, Tiny
+        Tim's community at level 0 and the communities it splits into:
 
         ```{python}
-        table = miserables.cmty_leiden_hierarchical(max_cluster_size=10, seed=1)
-        names = dict(miserables.get_node_df().select("id", "label").iter_rows())
-
-        largest = table.filter(pl.col("level") == 0).sort("size", descending=True)
-        top = largest["community"][0]
+        table = carol.cmty_leiden_hierarchical(max_cluster_size=10, seed=1)
+        names = dict(carol.get_node_df().select("id", "label").iter_rows())
+        top = carol.get_node("TINY TIM").attributes["communities"][0]
 
         (
             table.filter((pl.col("community") == top) | (pl.col("parent") == top))
             .with_columns(
-                pl.col("node_ids").list.eval(pl.element().replace_strict(names)).alias("members")
+                pl.col("node_ids")
+                .list.eval(pl.element().replace_strict(names))
+                .list.join(", ")
+                .alias("members")
             )
             .select("community", "level", "parent", "size", "members")
         )
         ```
+
+        The Cratchits' Christmas is one community of 19, which splits into three. One is the
+        dinner, with the goose and the pudding, and one is the family around Tiny Tim. The
+        third is the Cratchit children under their full names, apart from the `MARTHA` and
+        `PETER` of the second: the model's duplicate names (see `find_duplicate_nodes()`) shape
+        the communities as well.
         """
         if (
             isinstance(max_cluster_size, bool)
