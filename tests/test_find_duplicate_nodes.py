@@ -386,3 +386,54 @@ class TestAgainstBruteForce:
                 alike.setdefault((_normal(name), kind if same_type else None), []).append(node_id)
         groups = sorted(members for members in alike.values() if len(members) > 1)
         assert g.find_duplicate_nodes(by="name", same_type=same_type, groups=True) == groups
+
+
+class TestExamples:
+    """The numbers quoted in the docstring's example on christmas_carol()."""
+
+    def test_tidying_a_language_models_names(self):
+        carol = ec.christmas_carol()
+        assert carol.find_duplicate_nodes().height == 0
+        pairs = carol.find_duplicate_nodes("fuzzy")
+        assert pairs.with_columns(pl.col("score").round(6)).rows() == [
+            (67, 80, "MRS. FEZZIWIG", "MR. FEZZIWIG", 0.923077),
+            (3, 14, "SCROOGE AND MARLEY", "SCROOGE AND MARLEY'S", 0.9),
+            (138, 167, "GHOST OF CHRISTMAS YET TO COME", "THE GHOST OF CHRISTMAS YET TO COME",
+             0.882353),
+            (125, 127, "CHRISTMAS PAST", "CHRISTMAS PARTY", 0.866667),
+            (6, 139, "CHANGE", "'CHANGE", 0.857143),
+            (46, 173, "SPIRIT", "SPIRITS", 0.857143),
+        ]  # fmt: skip
+
+        # Each merge loses an edge for each neighbor the two names share
+        same = pairs[[1, 2, 4]]
+        edges = carol.get_edge_df(labels=True).select("source", "target").rows()
+
+        def neighbors(label):
+            return {t if s == label else s for s, t in edges if label in (s, t)}
+
+        shared = []
+        for a, b in same.select("label_1", "label_2").rows():
+            shared += sorted(neighbors(a) & neighbors(b))
+        assert shared == ["MARLEY", "SCROOGE", "SCROOGE", "SCROOGE"]
+
+        carol.merge_nodes(
+            same.select("id_1", "id_2").rows(),
+            combine={
+                "frequency": "sum",
+                "weight": "sum",
+                "text_unit_ids": "union",
+                "descriptions": "union",
+            },
+        )
+        assert (carol.count_nodes(), carol.count_edges()) == (176, 373)
+        left = carol.find_duplicate_nodes("fuzzy").select("label_1", "label_2").rows()
+        assert left == [
+            ("MRS. FEZZIWIG", "MR. FEZZIWIG"),
+            ("CHRISTMAS PAST", "CHRISTMAS PARTY"),
+            ("SPIRIT", "SPIRITS"),
+        ]
+
+        loose = ec.christmas_carol().find_duplicate_nodes("fuzzy", threshold=0.4)
+        scores = dict(loose.filter(label_1="SCROOGE").select("label_2", "score").rows())
+        assert scores["EBENEZER SCROOGE"] == scores["SCROOGE'S NEPHEW"] == 0.4375

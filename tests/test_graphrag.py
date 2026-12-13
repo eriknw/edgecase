@@ -683,3 +683,106 @@ class TestAgainstBruteForce:
         written = ec.to_graphrag(again)
         for name in ("entities", "relationships"):
             assert written[name].equals(tables[name])
+
+
+class TestExamples:
+    """The numbers quoted in the docstrings' examples on christmas_carol()."""
+
+    def test_an_output_directory_with_its_text_units(self, tmp_path):
+        ec.to_graphrag(ec.christmas_carol(text_units=True), tmp_path)
+        carol, rest = ec.from_graphrag(tmp_path, text_units=True)
+        assert rest == {}
+        assert (carol.count_nodes(), carol.count_edges()) == (217, 688)
+        nodes = carol.get_node_df()
+        assert nodes.filter(type="TextUnit").height == 38
+        assert carol.get_edge_df().filter(rel="MENTIONS").height == 311
+
+        unit = carol.get_node("c33").attributes
+        assert unit["stave"] == 4
+        assert "Caroline" in unit["text"] and "creditor" in unit["text"]
+        assert "poor Tiny Tim" in unit["text"]
+        ego = carol.ego_graph("c33", weighted=False)
+        assert (ego.count_nodes(), ego.count_edges()) == (11, 27)
+        assert set(ego.get_node_df()["label"]) == {
+            "c33", "SCROOGE", "GHOST", "BOB CRATCHIT", "MRS. CRATCHIT", "TINY TIM", "PETER",
+            "CAROLINE", "MR. SCROOGE'S NEPHEW", "CRATCHIT'S WIFE", "SUNDAY",
+        }  # fmt: skip
+
+    def test_merging_duplicate_entities_before_graphrag_searches(self, tmp_path):
+        ec.to_graphrag(ec.christmas_carol(text_units=True), tmp_path)
+        marley = ["JACOB MARLEY", "MARLEY"]
+
+        def entities():
+            return (
+                pl.read_parquet(tmp_path / "entities.parquet")
+                .filter(pl.col("title").is_in(marley))
+                .select(
+                    "id",
+                    "title",
+                    "frequency",
+                    "degree",
+                    pl.col("text_unit_ids").list.sort().list.join(", "),
+                )
+            )
+
+        before = entities()
+        assert before.drop("id").rows() == [
+            ("MARLEY", 4, 4, "c01, c03, c05"),
+            ("JACOB MARLEY", 9, 8, "c06, c07, c08, c18, c26, c28, c36"),
+        ]
+        ids = dict(before.select("title", "id").rows())
+
+        graph, rest = ec.from_graphrag(tmp_path)
+        assert list(rest) == ["text_units"]
+        graph.merge_nodes(
+            marley,
+            combine={
+                "description": "append",
+                "descriptions": "union",
+                "text_unit_ids": "union",
+                "frequency": "sum",
+                "weight": "sum",
+            },
+        )
+        ec.to_graphrag(graph, tmp_path, tables=rest)
+
+        after = entities()
+        assert after.rows() == [
+            (
+                ids["JACOB MARLEY"],
+                "JACOB MARLEY",
+                13,
+                11,
+                "c01, c03, c05, c06, c07, c08, c18, c26, c28, c36",
+            )
+        ]
+        # Both summaries, joined by a line break
+        written = pl.read_parquet(tmp_path / "entities.parquet")
+        summaries = dict(ec.christmas_carol().get_node_df().select("label", "description").rows())
+        assert written.filter(title="JACOB MARLEY")["description"][0] == (
+            summaries["JACOB MARLEY"] + "\n" + summaries["MARLEY"]
+        )
+        units = pl.read_parquet(tmp_path / "text_units.parquet")
+        c01 = units.filter(id="c01")["entity_ids"][0].to_list()
+        assert ids["JACOB MARLEY"] in c01 and ids["MARLEY"] not in c01
+
+        relationships = pl.read_parquet(tmp_path / "relationships.parquet")
+        scrooge = (pl.col("source") == "SCROOGE") | (pl.col("target") == "SCROOGE")
+        top = (
+            relationships.filter(scrooge)
+            .sort("weight", "source", "target", descending=[True, False, False])
+            .select("source", "target", "weight")
+            .head(3)
+        )
+        assert top.rows() == [
+            ("SCROOGE", "JACOB MARLEY", 111.0),
+            ("SCROOGE", "GHOST", 79.0),
+            ("SCROOGE", "CHRISTMAS", 57.0),
+        ]
+        assert relationships["weight"].max() == 111.0
+        # Before the merge, Scrooge's edges to the two names
+        book = ec.christmas_carol().get_edge_df(labels=True)
+        named = pl.col("source").is_in(marley) | pl.col("target").is_in(marley)
+        to_marley = book.filter(scrooge & named)
+        assert sorted(to_marley["weight"].to_list()) == [37, 74]
+        assert book["weight"].max() == 79

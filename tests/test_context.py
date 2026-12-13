@@ -476,3 +476,34 @@ class TestContext:
         context = ec.Context("text", [1], [2], 1, True)
         assert context == "text" and context.node_ids == [1] and context.truncated
         assert ec.Context() == "" and ec.Context().node_ids == []
+
+
+class TestExamples:
+    """The numbers quoted in the docstring's example on christmas_carol()."""
+
+    def test_keeping_to_a_budget(self):
+        carol = ec.christmas_carol()
+        assert carol.to_context().tokens == 50298
+        context = carol.to_context(max_tokens=8000)
+        assert (context.tokens, context.truncated) == (6666, True)
+        assert (len(context.node_ids), len(context.edge_ids)) == (5, 9)
+        assert context.node_ids[0] == carol.get_id_from_label("SCROOGE")
+        assert context.startswith("-----Entities-----\n")
+        assert 700 < estimate_tokens(carol.get_node("SCROOGE").attributes["description"]) < 800
+
+        tim = carol.ego_graph("TINY TIM", weighted=False).pagerank()
+        context = tim.to_context(
+            "triples",
+            max_tokens=60,
+            edge_attrs="weight",
+            rank_by="pagerank",
+            count_tokens=lambda s: len(s.split()),
+        )
+        assert context.split("\n") == [
+            "(SCROOGE, related to, TINY TIM) {weight: 36.0}",
+            "(BOB CRATCHIT, related to, TINY TIM) {weight: 56.0}",
+            "(SCROOGE, related to, BOB CRATCHIT) {weight: 32.0}",
+            "(MRS. CRATCHIT, related to, TINY TIM) {weight: 43.0}",
+            "(SCROOGE, related to, MRS. CRATCHIT) {weight: 11.0}",
+            "(BOB CRATCHIT, related to, MRS. CRATCHIT) {weight: 35.0}",
+        ]

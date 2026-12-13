@@ -449,3 +449,44 @@ class TestAgainstGraspologic:
                     (level, parent, "".join(sorted(names[n] for n in nodes)))
                     for level, parent, nodes in table.select("level", "parent", "node_ids").rows()
                 ] == expected
+
+
+class TestExamples:
+    """The numbers quoted in the docstring's examples on christmas_carol()."""
+
+    def test_how_large_communities_may_be(self):
+        carol = ec.christmas_carol()
+        scrooge = carol.get_id_from_label("SCROOGE")
+        rows, largest = [], {}
+        for size in [40, 20, 10, 5]:
+            table = carol.cmty_leiden_hierarchical(max_cluster_size=size, seed=1)
+            final = table.filter(pl.col("children").list.len() == 0)
+            rows.append((size, table["level"].max() + 1, table.height, final["size"].max()))
+            largest[size] = set(final.sort("size", descending=True)["node_ids"][0])
+        assert rows == [(40, 2, 25, 33), (20, 3, 37, 26), (10, 3, 47, 26), (5, 4, 69, 26)]
+        # The same community of Scrooge and 25 others at every limit from 20 down
+        assert scrooge in largest[20] and len(largest[20]) == 26
+        assert largest[20] == largest[10] == largest[5]
+
+    def test_from_a_community_to_its_parts(self):
+        carol = ec.christmas_carol()
+        table = carol.cmty_leiden_hierarchical(max_cluster_size=10, seed=1)
+        names = dict(carol.get_node_df().select("id", "label").iter_rows())
+        top = carol.get_node("TINY TIM").attributes["communities"][0]
+        assert top == 8
+        parts = table.filter((pl.col("community") == top) | (pl.col("parent") == top))
+        assert parts.select("community", "level", "parent", "size").rows() == [
+            (8, 0, None, 19),
+            (36, 1, 8, 6),
+            (37, 1, 8, 8),
+            (38, 1, 8, 5),
+        ]
+        members = [sorted(names[n] for n in ids) for ids in parts["node_ids"][1:]]
+        assert members == [
+            sorted(["CHRISTMAS DAY", "MASTER PETER", "MISS BELINDA", "TWO YOUNG CRATCHITS",
+                    "GOOSE", "PUDDING"]),
+            sorted(["BOB CRATCHIT", "MRS. CRATCHIT", "TINY TIM", "MARTHA", "PETER",
+                    "MR. SCROOGE'S NEPHEW", "SUNDAY", "BOB"]),
+            sorted(["BELINDA CRATCHIT", "PETER CRATCHIT", "MARTHA CRATCHIT", "CRATCHIT FAMILY",
+                    "SMALLER CRATCHITS"]),
+        ]  # fmt: skip

@@ -470,3 +470,103 @@ class TestBatchEqualsOneAtATime:
             single.upsert_edges([item], **kwargs)
         assert _nodes(batch) == _nodes(single)
         assert _edges(batch) == _edges(single)
+
+
+class TestExamples:
+    """The numbers quoted in the docstrings' examples on christmas_carol_extraction()."""
+
+    def test_entities_from_the_text_units(self):
+        found = ec.christmas_carol_extraction()["entities"]
+        assert found.height == 328
+        spirits = found.filter(title="SPIRITS")["type"].to_list()
+        assert spirits == ["PERSON", "EVENT"]
+
+        carol = ec.Graph().upsert_nodes(
+            found.select(
+                pl.col("title").alias("label"),
+                "type",
+                pl.col("description").alias("descriptions"),
+                pl.col("text_unit_id").alias("text_unit_ids"),
+                frequency=1,
+            ),
+            combine={
+                "type": "keep",
+                "frequency": "sum",
+                "descriptions": "union",
+                "text_unit_ids": "union",
+            },
+        )
+        nodes = carol.get_node_df()
+        top = (
+            nodes.select(
+                "label", "type", "frequency", pl.col("descriptions", "text_unit_ids").list.len()
+            )
+            .sort("frequency", "label", descending=[True, False])
+            .head(5)
+        )
+        assert top.rows() == [
+            ("SCROOGE", "PERSON", 41, 36, 36),
+            ("CHRISTMAS", "EVENT", 12, 11, 10),
+            ("JACOB MARLEY", "PERSON", 9, 7, 7),
+            ("GHOST", "PERSON", 8, 7, 7),
+            ("TINY TIM", "PERSON", 8, 8, 8),
+        ]
+
+        # The nodes of christmas_carol(), less their summaries
+        columns = ["label", "type", "frequency", "descriptions", "text_unit_ids"]
+        book = ec.christmas_carol().get_node_df().select(columns).sort("label")
+        assert nodes.select(columns).sort("label").equals(book)
+
+    def test_relationships_from_the_text_units(self):
+        found = ec.christmas_carol_extraction()["relationships"]
+        assert found.height == 491
+        assert found["weight"].max() <= 10
+        pair = ["BOB CRATCHIT", "TINY TIM"]
+        both = found.filter(pl.col("source").is_in(pair) & pl.col("target").is_in(pair))
+        assert both.select("text_unit_id", "weight").rows() == [
+            ("c21", 10),
+            ("c22", 10),
+            ("c23", 9),
+            ("c33", 10),
+            ("c36", 8),
+            ("c38", 9),
+        ]
+
+        carol = ec.Graph().upsert_edges(
+            found.select(
+                "source",
+                "target",
+                "weight",
+                pl.col("description").alias("descriptions"),
+                pl.col("text_unit_id").alias("text_unit_ids"),
+            ),
+            key=("source", "target"),
+            combine={"weight": "sum", "descriptions": "union", "text_unit_ids": "union"},
+            auto_create_nodes=True,
+        )
+        assert (carol.count_nodes(), carol.count_edges()) == (175, 377)
+        assert len(ec.christmas_carol().isolates()) == 179 - 175
+        edges = carol.get_edge_df(labels=True)
+        top = (
+            edges.select("source", "target", "weight", pl.col("text_unit_ids").list.len())
+            .sort("weight", "source", "target", descending=[True, False, False])
+            .head(5)
+        )
+        assert top.rows() == [
+            ("SCROOGE", "GHOST", 79, 7),
+            ("SCROOGE", "JACOB MARLEY", 74, 7),
+            ("SCROOGE", "CHRISTMAS", 57, 8),
+            ("BOB CRATCHIT", "TINY TIM", 56, 6),
+            ("SPIRIT", "SCROOGE", 45, 4),
+        ]
+
+        # The edges of christmas_carol()
+        def pairs(g):
+            return sorted(
+                (tuple(sorted(r[:2])), r[2], sorted(r[3]), sorted(r[4]))
+                for r in g.get_edge_df(labels=True)
+                .select("source", "target", "weight", "descriptions", "text_unit_ids")
+                .rows()
+            )
+
+        assert pairs(carol) == pairs(ec.christmas_carol())

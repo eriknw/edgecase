@@ -478,3 +478,28 @@ class TestAgainstBruteForce:
                 if None not in (source, rel, target):
                     query = f"MATCH (:{source})-[:{rel}]->(:{target})"
                     assert g.count_matches(query) == count
+
+
+class TestExamples:
+    """The numbers quoted in the docstring's example on christmas_carol()."""
+
+    def test_the_schema_of_a_knowledge_graph(self):
+        schema = ec.christmas_carol(text_units=True).get_schema(sample=0)
+        nodes = {label: info["count"] for label, info in schema["nodes"].items()}
+        assert nodes == {"PERSON": 104, "TextUnit": 38, "EVENT": 31, "GEO": 31, "ORGANIZATION": 13}
+        assert list(nodes) == ["PERSON", "TextUnit", "EVENT", "GEO", "ORGANIZATION"]
+        rels = {rel: info["count"] for rel, info in schema["relationships"].items()}
+        assert rels == {"MENTIONS": 311, None: 377}
+        assert all(
+            prop["sample"] == []
+            for info in schema["nodes"].values()
+            for prop in info["properties"].values()
+        )
+        assert [tuple(p.values()) for p in schema["patterns"][:4]] == [
+            ("PERSON", "MENTIONS", "TextUnit", 215),
+            ("PERSON", None, "PERSON", 190),
+            ("EVENT", None, "PERSON", 94),
+            ("GEO", None, "PERSON", 48),
+        ]
+        # Half the relationships join two people, over two thirds of the mentions are of people
+        assert 0.5 < 190 / 377 < 0.51 and 215 / 311 > 2 / 3

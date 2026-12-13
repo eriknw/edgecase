@@ -4,6 +4,7 @@ import math
 
 import edgecase as ec
 import edgecase.svg_renderer as sr
+import polars as pl
 import pytest
 from edgecase import NodeNotFoundError
 from hypothesis import given, settings
@@ -535,3 +536,49 @@ class TestProperties:
         assert _canonical(g, directed) == _canonical(expected, directed)
         if self_loops:
             assert sum(w for *_, w, _ in _edges(g)) == pytest.approx(total)
+
+
+class TestExamples:
+    """The numbers quoted in the docstring's example on christmas_carol()."""
+
+    MERGE = {
+        "frequency": "sum",
+        "weight": "sum",
+        "text_unit_ids": "union",
+        "descriptions": "union",
+    }
+
+    def test_scrooges_nephew(self):
+        carol = ec.christmas_carol()
+        names = ["FRED", "SCROOGE'S NEPHEW", "MR. SCROOGE'S NEPHEW"]
+        nephew = carol.get_node_df().filter(pl.col("label").is_in(names))
+        assert nephew.select(
+            "label", "frequency", "degree", pl.col("text_unit_ids").list.join(", ")
+        ).rows() == [
+            ("SCROOGE'S NEPHEW", 4, 8, "c02, c03, c13, c27"),
+            ("FRED", 4, 11, "c25, c26, c27, c37"),
+            ("MR. SCROOGE'S NEPHEW", 1, 2, "c33"),
+        ]
+        fred_summary = carol.get_node("FRED").attributes["description"]
+
+        carol.merge_nodes(names, combine=self.MERGE)
+        assert (carol.count_nodes(), carol.count_edges()) == (177, 374)
+        assert carol.has_node("FRED") and not carol.has_node("SCROOGE'S NEPHEW")
+        fred = carol.get_node("FRED").attributes
+        assert fred["description"] == fred_summary
+        assert fred["frequency"] == 9
+        edges = carol.get_edge_df(labels=True)
+        strongest = (
+            edges.filter((pl.col("source") == "FRED") | (pl.col("target") == "FRED"))
+            .select("source", "target", "weight")
+            .sort("weight", "source", "target", descending=[True, False, False])
+            .head(3)
+        )
+        assert strongest.rows() == [
+            ("SCROOGE", "FRED", 62),
+            ("FRED", "SCROOGE'S NIECE", 32),
+            ("FRED", "CHRISTMAS", 23),
+        ]
+        # The third strongest of Scrooge's ties
+        scrooge = edges.filter((pl.col("source") == "SCROOGE") | (pl.col("target") == "SCROOGE"))
+        assert scrooge["weight"].sort(descending=True).head(4).to_list() == [79, 74, 62, 57]
