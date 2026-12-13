@@ -983,6 +983,367 @@ class TestDatasetPages:
         assert not load_dataset("celegans_neural").is_weighted()
 
 
+def _add_stave(graph, extraction, number):
+    """The guide page's add_stave(), adding one stave's records to `graph`."""
+    import polars as pl
+
+    units = extraction["text_units"].filter(stave=number)["id"].to_list()
+    found = extraction["entities"].filter(pl.col("text_unit_id").is_in(units))
+    graph.upsert_nodes(
+        found.select(
+            pl.col("title").alias("label"),
+            "type",
+            pl.col("description").alias("descriptions"),
+            pl.col("text_unit_id").alias("text_unit_ids"),
+            frequency=1,
+        ),
+        combine={
+            "type": "keep",
+            "frequency": "sum",
+            "descriptions": "union",
+            "text_unit_ids": "union",
+        },
+    )
+    found = extraction["relationships"].filter(pl.col("text_unit_id").is_in(units))
+    graph.upsert_edges(
+        found.select(
+            "source",
+            "target",
+            "weight",
+            pl.col("description").alias("descriptions"),
+            pl.col("text_unit_id").alias("text_unit_ids"),
+        ),
+        key=("source", "target"),
+        combine={"weight": "sum", "descriptions": "union", "text_unit_ids": "union"},
+    )
+
+
+def _summarize(context, graph):
+    """The guide page's stand-in for a model writing a community report."""
+    names = [graph.get_label_from_id(node) for node in context.node_ids]
+    return {"title": " and ".join(names[:2]), "summary": f"Entities: {', '.join(names)}."}
+
+
+def _embed(text):
+    """The guide page's stand-in for an embedding model, counting a few words."""
+    words = ["spirit", "ghost", "visit", "family", "poor", "dead", "christmas"]
+    return [text.lower().count(word) for word in words]
+
+
+MERGE_GROUPS = [
+    ["SCROOGE", "EBENEZER SCROOGE"],
+    ["JACOB MARLEY", "MARLEY", "SCROOGE'S DECEASED PARTNER"],
+    ["FRED", "SCROOGE'S NEPHEW", "MR. SCROOGE'S NEPHEW"],
+    ["BOB CRATCHIT", "BOB"],
+    ["MRS. CRATCHIT", "CRATCHIT'S WIFE"],
+    ["MARTHA CRATCHIT", "MARTHA"],
+    ["PETER CRATCHIT", "PETER", "MASTER PETER"],
+    ["BELINDA CRATCHIT", "MISS BELINDA"],
+]
+MERGE_COMBINE = {
+    "frequency": "sum",
+    "weight": "sum",
+    "descriptions": "union",
+    "text_unit_ids": "union",
+}
+
+
+class TestKnowledgeGraphPage:
+    """The numbers quoted in the user guide's page on knowledge graphs and GraphRAG."""
+
+    @pytest.fixture(scope="class")
+    def page(self):
+        import polars as pl
+
+        import edgecase as ec
+
+        extraction = ec.christmas_carol_extraction()
+        carol = ec.christmas_carol()
+        pairs = carol.find_duplicate_nodes("fuzzy")
+        groups = [*pairs[[1, 2, 4]].select("label_1", "label_2").rows(), *MERGE_GROUPS]
+        carol.merge_nodes(groups, into=[group[0] for group in groups], combine=MERGE_COMBINE)
+        communities = carol.cmty_leiden_hierarchical(seed=1)
+        reports = carol.summarize_communities(lambda context: _summarize(context, carol))
+        seeds = pl.concat([carol.find_nodes(name, k=1) for name in ["Fred", "Tiny Tim"]])
+        nodes = carol.get_node_df()
+        carol.set_node_vectors(
+            "embedding", [_embed(text) for text in nodes["description"]], nodes=nodes["id"]
+        )
+        return {
+            "extraction": extraction,
+            "carol": carol,
+            "communities": communities,
+            "reports": reports,
+            "seeds": seeds,
+        }
+
+    def test_building_a_stave_at_a_time(self):
+        import edgecase as ec
+
+        extraction = ec.christmas_carol_extraction()
+        built = ec.Graph()
+        for number in range(1, 6):
+            _add_stave(built, extraction, number)
+        assert (built.count_nodes(), built.count_edges()) == (179, 377)
+        assert [step.narration for step in built.steps] == [
+            "39 nodes added.",
+            "56 edges added.",
+            "49 nodes added and 5 nodes merged.",
+            "90 edges added and 4 edges merged.",
+            "49 nodes added and 9 nodes merged.",
+            "145 edges added and 7 edges merged.",
+            "35 nodes added and 8 nodes merged.",
+            "71 edges added and 10 edges merged.",
+            "7 nodes added and 14 nodes merged.",
+            "15 edges added and 15 edges merged.",
+        ]
+        carol = ec.christmas_carol()
+        assert built.get_node_df().equals(carol.get_node_df().drop("description"))
+        assert built.get_edge_df().equals(carol.get_edge_df().drop("description"))
+
+        # Scrooge is found in 36 of the 38 text units
+        scrooge = extraction["entities"].filter(title="SCROOGE")
+        assert (scrooge["text_unit_id"].n_unique(), extraction["text_units"].height) == (36, 38)
+
+    def test_entities_named_twice(self):
+        import polars as pl
+
+        import edgecase as ec
+
+        carol = ec.christmas_carol()
+        pairs = carol.find_duplicate_nodes("fuzzy")
+        assert pairs[[1, 2, 4]].select("label_1", "label_2").rows() == [
+            ("SCROOGE AND MARLEY", "SCROOGE AND MARLEY'S"),
+            ("GHOST OF CHRISTMAS YET TO COME", "THE GHOST OF CHRISTMAS YET TO COME"),
+            ("CHANGE", "'CHANGE"),
+        ]
+        assert carol.find_nodes("nephew").select("label", "score").rows() == [
+            ("SCROOGE'S NEPHEW", 0.375),
+            ("MR. SCROOGE'S NEPHEW", 0.3),
+        ]
+        nephew = ["FRED", "SCROOGE'S NEPHEW", "MR. SCROOGE'S NEPHEW"]
+        table = carol.get_node_df().filter(pl.col("label").is_in(nephew))
+        assert table.select(
+            "label", "frequency", "degree", pl.col("text_unit_ids").list.join(", ")
+        ).rows() == [
+            ("SCROOGE'S NEPHEW", 4, 8, "c02, c03, c13, c27"),
+            ("FRED", 4, 11, "c25, c26, c27, c37"),
+            ("MR. SCROOGE'S NEPHEW", 1, 2, "c33"),
+        ]
+
+        # The name on the grave is in the fourth stave
+        grave = ec.christmas_carol_extraction()["entities"].filter(title="EBENEZER SCROOGE")
+        assert grave["text_unit_id"].to_list() == ["c34"]
+        assert "gravestone" in grave["description"][0]
+
+        groups = [*pairs[[1, 2, 4]].select("label_1", "label_2").rows(), *MERGE_GROUPS]
+        survivors = [group[0] for group in groups]
+        summaries = carol.get_node_df().filter(pl.col("label").is_in(survivors))
+        carol.merge_nodes(groups, into=survivors, combine=MERGE_COMBINE)
+        assert carol.steps[-1].narration == (
+            "25 nodes merged into 11, with 23 edges merged and 1 self-loop dropped."
+        )
+        assert (carol.count_nodes(), carol.count_edges()) == (165, 353)
+        merged = carol.get_node_df().filter(pl.col("label").is_in(survivors))
+        assert merged.sort("label")["description"].equals(summaries.sort("label")["description"])
+
+        # The fourth stave's kindness to Bob Cratchit is now Fred's
+        kindness = carol.get_edge_df(labels=True).filter(source="BOB CRATCHIT", target="FRED")
+        assert kindness["description"][0].startswith("Mr. Scrooge's nephew shows kindness")
+
+    def test_schema_and_cypher(self, page):
+        carol = page["carol"]
+        schema = carol.schema_text()
+        assert "(no type) {description: STRING, descriptions: LIST" in schema
+        assert "(:PERSON)--(:PERSON)" in schema
+        spirits = carol.match(
+            """
+            MATCH (s:PERSON {name: 'SCROOGE'})-[r]-(g:PERSON)
+            WHERE g.name CONTAINS 'GHOST' OR g.name CONTAINS 'SPIRIT'
+            RETURN g.name AS spirit, r.weight AS weight
+            ORDER BY weight DESC
+            """
+        )
+        assert spirits.rows() == [
+            ("GHOST", 79.0),
+            ("SPIRIT", 45.0),
+            ("GHOST OF CHRISTMAS PRESENT", 38.0),
+            ("GHOST OF CHRISTMAS PAST", 27.0),
+            ("THE GHOST", 26.0),
+            ("GHOST OF CHRISTMAS YET TO COME", 19.0),
+            ("MARLEY'S GHOST", 18.0),
+            ("THE SPIRIT", 18.0),
+            ("SPIRITS", 16.0),
+        ]
+
+    def test_communities_and_reports(self, page):
+        carol, communities, reports = page["carol"], page["communities"], page["reports"]
+        assert communities.height == 45
+        assert communities["level"].max() == 3
+        first = communities.filter(level=0).sort("size", "community", descending=[True, False])
+        assert first["size"].to_list() == [63, 25, 18, 17, 14, 13, 4, 3, 3, 2, 1, 1, 1]
+        assert sum(first["size"].to_list()[:6]) == 165 - 15
+        # Leiden leaves the 21 nodes around Scrooge whole, over max_cluster_size=10
+        assert communities.filter(level=3).select("community", "size").rows() == [
+            (43, 21),
+            (44, 2),
+        ]
+        assert carol.get_id_from_label("SCROOGE") in communities.filter(community=43)["node_ids"][0]
+
+        def members(community):
+            ids = communities.filter(community=community)["node_ids"][0]
+            return {carol.get_label_from_id(node) for node in ids}
+
+        assert members(8) == members(35) | members(36)
+        assert members(35) == {
+            "CHRISTMAS DAY",
+            "BELINDA CRATCHIT",
+            "CRATCHIT FAMILY",
+            "SMALLER CRATCHITS",
+            "GOOSE",
+            "PUDDING",
+        }
+        context = carol.community_context(35)
+        assert (len(context.node_ids), len(context.edge_ids), context.truncated) == (6, 9, False)
+
+        assert reports.height == 45
+        assert reports.filter(community=0)["title"][0] == (
+            "GHOST OF CHRISTMAS PRESENT and THE GENTLEMEN"
+        )
+
+    def test_finding_the_nodes(self, page):
+        carol, seeds = page["carol"], page["seeds"]
+        found = carol.find_nodes("scrooge")
+        assert found.select("label", found["score"].round(6)).rows() == [
+            ("SCROOGE", 1.0),
+            ("SCROOGE'S NIECE", 0.466667),
+            ("SCROOGE AND MARLEY", 0.388889),
+            ("SCROOGE'S COUNTING-HOUSE", 0.291667),
+            ("SCROOGE'S NIECE'S SISTERS", 0.28),
+        ]
+        assert seeds.rows() == [(119, "FRED", 1.0), (101, "TINY TIM", 1.0)]
+        found = carol.vector_search(
+            _embed("Which ghosts and spirits visited Scrooge?"), "embedding", k=3
+        )
+        assert found.with_columns(found["score"].round(6)).rows() == [
+            (35, "THREE SPIRITS", 1.0),
+            (43, "THE VISITATION", 1.0),
+            (31, "JACOB MARLEY", 0.966092),
+        ]
+
+    def test_gathering_the_graph(self, page):
+        import polars as pl
+
+        carol, communities, seeds = page["carol"], page["communities"], page["seeds"]
+        households = communities.filter(pl.col("community").is_in([1, 8]))["node_ids"].explode()
+        near = carol.subgraph([carol.get_id_from_label("SCROOGE"), *households])
+        assert (near.count_nodes(), near.count_edges()) == (39, 120)
+
+        khop = carol.retrieve(seeds, method="khop", max_nodes=8)
+        assert khop.nodes.select("label", "reason").rows() == [
+            ("FRED", "seed"),
+            ("TINY TIM", "seed"),
+            ("SCROOGE", "1 hop"),
+            ("BOB CRATCHIT", "1 hop"),
+            ("CHRISTMAS", "1 hop"),
+            ("MRS. CRATCHIT", "1 hop"),
+            ("CHRISTMAS DAY", "1 hop"),
+            ("PETER CRATCHIT", "1 hop"),
+        ]
+        assert khop.edges.height == 21
+        ppr = carol.retrieve(seeds, method="ppr", max_nodes=8)
+        assert set(ppr.nodes["label"]) == set(khop.nodes["label"])
+        assert ppr.nodes["label"].to_list() != khop.nodes["label"].to_list()
+
+        # Fred and Tiny Tim are two edges apart four ways, and both methods go through Christmas
+        def neighbors(label):
+            ids = carol.get_neighbors(carol.get_id_from_label(label), mode="all")
+            return {carol.get_label_from_id(node) for node in ids}
+
+        assert neighbors("FRED") & neighbors("TINY TIM") == {
+            "BOB CRATCHIT",
+            "CHRISTMAS",
+            "GHOST",
+            "SCROOGE",
+        }
+        for method in ("paths", "pcst"):
+            found = carol.retrieve(seeds, method=method, max_nodes=8)
+            assert set(found.nodes["label"]) == {"FRED", "TINY TIM", "CHRISTMAS"}
+
+        community = carol.retrieve(seeds, method="community", max_nodes=8)
+        assert community.nodes["label"].to_list() == [
+            "FRED",
+            "TINY TIM",
+            "BOB CRATCHIT",
+            "MRS. CRATCHIT",
+            "PETER CRATCHIT",
+            "MARTHA CRATCHIT",
+            "SCROOGE'S NIECE",
+            "TWO YOUNG CRATCHITS",
+        ]
+        everyone = carol.retrieve(seeds, method="community")
+        sizes = communities.filter(pl.col("community").is_in([27, 36]))["size"].sum()
+        assert everyone.nodes.height == sizes == 13
+
+    def test_writing_the_context(self, page):
+        carol, reports, seeds = page["carol"], page["reports"], page["seeds"]
+        context = carol.retrieve(seeds, max_nodes=8).to_context()
+        assert (context.tokens, len(context.node_ids), len(context.edge_ids)) == (9682, 8, 21)
+        assert not context.truncated
+        relationships = context[context.index("-----Relationships-----") :]
+        lines = {line.split("|")[0]: line for line in relationships.splitlines()[2:]}
+        assert lines["245"].startswith("245|SCROOGE|FRED|Scrooge and Fred are uncle and nephew")
+        assert lines["389"].startswith("389|BOB CRATCHIT|FRED|Mr. Scrooge's nephew shows kindness")
+        assert lines["161"].startswith(
+            "161|BOB CRATCHIT|TINY TIM|Bob Cratchit is the devoted father"
+        )
+
+        found = carol.retrieve(seeds, method="community", reports=reports)
+        short = found.to_context(max_tokens=300)
+        assert short.report_ids == [27, 36]
+        assert short.node_ids == [] and short.tokens <= 300
+        assert reports.filter(community=27)["title"][0] == "FRED and SCROOGE'S NIECE"
+
+    def test_saving_and_updating(self, page, tmp_path):
+        import edgecase as ec
+
+        manifest = ec.save_kg(page["carol"], tmp_path / "carol", reports=page["reports"])
+        assert manifest["tables"] == {"nodes": 165, "edges": 353, "communities": 45, "reports": 45}
+        assert manifest["vectors"] == {"nodes": {"embedding": 7}, "edges": {}}
+        _, tables = ec.load_kg(tmp_path / "carol")
+        assert list(tables) == ["communities", "reports"]
+
+        extraction = page["extraction"]
+        early = ec.Graph()
+        for number in range(1, 5):
+            _add_stave(early, extraction, number)
+        assert (early.count_nodes(), early.count_edges()) == (172, 362)
+        before = early.cmty_leiden_hierarchical(seed=1)
+        assert (before.height, before.filter(level=0).height) == (45, 15)
+        # Scrooge's community on the first level is the largest
+        largest = before.filter(level=0).sort("size", "community", descending=[True, False])
+        assert early.get_id_from_label("SCROOGE") in largest["node_ids"][0]
+        early_reports = early.summarize_communities(lambda context: _summarize(context, early))
+
+        _add_stave(early, extraction, 5)
+        after = early.update_communities(before, seed=1)
+        assert early.steps[-1].narration == (
+            "update_communities() clustered 97 nodes again: 10 communities are new, 8 are gone "
+            "and 37 are as before."
+        )
+        assert 97 > early.count_nodes() / 2
+        assert after.height == 47
+
+        written = []
+
+        def counted(context):
+            written.append(context)
+            return _summarize(context, early)
+
+        early_reports = early.summarize_communities(counted, reports=early_reports)
+        assert (len(written), early_reports.height) == (10, 47)
+
+
 class TestMatrixMarketSizeLine:
     """The size line is the first line after the comments, whatever its shape."""
 
