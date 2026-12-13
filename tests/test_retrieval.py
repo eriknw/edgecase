@@ -332,6 +332,28 @@ class TestSteiner:
         assert r.graph.count_edges() == 4
         assert g.retrieve(["a", "b"], method="pcst", cost=0).nodes.height == 5
 
+    def test_paths_count_from_the_tree(self):
+        # As in the million-entity graph: b joins a by its edge, and c, four edges from b and
+        # five from a, costs exactly its prize; d is four from a but three from b, so it joins
+        g = ec.Graph().add_edges(
+            [
+                ("a", "b"),
+                ("b", "p"),
+                ("p", "q"),
+                ("q", "r"),
+                ("r", "c"),
+                ("b", "s"),
+                ("s", "t"),
+                ("t", "d"),
+            ],
+            auto_create_nodes=True,
+        )
+        r = g.retrieve(["a", "b", "c"], method="pcst")
+        assert r.nodes["label"].to_list() == ["a", "b"]
+        r = g.retrieve(["a", "b", "d"], method="pcst")
+        assert r.nodes["label"].to_list() == ["a", "b", "s", "t", "d"]
+        assert r.graph.count_edges() == 4
+
     def test_is_a_tree(self):
         g = ec.les_miserables()
         seeds = {"Valjean": 1.0, "Gavroche": 0.9, "Myriel": 0.8, "Fantine": 0.7, "Javert": 0.5}
