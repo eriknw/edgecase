@@ -8936,37 +8936,33 @@ def from_graphrag(
 
     ### An output directory, with its text units
 
-    GraphRAG writes its tables to its output directory. Here they go into a temporary one, with
-    the three chunks of the book they were found in, and are read back with `text_units=True`:
+    GraphRAG writes its tables to its output directory. `christmas_carol()` is a knowledge graph
+    of the whole book, made as GraphRAG makes one, and `to_graphrag()` writes it as GraphRAG's
+    tables, which stand in here for an output directory of GraphRAG's own. Read back with
+    `text_units=True`, the 38 text units the book was read in are nodes too:
 
     ```{python}
     import tempfile
     from pathlib import Path
 
-    text_units = pl.DataFrame(
-        {
-            "id": ["t1", "t2", "t3"],
-            "text": [
-                "Marley was dead: to begin with.",
-                "The door of Scrooge's counting-house was open that he might keep his eye...",
-                "Alas for Tiny Tim, he bore a little crutch...",
-            ],
-        }
-    )
     output = Path(tempfile.mkdtemp())
-    for name, table in [
-        ("entities", entities),
-        ("relationships", relationships),
-        ("text_units", text_units),
-    ]:
-        table.write_parquet(output / f"{name}.parquet")
+    ec.to_graphrag(ec.christmas_carol(text_units=True), output)
 
     carol, _ = ec.from_graphrag(output, text_units=True)
-    carol.plot(color_by="type", label_by="label", seed=1)
+    carol.count_nodes(), carol.count_edges()
     ```
 
-    Each chunk is a `TextUnit` node that mentions the entities found in it, so an entity's
-    neighbors include the passages it came from.
+    That's the 179 entities and 377 relationships, and 38 `TextUnit` nodes with 311 `MENTIONS`
+    edges, one to each entity found in each text unit. So the neighbors of a text unit are what
+    was found in it. Here it's the one in the fourth stave where Caroline is glad of a
+    creditor's death and the Cratchits mourn Tiny Tim, with the relationships among its
+    entities:
+
+    ```{python}
+    carol.ego_graph("c33", weighted=False).plot(
+        color_by="type", label_by="label", seed=2
+    )
+    ```
     """
     tables = _graphrag_tables(output)
     entity_table, relationship_table = tables.pop("entities"), tables.pop("relationships")
@@ -9239,8 +9235,9 @@ def to_graphrag(
     ### Merging duplicate entities before GraphRAG searches
 
     A language model reading a long book often finds one person under two names. Here
-    GraphRAG's output has Scrooge as both SCROOGE and EBENEZER SCROOGE, which a loose fuzzy
-    match finds:
+    `to_graphrag()` writes the graph of `christmas_carol()` as GraphRAG's output, in which
+    Scrooge's late partner is MARLEY in the first five text units and JACOB MARLEY from the
+    sixth on:
 
     ```{python}
     import tempfile
@@ -9249,40 +9246,47 @@ def to_graphrag(
     import polars as pl
 
     output = Path(tempfile.mkdtemp())
-    pl.DataFrame(
-        [
-            ("e1", "SCROOGE", "PERSON", "A miser", ["t1", "t2"], 2),
-            ("e2", "EBENEZER SCROOGE", "PERSON", "Marley's partner", ["t3"], 1),
-            ("e3", "MARLEY", "PERSON", "A ghost in chains", ["t3"], 1),
-            ("e4", "BOB CRATCHIT", "PERSON", "Scrooge's clerk", ["t2"], 1),
-        ],
-        schema=["id", "title", "type", "description", "text_unit_ids", "frequency"],
-        orient="row",
-    ).write_parquet(output / "entities.parquet")
-    pl.DataFrame(
-        [
-            ("r1", "SCROOGE", "BOB CRATCHIT", "Scrooge employs Bob", 5.0, ["t2"]),
-            ("r2", "MARLEY", "EBENEZER SCROOGE", "Marley warns Scrooge", 8.0, ["t3"]),
-        ],
-        schema=["id", "source", "target", "description", "weight", "text_unit_ids"],
-        orient="row",
-    ).write_parquet(output / "relationships.parquet")
+    ec.to_graphrag(ec.christmas_carol(text_units=True), output)
 
-    graph, rest = ec.from_graphrag(output)
-    graph.find_duplicate_nodes("fuzzy", threshold=0.4)
+    marley = ["JACOB MARLEY", "MARLEY"]
+    pl.read_parquet(output / "entities.parquet").filter(pl.col("title").is_in(marley)).select(
+        "title", "frequency", "degree", pl.col("text_unit_ids").list.join(", ")
+    )
     ```
 
-    Merging the two keeps both descriptions and every text unit, and adds up the frequencies.
-    Writing the tables back over GraphRAG's gives the entities their new degrees:
+    Reading the tables back and merging the two keeps both descriptions and every text unit,
+    and adds up the frequencies and the weights of the edges they share. Writing the tables
+    back over GraphRAG's, with its text units in `tables=`, gives the entity its new degree,
+    and the text units its id in place of MARLEY's:
 
     ```{python}
+    graph, rest = ec.from_graphrag(output)
     graph.merge_nodes(
-        ["SCROOGE", "EBENEZER SCROOGE"],
-        combine={"description": "append", "text_unit_ids": "union", "frequency": "sum"},
+        marley,
+        combine={
+            "description": "append",
+            "descriptions": "union",
+            "text_unit_ids": "union",
+            "frequency": "sum",
+            "weight": "sum",
+        },
     )
     ec.to_graphrag(graph, output, tables=rest)
 
-    pl.read_parquet(output / "entities.parquet").drop("id", "type")
+    pl.read_parquet(output / "entities.parquet").filter(pl.col("title").is_in(marley)).select(
+        "title", "frequency", "degree", pl.col("text_unit_ids").list.sort().list.join(", ")
+    )
+    ```
+
+    Scrooge's edges to the two names, of weights 74 and 37, are now one of 111, the strongest
+    in the book, where before it was his edge to the GHOST, of 79:
+
+    ```{python}
+    relationships = pl.read_parquet(output / "relationships.parquet")
+    scrooge = (pl.col("source") == "SCROOGE") | (pl.col("target") == "SCROOGE")
+    relationships.filter(scrooge).sort(
+        "weight", "source", "target", descending=[True, False, False]
+    ).select("source", "target", "weight").head(3)
     ```
     """
     if not isinstance(graph, Graph):
