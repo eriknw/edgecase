@@ -417,6 +417,29 @@ class TestRun:
         assert data["run"]["extract"]["model"] == "m"
         assert data["entities"][0] == ["c01", "MARLEY", "PERSON", "Scrooge's dead partner"]
 
+    @pytest.mark.parametrize(
+        "summary, plain",
+        [
+            ("**MARLEY**\n\nHe was dead.\n\nAs a door-nail.", "He was dead.\n\nAs a door-nail."),
+            ("# CAMDEN TOWN\n\nA place in London.", "A place in London."),
+            ("# Summary: Scrooge and Old Joe\n\nJoe buys his things.", "Joe buys his things."),
+            ("**Scrooge and Christmas Day**\nHe wakes.", "He wakes."),
+            ("**Scrooge and London:** Scrooge lives there.", "Scrooge lives there."),
+            ("**Fezziwig** (Old Fezziwig) is kind.", "Fezziwig (Old Fezziwig) is kind."),
+            ("A miser who changes.", "A miser who changes."),
+            ("Bob's **employer**.", "Bob's **employer**."),
+        ],
+    )
+    def test_a_summarys_heading_is_dropped(self, summary, plain):
+        assert carol.plain_summary(summary) == plain
+
+    def test_build_drops_the_headings(self, run):
+        summarize_all("**{}**\n\nSummary of it")
+        data = carol.build()
+        assert data["summaries"]["entities"] == [["SCROOGE", "Summary of it"]]
+        # The records keep the reply as the model wrote it
+        assert carol.read_jsonl(carol.SUMMARIES)[0]["summary"] == "**SCROOGE**\n\nSummary of it"
+
 
 class TestLoaders:
     @pytest.fixture
