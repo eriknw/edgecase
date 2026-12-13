@@ -546,8 +546,9 @@ def list_available_datasets() -> list[str]:
     """
     List all available dataset files in the data directory.
 
-    These are the datasets bundled with the package. The remote ones aren't included, even once
-    they are downloaded and cached.
+    These are the Matrix Market datasets bundled with the package, which `load_dataset()` loads.
+    The remote ones aren't included, even once they are downloaded and cached, nor is the
+    knowledge graph that `christmas_carol()` loads.
 
     Returns
     -------
@@ -588,7 +589,11 @@ def list_available_datasets() -> list[str]:
     if not DATA_DIR.exists():
         return []
 
-    return [f.name for f in DATA_DIR.iterdir() if f.is_file() and not f.name.startswith(".")]
+    return [
+        f.name
+        for f in DATA_DIR.iterdir()
+        if f.is_file() and not f.name.startswith(".") and f.name.endswith((".mtx", ".mtx.gz"))
+    ]
 
 
 def karate_club() -> Graph:
