@@ -1356,12 +1356,23 @@ def christmas_carol(text_units: bool = False) -> Graph:
     each one with GraphRAG's extraction prompt, writing out the entities in it (people,
     organizations, places and events) and the relationships between them. Then each entity's
     mentions were merged into one node, and each relationship's into one edge, with the model
-    summarizing their descriptions. The model's output was recorded once, so loading the graph
-    calls no model. `scripts/extract_christmas_carol.py` made it, and
-    `scripts/christmas_carol/run.json` names the model.
+    summarizing their descriptions. The model was Anthropic's Claude Sonnet 5, and its output was
+    recorded once, so loading the graph calls no model. `scripts/extract_christmas_carol.py` made
+    it, and `scripts/christmas_carol/run.json` holds the run's settings.
 
-    The nodes are the entities, labeled with their names in capitals as GraphRAG writes them
-    (`"SCROOGE"`), with these attributes:
+    Network Properties:
+
+    - 179 nodes (entities, labeled by name in capitals as GraphRAG writes them, e.g.
+      `"SCROOGE"`): 104 people, 31 events, 31 places and 13 organizations
+    - 377 edges (relationships)
+    - Undirected, weighted (weights from 2 to 79)
+    - 7 components: one of 170 nodes, one of 3, one of 2 and 4 isolated nodes
+
+    The model didn't always name an entity the same way, and the graph keeps the names as they
+    were written, as GraphRAG does: Scrooge is also `"EBENEZER SCROOGE"`, and his partner both
+    `"MARLEY"` and `"JACOB MARLEY"`.
+
+    The nodes have these attributes:
 
     - `type`: `"PERSON"`, `"ORGANIZATION"`, `"GEO"` or `"EVENT"`, as most of its mentions gave
       it;
@@ -1403,6 +1414,70 @@ def christmas_carol(text_units: bool = False) -> Graph:
     Edge, D., Trinh, H., Cheng, N., Bradley, J., Chao, A., Mody, A., Truitt, S., Metropolitansky,
     D., Ness, R. O., and Larson, J. (2024). From local to global: A graph RAG approach to
     query-focused summarization. *arXiv:2404.16130*.
+
+    Examples
+    --------
+    Load the graph. Most of its entities are people, then the events and places of the story:
+
+    ```{python}
+    import edgecase as ec
+    import polars as pl
+
+    carol = ec.christmas_carol()
+    print(carol.count_nodes(), carol.count_edges(), carol.is_weighted())
+
+    carol.get_node_df().group_by("type").len().sort("len", "type", descending=[True, False])
+    ```
+
+    Scrooge is in the story from its first page to its last, and in the graph he's linked to
+    115 of the other entities, five times as many as Bob Cratchit. His `frequency` counts the 41
+    times the model extracted him:
+
+    ```{python}
+    (
+        carol.get_node_df()
+        .sort("degree", "label", descending=[True, False])
+        .select("label", "type", "degree", "frequency")
+        .head(5)
+    )
+    ```
+
+    With `text_units=True`, the 38 text units are nodes too, each linked to the entities found
+    in it. Following Tiny Tim's links back to their text units places him in the book: four in
+    stave 3, where the Ghost of Christmas Present shows Scrooge the Cratchits' Christmas, two in
+    stave 4, the future in which Tiny Tim has died, and two in stave 5, once Scrooge has changed:
+
+    ```{python}
+    with_units = ec.christmas_carol(text_units=True)
+    print(with_units.count_nodes(), with_units.count_edges())
+
+    staves = with_units.get_node_df().filter(type="TextUnit").select("label", "stave")
+    (
+        with_units.get_edge_df(labels=True)
+        .filter(rel="MENTIONS", target="TINY TIM")
+        .join(staves, left_on="source", right_on="label")
+        .group_by("stave")
+        .agg(pl.col("source").sort().str.join(", ").alias("text_units"))
+        .sort("stave")
+    )
+    ```
+
+    `christmas_carol_extraction()` has what each of those text units says about him.
+
+    Colored by type and sized by degree, the graph has Scrooge at its center, with the Cratchits
+    to one side and Fezziwig's Christmas party, from Scrooge's past, to the other:
+
+    ```{python}
+    carol.plot(
+        color_by="type", size_by="degree", label_by="label", max_labels=8,
+        seed=1,
+    )
+    ```
+
+    [Datasets](../user-guide/datasets.qmd#a-knowledge-graph) compares the graph with the
+    extraction it was merged from, and
+    [Knowledge graphs and GraphRAG](../user-guide/knowledge-graphs.qmd) builds and searches graphs
+    like it.
     """
     data = _christmas_carol_data()
     merged, pairs = _merge_extraction(
@@ -1465,8 +1540,8 @@ def christmas_carol_extraction() -> dict[str, pl.DataFrame]:
     - `relationships`: `text_unit_id`, `source`, `target`, `description` and `weight` (the
       strength the model gave it, from 1 to 10).
 
-    A relationship can name an entity that no text unit extracted; `christmas_carol()` drops
-    those, as GraphRAG does.
+    GraphRAG drops a relationship that names an entity no text unit extracted, and so does
+    `christmas_carol()`, but every relationship here names entities that were extracted.
 
     Returns
     -------
@@ -1479,6 +1554,52 @@ def christmas_carol_extraction() -> dict[str, pl.DataFrame]:
     from_triples : Build a graph from (subject, predicate, object) rows.
     Graph.upsert_nodes : Add entities, merging those already there.
     Graph.find_duplicate_nodes : Find entities that are probably the same.
+
+    Examples
+    --------
+    Load the tables. The book is in 38 text units, and the model found 328 entities and 491
+    relationships in them. The first text unit opens the book:
+
+    ```{python}
+    import edgecase as ec
+
+    extraction = ec.christmas_carol_extraction()
+    print({name: table.height for name, table in extraction.items()})
+
+    text_units = extraction["text_units"]
+    print(text_units["text"][0][:31])
+    text_units.group_by("stave").len().sort("stave")
+    ```
+
+    An entity has a row for each text unit it was found in, with what that text unit says about
+    it. Tiny Tim's eight, with their staves, tell his story: the frail boy at the Cratchits'
+    Christmas in stave 3, the son who has died in the future of stave 4, and in stave 5 the boy
+    who survives, with Scrooge as a second father:
+
+    ```{python}
+    tiny_tim = (
+        extraction["entities"]
+        .filter(title="TINY TIM")
+        .join(text_units.select("id", "stave"), left_on="text_unit_id", right_on="id")
+    )
+    for stave, description in tiny_tim.select("stave", "description").rows():
+        print(stave, description)
+    ```
+
+    Merged by title, the 328 rows are the 179 nodes of `christmas_carol()`, and the rows of an
+    entity are its `frequency` there. Scrooge has the most rows by far:
+
+    ```{python}
+    entities = extraction["entities"]
+    print(entities["title"].n_unique(), ec.christmas_carol().count_nodes())
+
+    (
+        entities.group_by("title")
+        .len()
+        .sort("len", "title", descending=[True, False])
+        .head(5)
+    )
+    ```
     """
     data = _christmas_carol_data()
     return {
