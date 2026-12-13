@@ -177,8 +177,8 @@ written, so a few entities have more than one node: `SCROOGE` and `EBENEZER SCRO
 and `JACOB MARLEY`. These are the duplicates a real extraction leaves, which
 [`find_duplicate_nodes()`](../reference/Graph.find_duplicate_nodes.qmd) and
 [`merge_nodes()`](../reference/Graph.merge_nodes.qmd) are for.
-[Knowledge graphs and GraphRAG](knowledge-graphs.qmd) covers building, cleaning and searching
-graphs like this one.
+[Knowledge graphs and GraphRAG](knowledge-graphs.qmd) builds this graph from the extraction a stave
+at a time, merges its duplicates, and searches it.
 
 ## Networks from data repositories
 
