@@ -375,7 +375,7 @@ def make_server(
         types and descriptions, and the relationships among them, the most relevant first.
         Answer from what it says."""
         found = graph.retrieve(
-            seeds,
+            [_node(graph, seed) for seed in seeds],
             method=method,
             max_nodes=max_nodes,
             hops=hops,
@@ -400,6 +400,7 @@ def make_server(
         its nodes in order with the relationship types between them. On a directed graph the
         path follows the relationships' directions; retrieve with method=paths finds paths
         either way."""
+        source, target = _node(graph, source), _node(graph, target)
         path = graph.shortest_path(source, target, return_list=True, weighted=False)
         if path is None:
             return {"found": False, "length": None, "nodes": [], "relationships": []}
@@ -493,7 +494,8 @@ def make_server(
                 raise ValueError(f"there's no community {community}")
             chosen = [community]
         elif node is not None:
-            attributes = clustered.get_node(graph.get_node(node).id).attributes or {}
+            node_id = graph.get_node(_node(graph, node)).id
+            attributes = clustered.get_node(node_id).attributes or {}
             chosen = list(attributes.get("communities") or [])
         else:
             at_level = [c for c, info in tree.items() if info[0] == level]
@@ -523,6 +525,20 @@ def make_server(
         return result
 
     return server
+
+
+def _node(graph: Graph, node: Union[int, str]) -> Union[int, str]:
+    """A tool's node: an ID or a label, as given, or the ID that a string of digits names when
+    no node has it as its label, since models often write an ID they were given as a string."""
+    if (
+        isinstance(node, str)
+        and node.isascii()
+        and node.isdigit()
+        and graph.get_id_from_label(node) is None
+        and graph.has_node(int(node))
+    ):
+        return int(node)
+    return node
 
 
 def _communities_of(graph: Graph) -> tuple[dict, Graph]:
