@@ -381,6 +381,34 @@ def test_shortest_path_gives_the_error_to_the_model():
     assert "Nobody" in error(call(make_server(carol()), "shortest_path", arguments))
 
 
+def test_the_tools_take_an_id_written_as_a_string():
+    graph = carol()
+    graph.cmty_leiden_hierarchical(seed=1)
+    server = make_server(graph)
+    tim, london = graph.get_id_from_label("Tiny Tim"), graph.get_id_from_label("London")
+    found = data(call(server, "shortest_path", {"source": str(tim), "target": str(london)}))
+    assert found == data(call(server, "shortest_path", {"source": tim, "target": london}))
+    assert found["length"] == 3
+    found = text(call(server, "retrieve", {"seeds": [str(tim), "London"]}))
+    assert found == text(call(server, "retrieve", {"seeds": [tim, "London"]}))
+    found = data(call(server, "communities", {"node": str(tim)}))
+    assert found == data(call(server, "communities", {"node": "Tiny Tim"}))
+
+
+def test_a_label_of_digits_wins_over_the_id():
+    graph = ec.Graph(directed=True).add_edges(
+        [("a", "b", {"rel": "R"}), ("b", "1", {"rel": "R"})], auto_create_nodes=True
+    )
+    a, b, one = (graph.get_id_from_label(x) for x in ("a", "b", "1"))
+    assert one != 1 and graph.has_node(1)
+    server = make_server(graph)
+    found = data(call(server, "shortest_path", {"source": "a", "target": "1"}))
+    assert [n["id"] for n in found["nodes"]] == [a, b, one]
+    # A string of digits that is neither a label nor an ID is still an error
+    found = error(call(server, "shortest_path", {"source": "a", "target": "99"}))
+    assert "99" in found
+
+
 @pytest.mark.parametrize(
     "measure, method",
     [
