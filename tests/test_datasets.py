@@ -790,6 +790,113 @@ class TestDatasetPages:
             ("TexasChristian", "Conference USA", "Western Athletic"),
         ]
 
+    def test_christmas_carol(self):
+        import polars as pl
+
+        import edgecase as ec
+
+        carol = ec.christmas_carol()
+        assert (carol.count_nodes(), carol.count_edges()) == (179, 377)
+        assert (carol.is_directed(), carol.is_weighted()) == (False, True)
+        nodes = carol.get_node_df()
+        types = nodes.group_by("type").len().sort("len", "type", descending=[True, False])
+        assert types.rows() == [("PERSON", 104), ("EVENT", 31), ("GEO", 31), ("ORGANIZATION", 13)]
+        weights = carol.get_edge_df()["weight"]
+        assert (weights.min(), weights.max()) == (2, 79)
+        sizes = sorted(len(c) for c in carol.weakly_connected_components())
+        assert sizes == [1, 1, 1, 1, 2, 3, 170]
+        assert len(carol.isolates()) == 4
+        labels = set(nodes["label"])
+        assert {"SCROOGE", "EBENEZER SCROOGE", "MARLEY", "JACOB MARLEY"} <= labels
+
+        top = (
+            nodes.sort("degree", "label", descending=[True, False])
+            .select("label", "type", "degree", "frequency")
+            .head(5)
+        )
+        assert top.rows() == [
+            ("SCROOGE", "PERSON", 115, 41),
+            ("BOB CRATCHIT", "PERSON", 22, 6),
+            ("CHRISTMAS", "EVENT", 18, 12),
+            ("MRS. CRATCHIT", "PERSON", 18, 5),
+            ("TINY TIM", "PERSON", 17, 8),
+        ]
+        assert 5 * 22 <= 115 < 6 * 22
+        # Scrooge is in the first text unit and the last
+        assert {"c01", "c38"} <= set(nodes.filter(label="SCROOGE")["text_unit_ids"][0])
+
+        # The user guide's table, by frequency
+        frequent = (
+            nodes.select("label", "type", "frequency", "degree")
+            .sort("frequency", "label", descending=[True, False])
+            .head(5)
+        )
+        assert frequent.rows() == [
+            ("SCROOGE", "PERSON", 41, 115),
+            ("CHRISTMAS", "EVENT", 12, 18),
+            ("JACOB MARLEY", "PERSON", 9, 8),
+            ("GHOST", "PERSON", 8, 8),
+            ("TINY TIM", "PERSON", 8, 17),
+        ]
+
+        with_units = ec.christmas_carol(text_units=True)
+        assert (with_units.count_nodes(), with_units.count_edges()) == (217, 688)
+        staves = with_units.get_node_df().filter(type="TextUnit").select("label", "stave")
+        assert staves.height == 38
+        tiny_tim = (
+            with_units.get_edge_df(labels=True)
+            .filter(rel="MENTIONS", target="TINY TIM")
+            .join(staves, left_on="source", right_on="label")
+            .group_by("stave")
+            .agg(pl.col("source").sort().str.join(", ").alias("text_units"))
+            .sort("stave")
+        )
+        assert tiny_tim.rows() == [(3, "c21, c22, c23, c24"), (4, "c33, c34"), (5, "c36, c38")]
+
+    def test_christmas_carol_extraction(self):
+        import edgecase as ec
+
+        extraction = ec.christmas_carol_extraction()
+        heights = {name: table.height for name, table in extraction.items()}
+        assert heights == {"text_units": 38, "entities": 328, "relationships": 491}
+        text_units = extraction["text_units"]
+        assert text_units["text"][0][:31] == "MARLEY was dead: to begin with."
+        assert text_units.group_by("stave").len().sort("stave").rows() == [
+            (1, 9),
+            (2, 8),
+            (3, 11),
+            (4, 7),
+            (5, 3),
+        ]
+
+        tiny_tim = (
+            extraction["entities"]
+            .filter(title="TINY TIM")
+            .join(text_units.select("id", "stave"), left_on="text_unit_id", right_on="id")
+        )
+        rows = tiny_tim.select("stave", "description").rows()
+        assert [stave for stave, _ in rows] == [3, 3, 3, 3, 4, 4, 5, 5]
+        assert all("died" in description for stave, description in rows if stave == 4)
+        assert "second father" in rows[-1][1]
+
+        entities = extraction["entities"]
+        assert entities["title"].n_unique() == 179
+        mentions = entities.group_by("title").len().sort("len", "title", descending=[True, False])
+        assert mentions.head(5).rows() == [
+            ("SCROOGE", 41),
+            ("CHRISTMAS", 12),
+            ("JACOB MARLEY", 9),
+            ("GHOST", 8),
+            ("TINY TIM", 8),
+        ]
+
+        # No relationship names an entity that wasn't extracted, so none is dropped
+        relationships = extraction["relationships"]
+        titles = set(entities["title"])
+        assert set(relationships["source"]) | set(relationships["target"]) <= titles
+        pairs = {frozenset(pair) for pair in relationships.select("source", "target").rows()}
+        assert len(pairs) == 377
+
     def test_jazz(self):
         from collections import Counter
 
