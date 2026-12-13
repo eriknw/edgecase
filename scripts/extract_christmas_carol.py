@@ -523,6 +523,18 @@ def do_summarize(args):
 # Building ---------------------------------------------------------------------------------------
 
 
+def plain_summary(text):
+    """A summary without the Markdown heading a model may open it with: a heading line (`# NAME`
+    or `**NAME**`) and a bold label (`**NAME:**`) are dropped, and a bold name opening the first
+    sentence (`**NAME** is`) loses its bold. The records keep the reply as written."""
+    text = text.strip()
+    first, _, rest = text.partition("\n")
+    if re.fullmatch(r"#+ .*|\*\*[^*]+\*\*:?", first.strip()):
+        return rest.strip()
+    text = re.sub(r"^\*\*[^*]+:\*\*\s*", "", text)
+    return re.sub(r"^\*\*([^*]+)\*\*", r"\1", text)
+
+
 def build():
     """The package's data: the text units, the parsed records and the summaries."""
     text = read_json(TEXT_UNITS)
@@ -538,7 +550,8 @@ def build():
         if record is None or record["descriptions"] != descriptions:
             stale.append(key)
             continue
-        found["entities" if kind == "entity" else "relationships"].append([*key, record["summary"]])
+        summary = plain_summary(record["summary"])
+        found["entities" if kind == "entity" else "relationships"].append([*key, summary])
     if stale:
         raise SystemExit(f"{len(stale)} summaries are missing or out of date, from {stale[0]}")
     run = read_json(RUN)
