@@ -671,6 +671,31 @@ class TestErrors:
         with pytest.raises(ValueError, match=r"^Cypher: .*" + message):
             parse_query(text)
 
+    @pytest.mark.parametrize(
+        "text, message",
+        [
+            ("CREATE (a)", r"CREATE isn't supported: a query only reads the graph; "
+                           r"Graph\.upsert_nodes\(\) and Graph\.upsert_edges\(\) add nodes"),
+            ("MERGE (a:Person {name: 'Ada'})", r"MERGE isn't supported: .*upsert_nodes\(\)"),
+            ("MATCH (a) SET a.x = 1", r"SET isn't supported: .*upsert_nodes\(\) and "
+                                      r"Graph\.upsert_edges\(\) set attributes, as does "
+                                      r"Graph\.select_match\(\) followed by "
+                                      r"set_node_attrs_ws\(\) \(line 1, column 11\)"),
+            ("MATCH (a) DELETE a", r"DELETE isn't supported: .*delete_nodes_ws\(\) or "
+                                   r"delete_edges_ws\(\)"),
+            ("MATCH (a) DETACH DELETE a", r"DETACH DELETE isn't supported: .*delete_nodes_ws"),
+            ("MATCH (a) REMOVE a.x", r"REMOVE isn't supported: .*set_node_attrs_ws\(\) with "
+                                     r"None clears an attribute"),
+            ("MATCH (a) WITH a CREATE (b)", r"CREATE isn't supported: .*upsert_nodes\(\)"),
+            ("CALL { CREATE (a) } RETURN 1", r"CREATE isn't supported: .*upsert_nodes\(\)"),
+            ("MATCH (a) WHERE EXISTS { MATCH (a) SET a.x = 1 } RETURN a",
+             r"SET isn't supported: .*upsert_nodes\(\)"),
+        ],
+    )
+    def test_writes_name_the_methods_that_write(self, text, message):
+        with pytest.raises(ValueError, match=r"^Cypher: " + message):
+            parse_query(text)
+
     def test_aggregate_names_are_still_variables(self):
         returns = parse_query("MATCH (count) RETURN count, count.x").returns
         assert [item.name for item in returns.items] == ["count", "count.x"]
