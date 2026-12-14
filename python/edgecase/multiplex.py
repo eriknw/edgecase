@@ -95,7 +95,7 @@ class MultiplexGraph:
 
     @staticmethod
     def _node_labels(graph: Graph) -> set[str]:
-        node_ids = graph.get_node_ids()
+        node_ids = graph.get_node_ids(limit=None)
         labels = set()
         for nid in node_ids:
             label = graph.get_label_from_id(nid)
@@ -340,7 +340,7 @@ class MultiplexGraph:
         layer."""
         for g in self._layers.values():
             by_id = {}
-            for nid in g.get_node_ids():
+            for nid in g.get_node_ids(limit=None):
                 label = g.get_label_from_id(nid)
                 by_id[nid] = values[label if label is not None else str(nid)]
             g.set_node_attrs(attr_name, by_id)
