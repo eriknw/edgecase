@@ -116,7 +116,35 @@ class MultiplexGraph:
 
     @property
     def layers(self) -> dict[str, Graph]:
-        """Return the dictionary of layer name to Graph."""
+        """
+        Return the dictionary of layer name to Graph.
+
+        The dictionary is a copy, but its graphs are the layers themselves, the graphs the
+        `MultiplexGraph` was given.
+
+        See Also
+        --------
+        MultiplexGraph.get_layer : One layer, by name.
+        MultiplexGraph.layer_names : The names alone.
+
+        Examples
+        --------
+        ```{python}
+        import edgecase as ec
+
+        ppi = ec.Graph().add_nodes(["A", "B", "C"]).add_edge("A", "B")
+        coex = ec.Graph().add_nodes(["A", "B", "C"]).add_edge("B", "C")
+        mpx = ec.MultiplexGraph({"ppi": ppi, "coex": coex})
+
+        {name: layer.count_edges() for name, layer in mpx.layers.items()}
+        ```
+
+        Each value is the graph that was passed in, not a copy of it:
+
+        ```{python}
+        mpx.layers["ppi"] is ppi
+        ```
+        """
         return dict(self._layers)
 
     @property
