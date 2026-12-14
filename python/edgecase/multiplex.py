@@ -378,39 +378,95 @@ class MultiplexGraph:
             Maximum number of power iterations.
         tol
             Convergence tolerance.
+        attr_name
+            The node attribute that stores the scores, on every layer. Defaults to
+            `"multiplex_pagerank"`.
         return_dict
-            If `True`, return a `{node_label: score}` dictionary. Otherwise return `self` for method
-            chaining.
+            If `True`, return a `{node_label: score}` dictionary and store nothing. Otherwise
+            store the scores and return `self` for method chaining.
 
         Returns
         -------
         dict or MultiplexGraph
-            Scores keyed by node label, or `self`.
+            Scores keyed by node label, or `self`, with each node's score stored on it in every
+            layer. The layers are the graphs the `MultiplexGraph` was given, so they gain the
+            attribute too.
+
+        See Also
+        --------
+        Graph.pagerank : PageRank on a single graph.
+        MultiplexGraph.multiplex_community_detection : Communities, from the same aggregate.
+        metro : A metro network whose lines make the layers of a multiplex.
 
         Examples
         --------
+        Each node's score is stored as `multiplex_pagerank` in every layer, so the node table of
+        either layer shows it:
+
         ```{python}
         import edgecase as ec
 
         ppi = (
             ec.Graph()
-            .add_node(label="A")
-            .add_node(label="B")
-            .add_node(label="C")
-            .add_edge(source="A", target="B")
-            .add_edge(source="A", target="C")
+            .add_nodes(["A", "B", "C"])
+            .add_edges([("A", "B"), ("A", "C")])
         )
-        coex = (
-            ec.Graph()
-            .add_node(label="A")
-            .add_node(label="B")
-            .add_node(label="C")
-            .add_edge(source="B", target="C")
-        )
-
+        coex = ec.Graph().add_nodes(["A", "B", "C"]).add_edge("A", "B")
         mpx = ec.MultiplexGraph({"ppi": ppi, "coex": coex})
-        mpx.multiplex_pagerank(return_dict=True)
+
+        mpx.multiplex_pagerank()
+        mpx.get_layer("coex").get_node_df().select("label", "multiplex_pagerank")
         ```
+
+        The edge from A to B is in both layers, so it counts twice, and B ranks above C, which
+        only the `ppi` layer links to A.
+
+        ### Ranking the stations of a metro
+
+        A layer for each line of `metro()`, grouping its tracks by their `line` attribute:
+
+        ```{python}
+        metro = ec.metro()
+        stations = metro.get_node_df().select("label")
+        tracks = metro.get_edge_df(labels=True)
+
+        mpx = ec.MultiplexGraph({
+            line: ec.Graph().upsert_nodes(stations).add_edges(
+                group.select("source", "target").rows()
+            )
+            for (line,), group in tracks.group_by("line", maintain_order=True)
+        })
+
+        mpx.multiplex_pagerank()
+        (
+            mpx.get_layer("Red").get_node_df()
+            .select("label", "multiplex_pagerank")
+            .sort("multiplex_pagerank", descending=True)
+            .head(6)
+        )
+        ```
+
+        With every line counting once, the layers add up to the metro itself, and the scores are
+        its PageRank, `metro.pagerank(weighted=False)`. The downtown stations Riverside, Museum,
+        Market and Old Town are nearly tied, and Central, where the Red and Blue lines cross, is
+        sixth.
+
+        Riders don't count every line the same, though. Weighting each line by its trains an
+        hour, and storing the scores under another name to keep the first:
+
+        ```{python}
+        service = {"Red": 12, "Blue": 12, "Ring": 6, "Green": 4, "Airport": 4}
+        mpx.multiplex_pagerank(layer_weights=service, attr_name="by_service")
+        (
+            mpx.get_layer("Red").get_node_df()
+            .select("label", "multiplex_pagerank", "by_service")
+            .sort("by_service", descending=True)
+            .head(5)
+        )
+        ```
+
+        Central, where the two busiest lines cross, pulls ahead at 0.089, against 0.067 with
+        every line counting once.
         """
         labels, adj = self._build_supra_adjacency(layer_weights)
         n = len(labels)
