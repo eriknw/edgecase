@@ -335,6 +335,16 @@ class MultiplexGraph:
 
         return labels, adj
 
+    def _store(self, attr_name: str, values: dict[str, Any]) -> None:
+        """Store `values`, keyed by node label, as the node attribute `attr_name` of every
+        layer."""
+        for g in self._layers.values():
+            by_id = {}
+            for nid in g.get_node_ids():
+                label = g.get_label_from_id(nid)
+                by_id[nid] = values[label if label is not None else str(nid)]
+            g.set_node_attrs(attr_name, by_id)
+
     # ------------------------------------------------------------------
     # Algorithms
     # ------------------------------------------------------------------
