@@ -983,6 +983,183 @@ class TestDatasetPages:
         assert not load_dataset("celegans_neural").is_weighted()
 
 
+def _labels(graph):
+    """The first and last of a graph's labels, as numbers."""
+    labels = graph.get_node_df()["label"].cast(int)
+    return labels.min(), labels.max()
+
+
+class TestRepositoryDatasetPages:
+    """The numbers quoted in the docstrings of the networks from `power_grid()` on (the profile
+    headlines are in `tests/test_profile.py`)."""
+
+    def test_power_grid(self):
+        import edgecase as ec
+
+        grid = ec.power_grid()
+        assert (grid.count_nodes(), grid.count_edges(), grid.is_directed()) == (4941, 6594, False)
+        assert _labels(grid) == (0, 4940)
+        assert grid.average_degree() == pytest.approx(2.67, abs=5e-3)
+        assert (grid.diameter(), grid.radius()) == (46, 23)
+        assert round(grid.mean_distance(), 2) == 18.99
+
+    def test_pgp(self):
+        import edgecase as ec
+
+        pgp = ec.pgp()
+        assert (pgp.count_nodes(), pgp.count_edges(), pgp.is_directed()) == (10680, 24340, True)
+        assert _labels(pgp) == (0, 10679)
+        assert pgp.reciprocity() == 0.0
+        # the 24 pairs stored twice are parallel arcs, which `to_undirected()` merges
+        assert pgp.count_edges() - pgp.simplify().count_edges() == 24
+        trust = ec.pgp().to_undirected()
+        assert (trust.count_edges(), trust.is_simple()) == (24316, True)
+        assert round(trust.assortativity_degree(), 3) == 0.238
+        assert round(trust.transitivity(), 3) == 0.378
+
+    def test_internet(self):
+        import polars as pl
+
+        import edgecase as ec
+
+        internet = ec.internet()
+        assert (internet.count_nodes(), internet.count_edges()) == (6474, 13895)
+        assert _labels(internet) == (-1, 6472)
+        assert sum(internet.count_loops().values()) == 1323
+        internet.simplify().average_neighbor_degree()
+        assert internet.count_edges() == 12572
+        assert internet.average_degree() == pytest.approx(3.88, abs=5e-3)
+        assert round(internet.assortativity_degree(), 3) == -0.182
+
+        labels = ["1-2", "3-9", "10-99", "100+"]
+        links = pl.col("degree").cut([2, 9, 99], labels=labels)
+        table = (
+            internet.get_node_df()
+            .sort("degree")
+            .group_by(links=links, maintain_order=True)
+            .agg(
+                systems=pl.len(),
+                neighbor_degree=pl.col("average_neighbor_degree").mean().round(1),
+            )
+        )
+        assert table.rows() == [
+            ("1-2", 4814, 302.7),
+            ("3-9", 1382, 248.8),
+            ("10-99", 258, 82.0),
+            ("100+", 20, 31.1),
+        ]
+
+    def test_ca_grqc(self):
+        from collections import Counter
+
+        import edgecase as ec
+
+        coauthors = ec.ca_grqc()
+        assert (coauthors.count_nodes(), coauthors.count_edges()) == (5242, 28980)
+        assert coauthors.get_node_df()["label"][0] == "12"
+        assert sum(coauthors.count_loops().values()) == 12
+        assert coauthors.simplify().count_edges() == 14484
+        assert coauthors.average_degree() == pytest.approx(5.53, abs=5e-3)
+
+        sizes = Counter(len(c) for c in coauthors.weakly_connected_components())
+        assert sorted(sizes)[-2:] == [14, 4158]
+        assert sizes.most_common(4) == [(2, 177), (3, 98), (4, 30), (5, 17)]
+        assert (sum(sizes.values()), 5242 - 4158) == (355, 1084)
+
+    def test_physics(self):
+        import edgecase as ec
+
+        physics = ec.physics()
+        assert (physics.count_nodes(), physics.count_edges()) == (12008, 237010)
+        assert sum(physics.count_loops().values()) == 32
+        assert physics.simplify().count_edges() == 118489
+        assert physics.average_degree() == pytest.approx(19.74, abs=5e-3)
+
+        cores = physics.coreness(return_dict=True)
+        paper = physics.subgraph([n for n, k in cores.items() if k == 238])
+        assert (paper.count_nodes(), paper.count_edges()) == (239, 239 * 238 // 2)
+        assert round(paper.count_edges() / physics.count_edges(), 3) == 0.24
+
+    def test_wiki_vote(self):
+        import edgecase as ec
+
+        wiki = ec.wiki_vote()
+        assert (wiki.count_nodes(), wiki.count_edges(), wiki.is_directed()) == (7115, 103689, True)
+        assert wiki.get_node_df()["label"][0] == "2"
+        assert wiki.average_degree() == pytest.approx(29.15, abs=5e-3)
+        assert wiki.count_weakly_connected_components() == 24
+
+        votes = wiki.get_edge_df(labels=True)
+        voters = votes["source"].unique()
+        candidates = votes["target"].unique()
+        both = voters.is_in(candidates.implode()).sum()
+        assert (voters.len(), candidates.len(), both) == (6110, 2381, 1376)
+        top = votes.group_by("target").len().sort("len", descending=True).head(3)
+        assert top["len"].to_list() == [457, 361, 340]
+
+    def test_condmat(self):
+        import edgecase as ec
+
+        condmat = ec.condmat()
+        assert (condmat.count_nodes(), condmat.count_edges()) == (23133, 186936)
+        assert sum(condmat.count_loops().values()) == 58
+        assert condmat.simplify().count_edges() == 93439
+        assert condmat.average_degree() == pytest.approx(8.08, abs=5e-3)
+        assert round(condmat.average_clustering_coefficient(), 3) == 0.633
+        assert round(condmat.transitivity(), 3) == 0.264
+
+        import polars as pl
+
+        condmat.clustering_coefficient()
+        labels = ["0-5", "6-20", "21-99", "100+"]
+        coauthors = pl.col("degree").cut([5, 20, 99], labels=labels)
+        table = (
+            condmat.get_node_df()
+            .sort("degree")
+            .group_by(coauthors=coauthors, maintain_order=True)
+            .agg(
+                authors=pl.len(),
+                clustering=pl.col("clustering_coefficient").mean().round(3),
+            )
+        )
+        assert table.rows() == [
+            ("0-5", 12727, 0.705),
+            ("6-20", 8625, 0.608),
+            ("21-99", 1753, 0.247),
+            ("100+", 28, 0.078),
+        ]
+        # most of the pairs of co-authors are those of authors with more than 20
+        pairs = {n: d * (d - 1) // 2 for n, d in condmat.degrees(return_dict=True).items()}
+        prolific = sum(p for n, p in pairs.items() if condmat.get_degree(n) > 20)
+        assert prolific / sum(pairs.values()) > 0.5
+
+    def test_enron(self):
+        import edgecase as ec
+
+        enron = ec.enron()
+        assert (enron.count_nodes(), enron.count_edges(), enron.is_directed()) == (
+            36692,
+            367662,
+            True,
+        )
+        assert _labels(enron) == (-1, 36690)
+        email = enron.to_undirected()
+        assert (enron.reciprocity(), email.count_edges()) == (1.0, 183831)
+        assert email.average_degree() == pytest.approx(10.02, abs=5e-3)
+
+    def test_gnutella(self):
+        import edgecase as ec
+
+        gnutella = ec.gnutella()
+        assert (gnutella.count_nodes(), gnutella.count_edges()) == (6301, 20777)
+        assert _labels(gnutella) == (-1, 6299)
+        assert gnutella.average_degree() == pytest.approx(6.59, abs=5e-3)
+        largest = max(gnutella.strongly_connected_components(), key=len)
+        ids = gnutella.get_node_ids(limit=None)
+        out_degrees = [gnutella.get_out_degree(n) for n in ids]
+        assert (gnutella.reciprocity(), len(largest), out_degrees.count(0)) == (0.0, 2068, 3836)
+
+
 def _add_stave(graph, extraction, number):
     """The guide page's add_stave(), adding one stave's records to `graph`."""
     import polars as pl
