@@ -4,6 +4,65 @@ import polars as pl
 
 from edgecase.graph import Graph
 
+# Great Tables is imported when a table is made, as it takes longer to import than EdgeCase
+if TYPE_CHECKING:
+    from great_tables import GT
+
+# the centrality measures, with their column labels
+_MEASURES = {"degree": "Degree", "betweenness": "Betweenness", "pagerank": "PageRank"}
+
+# the rows of the summary: row group, statistic, and decimals (0 for a count)
+_SUMMARY_ROWS = [
+    ("Size", "Nodes", 0),
+    ("Size", "Edges", 0),
+    ("Structure", "Density", 3),
+    ("Structure", "Mean degree", 2),
+    ("Structure", "Clustering", 3),
+    ("Structure", "Components", 0),
+]
+_CENTRALITY_ROWS = [
+    ("Centrality", "Highest degree", 0),
+    ("Centrality", "Highest betweenness", 3),
+    ("Centrality", "Highest PageRank", 3),
+]
+
+
+def _scores(graph: Graph, measure: str) -> dict[int, float]:
+    """A centrality measure of every node, keyed by node ID."""
+    if measure == "degree":
+        return graph.degrees(return_dict=True)
+    if measure == "betweenness":
+        return graph.betweenness_centrality(return_dict=True)
+    return graph.pagerank(return_dict=True)
+
+
+def _statistics(graph: Graph, include_centrality: bool) -> list[Optional[float]]:
+    """The values of the summary's rows, in order."""
+    values = [
+        graph.count_nodes(),
+        graph.count_edges(),
+        graph.density(),
+        graph.average_degree(),
+        graph.average_clustering_coefficient(),
+        graph.count_weakly_connected_components(),
+    ]
+    if include_centrality:
+        for measure in _MEASURES:
+            scores = _scores(graph, measure)
+            values.append(max(scores.values()) if scores else None)
+    return values
+
+
+def _format(table: "GT", rows: list[tuple[str, str, int]]) -> "GT":
+    """Format each row with its own number of decimals."""
+    for decimals in sorted({decimals for _, _, decimals in rows}):
+        indices = [i for i, row in enumerate(rows) if row[2] == decimals]
+        if decimals == 0:
+            table = table.fmt_integer(rows=indices)
+        else:
+            table = table.fmt_number(rows=indices, decimals=decimals)
+    return table.sub_missing()
+
 
 def tbl_network_summary(
     graph: Graph,
