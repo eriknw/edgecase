@@ -643,5 +643,5 @@ class MultiplexGraph:
 
         if return_dict:
             return communities
-        self._last_communities = communities
+        self._store(attr_name or "multiplex_cmty", communities)
         return self
