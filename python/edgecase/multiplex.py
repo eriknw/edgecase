@@ -509,6 +509,7 @@ class MultiplexGraph:
         layer_weights: Optional[dict[str, float]] = None,
         method: str = "louvain",
         resolution: float = 1.0,
+        attr_name: Optional[str] = None,
         return_dict: bool = False,
     ) -> Union[dict[str, int], "MultiplexGraph"]:
         """
