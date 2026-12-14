@@ -188,11 +188,15 @@ class CypherTypeWarning(UserWarning):
 
     import edgecase as ec
 
-    graph = ec.from_cypher("CREATE (:Person {name: 'Ann', born: date('1990-05-01')})")
+    graph = ec.from_cypher(
+        "CREATE (:Person {name: 'Ann', born: date('1990-05-01')})"
+    )
 
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        graph.match("MATCH (p:Person) WHERE p.born = '1990-05-01' RETURN p.name")
+        graph.match(
+            "MATCH (p:Person) WHERE p.born = '1990-05-01' RETURN p.name"
+        )
 
     print(textwrap.fill(str(caught[0].message), 72))
     ```
@@ -200,7 +204,9 @@ class CypherTypeWarning(UserWarning):
     Reading the string as a date makes the comparison work:
 
     ```{python}
-    graph.match("MATCH (p:Person) WHERE p.born = date('1990-05-01') RETURN p.name")
+    graph.match(
+        "MATCH (p:Person) WHERE p.born = date('1990-05-01') RETURN p.name"
+    )
     ```
     """
 
@@ -251,7 +257,8 @@ class CypherScopeWarning(UserWarning):
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         graph.match(
-            "MATCH (p:Person) CALL { MATCH (p)-->(f) RETURN f } RETURN p.name, f.name"
+            "MATCH (p:Person) CALL { MATCH (p)-->(f) RETURN f } "
+            "RETURN p.name, f.name"
         )
 
     print(textwrap.fill(str(caught[0].message), 72))
@@ -260,7 +267,10 @@ class CypherScopeWarning(UserWarning):
     Importing the variable makes the subquery read the `p` of each row:
 
     ```{python}
-    graph.match("MATCH (p:Person) CALL (p) { MATCH (p)-->(f) RETURN f } RETURN p.name, f.name")
+    graph.match(
+        "MATCH (p:Person) CALL (p) { MATCH (p)-->(f) RETURN f } "
+        "RETURN p.name, f.name"
+    )
     ```
     """
 
@@ -309,7 +319,8 @@ class CypherSchemaError(ValueError):
     try:
         graph.match("MATCH (p:Persn)-[:KNOW]->(q) RETURN q.name", strict=True)
     except ec.CypherSchemaError as e:
-        print(e)
+        for _, _, message in e.problems:
+            print(textwrap.fill(message, 72))
     ```
     """
 
