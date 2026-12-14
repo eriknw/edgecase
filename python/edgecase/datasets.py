@@ -2438,43 +2438,78 @@ def celegans_neural() -> Graph:
 
 def power_grid() -> Graph:
     """
-    US Power Grid network.
+    US power grid network.
 
-    Topology of the Western States Power Grid of the United States. An undirected, unweighted
-    network representing high-voltage transmission lines.
+    The high-voltage power grid of the Western States of the United States, as compiled by Duncan
+    Watts and Steven Strogatz. Each node is a generator, transformer or substation, and each edge
+    a transmission line between two of them. It's one of the original small-world networks, and a
+    sparse infrastructure network often used to study robustness and cascading failures.
 
     Network Properties:
 
-    - Nodes: 4,941
-    - Edges: 6,594
-    - Directed: No
-    - Weighted: No
-    - Avg degree: 2.67
+    - 4,941 nodes (stations, labeled `"0"` to `"4940"`, each one less than its number in the
+      source file)
+    - 6,594 edges (transmission lines)
+    - Undirected, unweighted
+    - Average degree: 2.67
+    - Connected, with a diameter of 46
 
     Returns
     -------
     Graph
-        US power grid network
+        The US power grid network
+
+    See Also
+    --------
+    internet : Another infrastructure network, with hubs where the grid has none.
+    Graph.diameter : The longest of the shortest paths between stations.
+    Graph.mean_distance : The typical number of lines between two stations.
+
+    Notes
+    -----
+    Watts, D. J. and Strogatz, S. H. (1998). Collective dynamics of 'small-world' networks.
+    *Nature*, 393(6684), 440-442.
 
     Examples
     --------
-    Drawn whole, the grid is a tangle of nearly 5,000 stations. Its profile charts its degrees,
-    components and cores instead:
+    Load the network. The stations are labeled by their numbers in the source file, less one:
 
     ```{python}
     import edgecase as ec
 
-    ec.power_grid().plot_profile()
+    grid = ec.power_grid()
+    print(grid.count_nodes(), grid.count_edges(), grid.is_directed())
+
+    grid.get_node_df().head(3)
+    ```
+
+    The profile charts the grid's degrees, components and cores:
+
+    ```{python}
+    grid.plot_profile()
     ```
 
     No station has more than 19 lines, and a quarter of them, 1,226, have one. The grid is in one
     piece, and its cores are shallow: 4,710 of the 4,941 stations are in no core past the 2-core,
     and the deepest is the 5-core, of 12.
 
-    Notes
-    -----
-    Classic example of a sparse infrastructure network with small-world properties.
-    Used to study robustness and cascading failures.
+    A grid spread across half a continent has few shortcuts, so its paths are long. The two
+    stations farthest apart are 46 lines from each other and a typical pair about 19, and even the
+    most central station is 23 lines from the farthest:
+
+    ```{python}
+    grid.diameter(), grid.radius(), round(grid.mean_distance(), 2)
+    ```
+
+    Drawn whole, the grid has no hubs to hold it together, only chains of stations and loose
+    clusters:
+
+    ```{python}
+    grid.plot(show_labels=False, seed=1)
+    ```
+
+    [Datasets](../user-guide/datasets.qmd#networks-from-data-repositories) compares these
+    distances with those of the other networks.
     """
     return _load_dataset_from_file(
         "power_grid.mtx",
@@ -2488,31 +2523,59 @@ def pgp() -> Graph:
     """
     PGP web of trust network.
 
-    Pretty-Good-Privacy (PGP) encryption software users and their trust relationships. Directed
-    edges represent trust/certification relationships between users.
+    The largest connected group of users of the Pretty Good Privacy (PGP) encryption software,
+    as studied by Marián Boguñá and colleagues. Two users are linked when one has signed the
+    other's public key, vouching for it, so the web records whom each user trusts. It's a
+    social network that grew without central control, with a heavy-tailed degree distribution.
 
     Network Properties:
 
-    - Nodes: 10,680
-    - Edges: 24,340
-    - Directed: Yes
-    - Weighted: No
-    - Avg degree: 4.56
+    - 10,680 nodes (users, labeled `"0"` to `"10679"`, each one less than its number in the
+      source file)
+    - 24,340 arcs (signatures)
+    - Loaded as directed, unweighted
+    - Average degree: 4.56
+    - Connected
+
+    The network was published as undirected, and the file stores each link once, so no arc is
+    reciprocated and an arc's direction is only the order its pair is stored in. 24 pairs are
+    stored twice, and `to_undirected()` merges them, giving the published network of 24,316
+    links.
 
     Returns
     -------
     Graph
-        PGP trust network
+        The PGP web of trust
+
+    See Also
+    --------
+    internet : A network of about the same size whose hubs avoid each other.
+    Graph.to_undirected : Make the web undirected, as published.
+    Graph.assortativity_degree : Whether users with many links link to each other.
+
+    Notes
+    -----
+    Boguñá, M., Pastor-Satorras, R., Díaz-Guilera, A. and Arenas, A. (2004). Models of social
+    networks based on social distance attachment. *Physical Review E*, 70(5), 056122.
 
     Examples
     --------
-    The profile of the network's degrees, components and cores, with the signatures given and
-    received counted together:
+    Load the network. It loads as directed, but no arc is reciprocated:
 
     ```{python}
     import edgecase as ec
 
-    ec.pgp().plot_profile()
+    pgp = ec.pgp()
+    print(pgp.count_nodes(), pgp.count_edges(), pgp.is_directed())
+
+    pgp.reciprocity()
+    ```
+
+    The profile of the network's degrees, components and cores, with each user's arcs in and out
+    counted together:
+
+    ```{python}
+    pgp.plot_profile()
     ```
 
     4,229 of the 10,680 users, two fifths, have one signature, and six have a hundred or more, up
@@ -2521,10 +2584,27 @@ def pgp() -> Graph:
     [Static plots](../user-guide/plotting.qmd#a-profile-of-the-graph) compares these cores with
     those that `plot(reduce="core")` draws.
 
-    Notes
-    -----
-    Real-world trust network from cryptographic key signing.
-    Exhibits power-law degree distribution and strong clustering.
+    Made undirected, as published, the web has 24,316 links. Users with many links tend to be
+    linked to each other: the degree assortativity is positive, 0.238, as in many social
+    networks, where that of the `internet()`, whose hubs link mostly to small systems, is
+    -0.182. A user's contacts often know each other too, with a transitivity of 0.378:
+
+    ```{python}
+    trust = pgp.to_undirected()
+    print(trust.count_edges())
+
+    round(trust.assortativity_degree(), 3), round(trust.transitivity(), 3)
+    ```
+
+    Drawn whole, the web is a loose core with chains of users and small clusters reaching out
+    from it:
+
+    ```{python}
+    trust.plot(show_labels=False, seed=1)
+    ```
+
+    [Datasets](../user-guide/datasets.qmd#networks-from-data-repositories) lists the other
+    networks from public collections.
     """
     return _load_dataset_from_file(
         "pgp.mtx",
@@ -2536,41 +2616,98 @@ def pgp() -> Graph:
 
 def internet() -> Graph:
     """
-    Internet Autonomous Systems network.
+    Internet autonomous systems network.
 
-    Graph of autonomous systems (AS) that comprise the Internet. Nodes represent autonomous systems,
-    edges represent BGP connections.
+    The links between the autonomous systems of the Internet on January 2, 2000, from the BGP
+    logs of the University of Oregon's Route Views project, as published by Jure Leskovec and
+    colleagues. An autonomous system is a network under one administration, such as an Internet
+    provider's or a university's, and two are linked when they exchange traffic directly.
 
     Network Properties:
 
-    - Nodes: 6,474
-    - Edges: 13,895
-    - Directed: No
-    - Weighted: No
-    - Avg degree: 4.29
+    - 6,474 nodes (autonomous systems, labeled `"-1"` to `"6472"`, each one less than its number
+      in the source file, which counts from 0)
+    - 13,895 edges, 1,323 of them loops, so 12,572 between distinct systems
+    - Undirected, unweighted
+    - Average degree: 3.88, not counting the loops
+    - Connected
 
     Returns
     -------
     Graph
-        Internet AS topology network
+        The Internet autonomous systems network
+
+    See Also
+    --------
+    power_grid : Another infrastructure network, with no hubs.
+    pgp : A network of about the same size whose hubs link to each other.
+    Graph.assortativity_degree : Whether systems with many links link to each other.
+    Graph.simplify : Drop the 1,323 loops.
+
+    Notes
+    -----
+    Leskovec, J., Kleinberg, J. and Faloutsos, C. (2005). Graphs over time: densification laws,
+    shrinking diameters and possible explanations. *Proceedings of the Eleventh ACM SIGKDD
+    International Conference on Knowledge Discovery and Data Mining*, 177-187.
 
     Examples
     --------
-    The profile of the network's degrees, components and cores:
+    Load the network. The systems are labeled by their numbers in the source file, less one, and
+    1,323 of the edges are loops:
 
     ```{python}
     import edgecase as ec
 
-    ec.internet().plot_profile()
+    internet = ec.internet()
+    print(
+        internet.count_nodes(), internet.count_edges(), internet.is_directed()
+    )
+
+    sum(internet.count_loops().values())
+    ```
+
+    The profile of the network's degrees, components and cores:
+
+    ```{python}
+    internet.plot_profile()
     ```
 
     The degrees fall on a nearly straight line on the log axes, a heavy tail: 2,384 of the 6,474
     systems, 37%, have one link, and one has 1,458. The profile leaves out the file's 1,323
     self-loops. The network is in one piece, and its deepest core, the 12-core, has 21 systems.
 
-    Notes
-    -----
-    Snapshot from January 2, 2000 from University of Oregon Route Views Project.
+    The hubs link mostly to small systems rather than to each other. Without the loops, the degree
+    assortativity is -0.182, and the systems with one or two links have neighbors of about 300
+    links on average, where the 20 systems with a hundred or more have neighbors of 31:
+
+    ```{python}
+    import polars as pl
+
+    internet.simplify().average_neighbor_degree()
+    print(round(internet.assortativity_degree(), 3))
+
+    labels = ["1-2", "3-9", "10-99", "100+"]
+    links = pl.col("degree").cut([2, 9, 99], labels=labels)
+    (
+        internet.get_node_df()
+        .sort("degree")
+        .group_by(links=links, maintain_order=True)
+        .agg(
+            systems=pl.len(),
+            neighbor_degree=pl.col("average_neighbor_degree").mean().round(1),
+        )
+    )
+    ```
+
+    Drawn whole, the systems pack into one dense mass, with many of those of few links scattered
+    around its edge:
+
+    ```{python}
+    internet.plot(show_labels=False, seed=1)
+    ```
+
+    [Datasets](../user-guide/datasets.qmd#networks-from-data-repositories) lists the other
+    networks from public collections, and how to simplify those that aren't simple.
     """
     return _load_dataset_from_file(
         "internet.mtx",
@@ -2582,41 +2719,86 @@ def internet() -> Graph:
 
 def ca_grqc() -> Graph:
     """
-    Arxiv GR-QC (General Relativity and Quantum Cosmology) collaboration network.
+    arXiv GR-QC (General Relativity and Quantum Cosmology) collaboration network.
 
-    A scientific collaboration network from e-print arXiv. Nodes are authors, edges represent
-    co-authorship.
-
-    **Expected file**: `data/ca_grqc.mtx`
+    The co-authorships among the authors of the papers submitted to the General Relativity and
+    Quantum Cosmology section of arXiv from January 1993 to April 2003, as published by Jure
+    Leskovec and colleagues. Two authors are linked when they wrote a paper together, so the
+    authors of each paper are all linked to each other.
 
     Network Properties:
 
-    - Nodes: 5,242
-    - Edges: 28,980
-    - Directed: No
-    - Weighted: No
-    - Avg degree: 11.06
+    - 5,242 nodes (authors, labeled by their numbers in the source file less one, e.g. `"12"`;
+      the numbers have gaps)
+    - 28,980 edges: each of the 14,484 collaborations twice, once each way, and 12 loops
+    - Undirected, unweighted
+    - Average degree: 5.53, once simplified
+    - 355 components, the largest of 4,158 authors
 
     Returns
     -------
     Graph
-        Arxiv collaboration network
+        The arXiv GR-QC collaboration network
+
+    See Also
+    --------
+    physics : The co-authorships of another section of arXiv.
+    condmat : The co-authorships of another section of arXiv.
+    Graph.simplify : Make each collaboration one edge.
+    Graph.weakly_connected_components : The groups of authors linked by co-authorship.
+
+    Notes
+    -----
+    Leskovec, J., Kleinberg, J. and Faloutsos, C. (2007). Graph evolution: densification and
+    shrinking diameters. *ACM Transactions on Knowledge Discovery from Data*, 1(1), 2.
 
     Examples
     --------
-    The file lists every collaboration twice, once each way, so `simplify()` comes first;
-    without it, every degree and core number of the profile would be doubled:
+    Load the network. The file lists every collaboration twice, once each way, and has 12 loops,
+    so `simplify()` comes first; without it, every degree and core number would be doubled:
 
     ```{python}
     import edgecase as ec
 
-    ec.ca_grqc().simplify().plot_profile()
+    coauthors = ec.ca_grqc()
+    print(coauthors.count_nodes(), coauthors.count_edges())
+
+    coauthors.simplify()
+    coauthors.count_edges()
+    ```
+
+    The profile of the network's degrees, components and cores:
+
+    ```{python}
+    coauthors.plot_profile()
     ```
 
     An author has 5.53 co-authors on average, and at most 81. The network falls into 355
     components: the largest holds 79% of the authors, and 177 are pairs who wrote only with each
     other. The deepest core is the 43-core, of 44 authors who are all linked to each other, most
     likely the authors of a single paper.
+
+    The 1,084 authors outside the largest component are in 354 small groups who wrote only among
+    themselves. The largest of these has 14 authors, after the 4,158 of the largest component, and
+    most are pairs or triples:
+
+    ```{python}
+    from collections import Counter
+
+    components = coauthors.weakly_connected_components()
+    sizes = Counter(len(component) for component in components)
+
+    sorted(sizes)[-2:], sizes.most_common(4)
+    ```
+
+    Drawn whole, the small groups are set out in rows beside and below the largest component:
+
+    ```{python}
+    coauthors.plot(show_labels=False, seed=1)
+    ```
+
+    [Datasets](../user-guide/datasets.qmd#networks-from-data-repositories) lists the other
+    networks from public collections, and how to simplify those that aren't simple.
     """
     return _load_dataset_from_file(
         "ca_grqc.mtx",
@@ -2628,39 +2810,84 @@ def ca_grqc() -> Graph:
 
 def physics() -> Graph:
     """
-    High Energy Physics - Phenomenology collaboration network.
+    arXiv HEP-PH (High Energy Physics - Phenomenology) collaboration network.
 
-    A scientific collaboration network from e-print arXiv. Nodes are authors, edges represent
-    co-authorship on papers in the High Energy Physics - Phenomenology category.
+    The co-authorships among the authors of the papers submitted to the High Energy Physics -
+    Phenomenology section of arXiv from January 1993 to April 2003, as published by Jure Leskovec
+    and colleagues. Two authors are linked when they wrote a paper together, so the authors of
+    each paper are all linked to each other.
 
     Network Properties:
 
-    - Nodes: 12,008
-    - Edges: 237,010
-    - Directed: No
-    - Weighted: No
-    - Avg degree: 39.47
+    - 12,008 nodes (authors, labeled by their numbers in the source file less one, e.g. `"4"`; the
+      numbers have gaps)
+    - 237,010 edges: each of the 118,489 collaborations twice, once each way, and 32 loops
+    - Undirected, unweighted
+    - Average degree: 19.74, once simplified
+    - 278 components, the largest holding 93% of the authors
 
     Returns
     -------
     Graph
-        High Energy Physics collaboration network
+        The arXiv HEP-PH collaboration network
+
+    See Also
+    --------
+    ca_grqc : The co-authorships of another section of arXiv.
+    condmat : The co-authorships of another section of arXiv.
+    Graph.coreness : The deepest core each author is in.
+    Graph.simplify : Make each collaboration one edge.
+
+    Notes
+    -----
+    Leskovec, J., Kleinberg, J. and Faloutsos, C. (2007). Graph evolution: densification and
+    shrinking diameters. *ACM Transactions on Knowledge Discovery from Data*, 1(1), 2.
 
     Examples
     --------
-    The file lists every collaboration twice, once each way, so `simplify()` comes first;
-    without it, every degree and core number of the profile would be doubled:
+    Load the network. The file lists every collaboration twice, once each way, and has 32 loops,
+    so `simplify()` comes first; without it, every degree and core number would be doubled:
 
     ```{python}
     import edgecase as ec
 
-    ec.physics().simplify().plot_profile()
+    physics = ec.physics()
+    print(physics.count_nodes(), physics.count_edges())
+
+    physics.simplify()
+    physics.count_edges()
+    ```
+
+    The profile of the network's degrees, components and cores:
+
+    ```{python}
+    physics.plot_profile()
     ```
 
     An author has 19.7 co-authors on average, and 428 have a hundred or more, up to 491. The
     largest of the 278 components holds 93% of the authors. One core lies far past the others:
     after the 98-core, the next is the 238-core, of 239 authors who are all linked to each other,
     most likely the authors of a single paper.
+
+    That one paper weighs on any measure that counts edges. Its 239 authors are linked by 28,441
+    collaborations, every pair of them, which is 24% of all the network's edges:
+
+    ```{python}
+    cores = physics.coreness(return_dict=True)
+    paper = physics.subgraph([n for n, k in cores.items() if k == 238])
+    print(paper.count_nodes(), paper.count_edges())
+
+    round(paper.count_edges() / physics.count_edges(), 3)
+    ```
+
+    Drawn whole, the small components are set out in rows beside and below the largest one:
+
+    ```{python}
+    physics.plot(show_labels=False, seed=1)
+    ```
+
+    [Datasets](../user-guide/datasets.qmd#networks-from-data-repositories) lists the other
+    networks from public collections, and how to simplify those that aren't simple.
     """
     return _load_dataset_from_file(
         "physics.mtx",
@@ -2674,31 +2901,55 @@ def wiki_vote() -> Graph:
     """
     Wikipedia adminship voting network.
 
-    A directed network of votes for Wikipedia adminship elections. Nodes represent Wikipedia users
-    and edges represent votes from one user to another.
+    The votes in the elections of Wikipedia's administrators, from the start of Wikipedia to
+    January 2008, as published by Jure Leskovec and colleagues. A user becomes an administrator
+    after an election in which other users vote for or against them, and each arc is a vote, from
+    the voter to the candidate. The data doesn't record which way each vote went.
 
     Network Properties:
 
-    - Nodes: 7,115
-    - Edges: 103,689
-    - Directed: Yes
-    - Weighted: No
-    - Avg degree: 14.57
+    - 7,115 nodes (users, labeled by their numbers in the source file less one, e.g. `"2"`; the
+      numbers have gaps)
+    - 103,689 arcs (votes, from voter to candidate)
+    - Directed, unweighted
+    - Average degree: 29.15, in and out together, so 14.57 votes cast per user
+    - 24 weak components, the largest of all but 49 users
 
     Returns
     -------
     Graph
-        Wikipedia voting network
+        The Wikipedia adminship voting network
+
+    See Also
+    --------
+    gnutella : Another directed network with few arcs returned.
+    Graph.reciprocity : The share of votes that were returned.
+    Graph.triadic_census : Count the patterns of votes among three users.
+    Graph.pagerank : Rank the candidates by the votes they received.
+
+    Notes
+    -----
+    Leskovec, J., Huttenlocher, D. and Kleinberg, J. (2010). Signed networks in social media.
+    *Proceedings of the SIGCHI Conference on Human Factors in Computing Systems*, 1361-1370.
 
     Examples
     --------
-    The profile of the network's degrees, components and cores, with the votes cast and received
-    counted together:
+    Load the network. Each arc is a vote, from the voter to the candidate:
 
     ```{python}
     import edgecase as ec
 
-    ec.wiki_vote().plot_profile()
+    wiki = ec.wiki_vote()
+    print(wiki.count_nodes(), wiki.count_edges(), wiki.is_directed())
+
+    wiki.get_edge_df(labels=True).head(3)
+    ```
+
+    The profile of the network's degrees, components and cores, with the votes cast and received
+    counted together:
+
+    ```{python}
+    wiki.plot_profile()
     ```
 
     A user has 29.1 votes on average, and 2,315 of the 7,115, a third, have one; 561 have a hundred
@@ -2706,9 +2957,27 @@ def wiki_vote() -> Graph:
     pairs and 3 triples. The cores run deep: 2,329 users are in no core past the 1-core, but the
     56-core still has 313.
 
-    Notes
-    -----
-    Includes all Wikipedia voting data from inception to January 2008.
+    The users fall into voters and candidates. 6,110 cast a vote and 2,381 stood as candidates,
+    and 1,376 of them did both. The candidates who received the most votes had 457, 361 and 340:
+
+    ```{python}
+    votes = wiki.get_edge_df(labels=True)
+    voters = votes["source"].unique()
+    candidates = votes["target"].unique()
+    both = voters.is_in(candidates.implode()).sum()
+    print(voters.len(), candidates.len(), both)
+
+    votes.group_by("target").len().sort("len", descending=True).head(3)
+    ```
+
+    Drawn whole, nearly all the users are in one dense mass, with a few small pieces apart:
+
+    ```{python}
+    wiki.plot(show_labels=False, seed=1)
+    ```
+
+    [Datasets](../user-guide/datasets.qmd#networks-from-data-repositories) lists the other
+    networks from public collections.
     """
     return _load_dataset_from_file(
         "wiki_vote.mtx",
@@ -2720,39 +2989,103 @@ def wiki_vote() -> Graph:
 
 def condmat() -> Graph:
     """
-    Condensed Matter Physics collaboration network.
+    arXiv Condensed Matter collaboration network.
 
-    A scientific collaboration network from e-print arXiv. Nodes are authors, edges represent
-    co-authorship on papers in the Condensed Matter category.
+    The co-authorships among the authors of the papers submitted to the Condensed Matter section
+    of arXiv from January 1993 to April 2003, as published by Jure Leskovec and colleagues. Two
+    authors are linked when they wrote a paper together, so the authors of each paper are all
+    linked to each other.
 
     Network Properties:
 
-    - Nodes: 23,133
-    - Edges: 186,936
-    - Directed: No
-    - Weighted: No
-    - Avg degree: 16.17
+    - 23,133 nodes (authors, labeled by their numbers in the source file less one, e.g. `"0"`; the
+      numbers have gaps)
+    - 186,936 edges: each of the 93,439 collaborations twice, once each way, and 58 loops
+    - Undirected, unweighted
+    - Average degree: 8.08, once simplified
+    - 567 components, the largest holding 92% of the authors
 
     Returns
     -------
     Graph
-        Condensed Matter collaboration network
+        The arXiv Condensed Matter collaboration network
+
+    See Also
+    --------
+    ca_grqc : The co-authorships of another section of arXiv.
+    physics : The co-authorships of another section of arXiv.
+    Graph.clustering_coefficient : How often an author's co-authors wrote together too.
+    Graph.transitivity : The same, over all the pairs of co-authors at once.
+
+    Notes
+    -----
+    Leskovec, J., Kleinberg, J. and Faloutsos, C. (2007). Graph evolution: densification and
+    shrinking diameters. *ACM Transactions on Knowledge Discovery from Data*, 1(1), 2.
 
     Examples
     --------
-    The file lists every collaboration twice, once each way, so `simplify()` comes first;
-    without it, every degree and core number of the profile would be doubled:
+    Load the network. The file lists every collaboration twice, once each way, and has 58 loops,
+    so `simplify()` comes first; without it, every degree and core number would be doubled:
 
     ```{python}
     import edgecase as ec
 
-    ec.condmat().simplify().plot_profile()
+    condmat = ec.condmat()
+    print(condmat.count_nodes(), condmat.count_edges())
+
+    condmat.simplify()
+    condmat.count_edges()
+    ```
+
+    The profile of the network's degrees, components and cores:
+
+    ```{python}
+    condmat.plot_profile()
     ```
 
     An author has 8.08 co-authors on average, and at most 279. The largest of the 567 components
     holds 92% of the authors, and 287 are pairs. The core numbers spread wider than in the other
     co-authorship networks: the most common is 2, that of 3,639 authors, and the deepest core is
     the 25-core, of 26 authors who are all linked to each other.
+
+    Two measures of clustering disagree. The average clustering coefficient is 0.633, but the
+    transitivity is only 0.264. The average counts each author once, and most authors have a few
+    co-authors who often wrote together too. The transitivity counts each pair of an author's
+    co-authors, and most pairs are those of the prolific authors, whose co-authors seldom wrote
+    with each other:
+
+    ```{python}
+    import polars as pl
+
+    print(
+        round(condmat.average_clustering_coefficient(), 3),
+        round(condmat.transitivity(), 3),
+    )
+
+    condmat.clustering_coefficient()
+    labels = ["0-5", "6-20", "21-99", "100+"]
+    coauthors = pl.col("degree").cut([5, 20, 99], labels=labels)
+    (
+        condmat.get_node_df()
+        .sort("degree")
+        .group_by(coauthors=coauthors, maintain_order=True)
+        .agg(
+            authors=pl.len(),
+            clustering=pl.col("clustering_coefficient").mean().round(3),
+        )
+    )
+    ```
+
+    Past 20,000 nodes, `plot()` draws each crowd of nodes that is small on screen as one disc, a
+    stand-in, so the largest component is drawn as a field of them, with the small components in
+    rows below and beside it:
+
+    ```{python}
+    condmat.plot(show_labels=False, seed=1)
+    ```
+
+    [Datasets](../user-guide/datasets.qmd#networks-from-data-repositories) lists the other
+    networks from public collections, and how to simplify those that aren't simple.
     """
     return _load_dataset_from_file(
         "condmat.mtx",
@@ -2764,43 +3097,88 @@ def condmat() -> Graph:
 
 def enron() -> Graph:
     """
-    Enron email communication network.
+    Enron email network.
 
-    A directed network of email communications within the Enron corporation. Nodes are email
-    addresses, edges represent emails sent from one address to another.
+    The email of the Enron corporation, from the corpus of about half a million emails that the
+    Federal Energy Regulatory Commission made public during its investigation of the company, as
+    published by Jure Leskovec and colleagues. Each node is an email address, and two addresses
+    are linked when at least one email was sent between them, either way. The corpus is the
+    mailboxes of a group of Enron employees, so addresses outside Enron appear only through the
+    email they exchanged with those employees.
 
     Network Properties:
 
-    - Nodes: 36,692
-    - Edges: 367,662
-    - Directed: Yes
-    - Weighted: No
-    - Avg degree: 20.04
+    - 36,692 nodes (email addresses, labeled `"-1"` to `"36690"`, each one less than its number in
+      the source file, which counts from 0)
+    - 367,662 arcs: each of the 183,831 pairs of addresses that exchanged email, once each way
+    - Loaded as directed, unweighted; `to_undirected()` makes each pair one edge
+    - Average degree: 10.02, once undirected
+    - 1,065 components, the largest holding 92% of the addresses
+
+    The arcs' directions don't record who wrote to whom: an arc runs each way between any two
+    addresses linked by an email.
 
     Returns
     -------
     Graph
-        Enron email network
+        The Enron email network
+
+    See Also
+    --------
+    wiki_vote : A directed network whose arcs do record a direction.
+    Graph.reciprocity : The share of arcs whose reverse is there too.
+    Graph.to_undirected : Make each pair of addresses one edge.
+
+    Notes
+    -----
+    Klimt, B. and Yang, Y. (2004). Introducing the Enron corpus. *First Conference on Email and
+    Anti-Spam (CEAS)*.
+
+    Leskovec, J., Lang, K. J., Dasgupta, A. and Mahoney, M. W. (2009). Community structure in large
+    networks: natural cluster sizes and the absence of large well-defined clusters. *Internet
+    Mathematics*, 6(1), 29-123.
 
     Examples
     --------
-    Every edge of the file runs both ways, so `to_undirected()` comes first, making each pair one
-    edge. Each address's degree is then the number of addresses it exchanged email with, where
-    the directed graph's profile would double every degree and core number:
+    Load the network. It loads as directed:
 
     ```{python}
     import edgecase as ec
 
-    ec.enron().to_undirected().plot_profile()
+    enron = ec.enron()
+    print(enron.count_nodes(), enron.count_edges(), enron.is_directed())
+    ```
+
+    Every arc's reverse is there too, so the reciprocity is 1, and `to_undirected()` makes each
+    pair of arcs one edge, half as many:
+
+    ```{python}
+    email = enron.to_undirected()
+
+    enron.reciprocity(), email.count_edges()
+    ```
+
+    Each address's degree is then the number of addresses it exchanged email with, where the
+    directed graph's profile would double every degree and core number:
+
+    ```{python}
+    email.plot_profile()
     ```
 
     An address exchanged email with 10 others on average, and one with 1,383. The largest of the
     1,065 components holds 92% of the addresses, and 727 of the others are pairs. The deepest
     core is the 43-core, of 275 addresses.
 
-    Notes
-    -----
-    Data from the Enron email corpus made public during the FERC investigation.
+    Past 20,000 nodes, `plot()` draws each crowd of nodes that is small on screen as one disc, a
+    stand-in, so the largest component is drawn as a field of them, with the small components in
+    rows below and beside it:
+
+    ```{python}
+    email.plot(show_labels=False, seed=1)
+    ```
+
+    [Datasets](../user-guide/datasets.qmd#networks-from-data-repositories) lists the other
+    networks from public collections.
     """
     return _load_dataset_from_file(
         "enron.mtx",
@@ -2812,38 +3190,88 @@ def enron() -> Graph:
 
 def gnutella() -> Graph:
     """
-    Gnutella peer-to-peer network snapshot.
+    Gnutella peer-to-peer network.
 
-    A directed graph of the Gnutella P2P file sharing network from August 8, 2002. Nodes represent
-    hosts, edges represent connections between hosts.
+    A snapshot of the Gnutella peer-to-peer file-sharing network on August 8, 2002, one of a series
+    from that month published by Jure Leskovec and colleagues. Each node is a host running
+    Gnutella, and each arc a connection from one host to another in the network's topology.
 
     Network Properties:
 
-    - Nodes: 6,301
-    - Edges: 20,777
-    - Directed: Yes
-    - Weighted: No
-    - Avg degree: 6.59
+    - 6,301 nodes (hosts, labeled `"-1"` to `"6299"`, each one less than its number in the
+      source file, which counts from 0)
+    - 20,777 arcs (connections)
+    - Directed, unweighted
+    - Average degree: 6.59, in and out together
+    - Two weak components: all the hosts but a pair are in one
 
     Returns
     -------
     Graph
-        Gnutella P2P network
+        The Gnutella peer-to-peer network
+
+    See Also
+    --------
+    wiki_vote : Another directed network with few arcs returned.
+    Graph.strongly_connected_components : The hosts that can reach each other.
+    Graph.reciprocity : The share of connections that run both ways.
+
+    Notes
+    -----
+    Ripeanu, M., Foster, I. and Iamnitchi, A. (2002). Mapping the Gnutella network: properties of
+    large-scale peer-to-peer systems and implications for system design. *IEEE Internet
+    Computing*, 6(1), 50-57.
+
+    Leskovec, J., Kleinberg, J. and Faloutsos, C. (2007). Graph evolution: densification and
+    shrinking diameters. *ACM Transactions on Knowledge Discovery from Data*, 1(1), 2.
 
     Examples
     --------
-    The profile of the network's degrees, components and cores:
+    Load the network. The hosts are labeled by their numbers in the source file, less one:
 
     ```{python}
     import edgecase as ec
 
-    ec.gnutella().plot_profile()
+    gnutella = ec.gnutella()
+    print(
+        gnutella.count_nodes(), gnutella.count_edges(), gnutella.is_directed()
+    )
+
+    gnutella.get_node_df().head(3)
+    ```
+
+    The profile of the network's degrees, components and cores:
+
+    ```{python}
+    gnutella.plot_profile()
     ```
 
     The degree chart bends at 10: 4,411 of the 6,301 hosts, 70%, have ten edges or fewer, and past
     that the count falls off steeply, to a most of 97. All the hosts but a pair are in one weak
     component. The most common core number is 5, that of 2,090 hosts, a third of them, and the
     deepest core, the 10-core, has 268.
+
+    No connection runs both ways, so the reciprocity is 0, and only 2,068 hosts, a third, can all
+    reach each other along the arcs. Most of the others, 3,836 hosts, have no arcs out at all, so
+    they reach no other host:
+
+    ```{python}
+    largest = max(gnutella.strongly_connected_components(), key=len)
+    ids = gnutella.get_node_ids(limit=None)
+    out_degrees = [gnutella.get_out_degree(n) for n in ids]
+
+    gnutella.reciprocity(), len(largest), out_degrees.count(0)
+    ```
+
+    Drawn whole, the hosts are one dense mass, with a few small clusters hanging off it and the
+    pair on its own:
+
+    ```{python}
+    gnutella.plot(show_labels=False, seed=1)
+    ```
+
+    [Datasets](../user-guide/datasets.qmd#networks-from-data-repositories) lists the other
+    networks from public collections.
     """
     return _load_dataset_from_file(
         "gnutella.mtx",
