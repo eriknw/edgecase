@@ -120,6 +120,13 @@ class TestCentrality:
         assert data(ec.tbl_centrality(ec.karate_club(), top=None)).height == 34
         assert data(ec.tbl_centrality(two_triangles(), top=100)).height == 6
 
+    def test_ranks_every_node_of_a_large_graph(self):
+        # `get_node_ids()` returns 1,000 IDs unless told otherwise
+        grid = ec.power_grid()
+        df = data(ec.tbl_centrality(grid, measures=["degree"], top=None))
+        assert df.height == 4941
+        assert df["degree"][0] == max(grid.degrees(return_dict=True).values())
+
     def test_values_match_the_methods(self):
         karate = ec.karate_club()
         df = data(ec.tbl_centrality(karate, top=None))
