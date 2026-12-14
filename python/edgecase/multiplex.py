@@ -529,47 +529,81 @@ class MultiplexGraph:
             Community detection method: `"louvain"` (default) or `"walktrap"`.
         resolution
             Resolution parameter (Louvain only).  Higher values produce more communities.
+        attr_name
+            The node attribute that stores the communities, on every layer. Defaults to
+            `"multiplex_cmty"`.
         return_dict
-            If `True`, return a `{node_label: community_id}` dictionary. Otherwise return `self` for
-            method chaining.
+            If `True`, return a `{node_label: community_id}` dictionary and store nothing.
+            Otherwise store the communities and return `self` for method chaining.
 
         Returns
         -------
         dict or MultiplexGraph
-            Community assignments keyed by node label, or `self`.
+            Community assignments keyed by node label, or `self`, with each node's community
+            stored on it in every layer. The layers are the graphs the `MultiplexGraph` was
+            given, so they gain the attribute too.
 
         Raises
         ------
         ValueError
             If `method` is not `"louvain"` or `"walktrap"`.
 
+        See Also
+        --------
+        Graph.cmty_louvain : Louvain communities of a single graph.
+        Graph.cmty_walktrap : Walktrap communities of a single graph.
+        MultiplexGraph.multiplex_pagerank : PageRank, from the same aggregate.
+
         Examples
         --------
+        Four people who call and email each other. A and B do both, so their tie counts twice in
+        the aggregate, and B's single email to C doesn't pull C away from D, whom C calls:
+
         ```{python}
         import edgecase as ec
 
-        layer_a = (
-            ec.Graph()
-            .add_node(label="A")
-            .add_node(label="B")
-            .add_node(label="C")
-            .add_node(label="D")
-            .add_edge(source="A", target="B")
-            .add_edge(source="C", target="D")
-        )
-        layer_b = (
-            ec.Graph()
-            .add_node(label="A")
-            .add_node(label="B")
-            .add_node(label="C")
-            .add_node(label="D")
-            .add_edge(source="A", target="B")
-            .add_edge(source="C", target="D")
-        )
+        people = ["A", "B", "C", "D"]
+        calls = ec.Graph().add_nodes(people).add_edges([("A", "B"), ("C", "D")])
+        email = ec.Graph().add_nodes(people).add_edges([("A", "B"), ("B", "C")])
+        mpx = ec.MultiplexGraph({"calls": calls, "email": email})
 
-        mpx = ec.MultiplexGraph({"a": layer_a, "b": layer_b})
-        mpx.multiplex_community_detection(return_dict=True)
+        mpx.multiplex_community_detection()
+        mpx.get_layer("email").get_node_df().select("label", "multiplex_cmty")
         ```
+
+        Each node's community is stored as `multiplex_cmty` in every layer.
+
+        ### The districts of a metro
+
+        A layer for each line of `metro()`, grouping its tracks by their `line` attribute, with
+        each station's fare zone carried into every layer:
+
+        ```{python}
+        metro = ec.metro()
+        stations = metro.get_node_df().select("label", "zone")
+        tracks = metro.get_edge_df(labels=True)
+
+        mpx = ec.MultiplexGraph({
+            line: ec.Graph().upsert_nodes(stations).add_edges(
+                group.select("source", "target").rows()
+            )
+            for (line,), group in tracks.group_by("line", maintain_order=True)
+        })
+
+        mpx.multiplex_community_detection()
+        (
+            mpx.get_layer("Ring").get_node_df()
+            .group_by("multiplex_cmty", "zone")
+            .len()
+            .sort("multiplex_cmty", "zone")
+        )
+        ```
+
+        Community 1 is zone 1 exactly: the seven downtown stations, six of them on the Ring and
+        the seventh, Central, where the Red and Blue lines cross. No single line covers downtown,
+        but together they make it one community. The outer zones split by direction instead: the
+        east end out to the airport (0), the harbor at the end of the Blue line (2), and the
+        stations of the west and north along the Green line (3).
         """
         if method not in ("louvain", "walktrap"):
             raise ValueError(f"Unknown method '{method}'; use 'louvain' or 'walktrap'")
