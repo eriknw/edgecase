@@ -68,7 +68,7 @@ def tbl_network_summary(
     graph: Graph,
     by: Optional[str] = None,
     include_centrality: bool = True,
-) -> Dict[str, Any]:
+) -> "GT":
     """
     Create a publication-ready summary table of network statistics.
 
