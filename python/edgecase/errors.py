@@ -39,6 +39,24 @@ class NodeNotFoundError(ValueError, KeyError):
     except ec.NodeNotFoundError as e:
         print(e)
     ```
+
+    Names that come from elsewhere, such as a file or a user, can include some the graph
+    lacks. `has_node()` finds them without raising:
+
+    ```{python}
+    names = ["A", "Z", "B", "Y"]
+    [name for name in names if not graph.has_node(name)]
+    ```
+
+    The error is a `KeyError` too, so code that catches `KeyError`, as a dictionary lookup
+    would need, catches it as well:
+
+    ```{python}
+    try:
+        graph.delete_node("Z")
+    except KeyError as e:
+        print(f"KeyError: {e}")
+    ```
     """
 
     # KeyError.__str__ would wrap the message in quotes
