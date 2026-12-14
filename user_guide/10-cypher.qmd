@@ -1311,7 +1311,7 @@ The common cases, and what to use instead:
 
 | Cypher | Instead |
 |---|---|
-| `CREATE`, `MERGE`, `SET`, `DELETE`, `REMOVE` | `from_cypher()` to build a graph, and `select_match()` followed by the `_ws` methods to change one |
+| `CREATE`, `MERGE`, `SET`, `DELETE`, `REMOVE` | `from_cypher()` to build a graph, `upsert_nodes()` and `upsert_edges()` to add to one or merge into it, and `select_match()` followed by the `_ws` methods to change one; the error names the method for each clause |
 | functions not listed [above](#functions) | compute in Polars on the `match()` table |
 | procedures other than `db.schema.visualization()` and `db.index.vector.queryNodes()`, such as `db.labels()`, `db.index.vector.queryRelationships()`, or APOC's | `schema_text()`, `get_schema()`, or EdgeCase's own methods; the error suggests a query that gives the same rows where there is one |
 | `elementId()` | `id()`, which is the ID in the `match()` table |
