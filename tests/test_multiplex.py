@@ -642,6 +642,31 @@ class TestStoredResults:
         assert "multiplex_pagerank" in ppi.get_node_df().columns
         assert "multiplex_pagerank" in coex.get_node_df().columns
 
+    def test_layers_of_more_than_a_thousand_nodes(self):
+        # `get_node_ids()` returns 1,000 IDs unless told otherwise
+        labels = [str(i) for i in range(1500)]
+        ring = (
+            ec.Graph()
+            .add_nodes(labels)
+            .add_edges([(labels[i], labels[(i + 1) % 1500]) for i in range(1500)])
+        )
+        path = (
+            ec.Graph()
+            .add_nodes(labels)
+            .add_edges([(labels[i], labels[i + 1]) for i in range(1499)])
+        )
+        mpx = MultiplexGraph({"ring": ring, "path": path})
+        assert mpx.count_shared_nodes() == 1500
+        mpx.multiplex_pagerank()
+        assert ring.get_node_df()["multiplex_pagerank"].null_count() == 0
+        assert path.get_node_df()["multiplex_pagerank"].null_count() == 0
+
+    def test_layers_differing_past_the_first_thousand_nodes(self):
+        one = ec.Graph().add_nodes([str(i) for i in range(1500)])
+        other = ec.Graph().add_nodes([str(i) for i in range(1499)] + ["x"])
+        with pytest.raises(ValueError, match="do not match"):
+            MultiplexGraph({"one": one, "other": other})
+
 
 # ===========================================================================
 # The metro, a layer per line (as in the docstrings)
