@@ -180,37 +180,71 @@ def tbl_centrality(
     top: Optional[int] = 10,
 ) -> "GT":
     """
-    Create a table of centrality measures for all nodes.
+    Create a table of the nodes ranked by their centrality.
+
+    Each row is a node, labeled by its label (or its ID, if it has none), and each column is a
+    centrality measure. The rows are ranked by the first measure, highest first, with ties in
+    the order of the node IDs. The measures are those of `degrees()`,
+    `betweenness_centrality()` and `pagerank()`, with their defaults. The graph isn't modified.
 
     Parameters
     ----------
     graph
-        The input graph.
+        The graph whose nodes to rank.
     measures
-        Centrality measures to compute. Options are: `"betweenness"`, `"pagerank"`, `"degree"`. If
-        `None`, computes all available measures.
+        The centrality measures, in the order of their columns: any of `"degree"`,
+        `"betweenness"` and `"pagerank"`. The first one ranks the nodes. Defaults to all three,
+        ranked by degree.
+    top
+        The number of nodes to show, from the top of the ranking. `None` shows every node.
 
     Returns
     -------
-    pl.DataFrame
-        DataFrame with centrality measures for each node.
+    GT
+        A Great Tables table, which renders in a notebook and can be styled further or saved
+        with the `great_tables` methods.
+
+    Raises
+    ------
+    ValueError
+        If `measures` is empty or names an unknown measure, or `top` isn't positive.
+
+    See Also
+    --------
+    tbl_network_summary : The statistics of the whole network.
+    Graph.betweenness_centrality : Betweenness, one of the measures, stored on the nodes.
+    Graph.pagerank : PageRank, one of the measures, stored on the nodes.
 
     Examples
     --------
-    ```python
+    The nodes of a small graph, two triangles joined by an edge, ranked by betweenness:
+
+    ```{python}
     import edgecase as ec
 
-    G = ec.Graph(directed=False)
-    for i in range(10):
-        G.add_node(label=str(i))
-    for i in range(9):
-        G.add_edge(source=str(i), target=str(i+1))
+    graph = ec.Graph.from_edges([
+        ("A", "B"), ("B", "C"), ("C", "A"),
+        ("C", "D"),
+        ("D", "E"), ("E", "F"), ("F", "D"),
+    ])
 
-    centrality_df = ec.tbl_centrality(G, measures=['pagerank', 'degree'])
-
-    # Returns DataFrame with centrality measures
-    centrality_df
+    ec.tbl_centrality(graph, measures=["betweenness", "degree"], top=4)
     ```
+
+    C and D, the ends of the bridge, tie at 0.6, and keep the order of their node IDs.
+
+    ### The key stations of a metro
+
+    Ranking the stations of `metro()` by betweenness, the share of shortest routes that pass
+    through each one. The metro is weighted by travel time, so the shortest routes are the
+    fastest:
+
+    ```{python}
+    ec.tbl_centrality(ec.metro(), measures=["betweenness", "degree"], top=5)
+    ```
+
+    Eastfield is second with only three tracks, since every route to Business Park and the
+    airport passes through it, while Central, where the Red and Blue lines cross, is fourth.
     """
     if measures is None:
         measures = ["betweenness", "pagerank", "degree"]
