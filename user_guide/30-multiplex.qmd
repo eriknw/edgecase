@@ -280,7 +280,8 @@ added to it as an isolated node.
 `multiplex_pagerank()` ranks the nodes by all
 the layers together. It adds the layers into a single weighted network, in which each tie counts
 with its own weight (1 if it has none) times the weight of its layer, and runs PageRank on the
-result. With `return_dict=True`, it returns the scores keyed by node label:
+result. It stores each node's score in every layer, as the `multiplex_pagerank` node attribute,
+or with `return_dict=True` returns the scores keyed by node label:
 
 ```{python}
 combined = office_mpx.multiplex_pagerank(return_dict=True)
@@ -309,26 +310,27 @@ weight 1. `damping=`, `max_iter=`, and `tol=` work as in
 
 `multiplex_community_detection()`
 finds communities in the same weighted sum of the layers, with the Louvain method by default or
-Walktrap with `method="walktrap"`. The results are keyed by node label, so they can be stored on any
-of the layers, or on the office graph, with `set_node_attrs()`:
+Walktrap with `method="walktrap"`. It stores each node's community in every layer, as the
+`multiplex_cmty` node attribute, so the node table of any layer shows them:
 
 ```{python}
-groups = office_mpx.multiplex_community_detection(return_dict=True)
-office.set_node_attrs("multiplex_cmty", groups)
-office.get_node_df().group_by("multiplex_cmty").agg(pl.col("label")).sort("multiplex_cmty")
+office_mpx.multiplex_community_detection()
+project = office_mpx.get_layer("project").get_node_df()
+project.group_by("multiplex_cmty").agg(pl.col("label")).sort("multiplex_cmty")
 ```
 
 With every layer counted, the communities follow the teams, and each team splits into two working
 groups. Weighting the layers differently finds different structure. Counting only friendship, the
 communities are circles of friends instead, and the friends around Kai, Fay, Eli, and Lea form a
-community that spans both teams:
+community that spans both teams. `attr_name=` stores these communities under another name,
+keeping the first:
 
 ```{python}
-friends = office_mpx.multiplex_community_detection(
-    layer_weights={"project": 0.0, "friendship": 1.0, "advice": 0.0}, return_dict=True
+office_mpx.multiplex_community_detection(
+    layer_weights={"project": 0.0, "friendship": 1.0, "advice": 0.0}, attr_name="friend_cmty"
 )
-office.set_node_attrs("friend_cmty", friends)
-office.get_node_df().group_by("friend_cmty").agg(pl.col("label")).sort("friend_cmty")
+friendship = office_mpx.get_layer("friendship").get_node_df()
+friendship.group_by("friend_cmty").agg(pl.col("label")).sort("friend_cmty")
 ```
 
 `resolution=` controls the size of the Louvain communities, as in
