@@ -962,10 +962,25 @@ class _TokenParser:
             self._fail(f"expected {what or repr(punct)}, found {tok[1]!r}")
 
 
+_UPSERTS = "Graph.upsert_nodes() and Graph.upsert_edges()"
+_DELETES = "Graph.select_match() followed by delete_nodes_ws() or delete_edges_ws()"
+# the clauses that write, and the methods that write instead
+_WRITES = {
+    "CREATE": f"{_UPSERTS} add nodes and edges, and merge them into those already there",
+    "MERGE": f"{_UPSERTS} add nodes and edges, and merge them into those already there",
+    "SET": f"{_UPSERTS} set attributes, as does Graph.select_match() followed by "
+           "set_node_attrs_ws()",
+    "DELETE": f"{_DELETES} deletes what a pattern matches",
+    "DETACH": f"{_DELETES} deletes what a pattern matches",
+    "REMOVE": "Graph.select_match() followed by set_node_attrs_ws() with None clears an attribute",
+}
+
+
 def _unsupported(word: str) -> Optional[str]:
     """Why a clause can't follow the pattern of a query, if `word` starts one."""
-    if word in ("CREATE", "MERGE", "SET", "DELETE", "DETACH", "REMOVE"):
-        return f"{word} isn't supported: a query only reads the graph"
+    if word in _WRITES:
+        clause = "DETACH DELETE" if word == "DETACH" else word
+        return f"{clause} isn't supported: a query only reads the graph; {_WRITES[word]}"
     return None
 
 
