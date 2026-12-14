@@ -23,6 +23,12 @@ class MultiplexGraph:
     ValueError
         If `layers` is empty or if the node-label sets of the graphs differ.
 
+    See Also
+    --------
+    MultiplexGraph.multiplex_pagerank : PageRank over all the layers, weighted by layer.
+    MultiplexGraph.multiplex_community_detection : Communities found in all the layers at once.
+    metro : A metro network whose lines make the layers of a multiplex.
+
     Examples
     --------
     ```{python}
