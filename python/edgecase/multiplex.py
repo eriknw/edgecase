@@ -186,6 +186,26 @@ class MultiplexGraph:
         ------
         KeyError
             If the layer does not exist.
+
+        See Also
+        --------
+        MultiplexGraph.layers : Every layer, by name.
+        MultiplexGraph.layer_names : The names of the layers.
+
+        Examples
+        --------
+        ```{python}
+        import edgecase as ec
+
+        ppi = ec.Graph().add_nodes(["A", "B", "C"]).add_edge("A", "B")
+        coex = ec.Graph().add_nodes(["A", "B", "C"]).add_edge("B", "C")
+        mpx = ec.MultiplexGraph({"ppi": ppi, "coex": coex})
+
+        mpx.get_layer("coex").get_edge_df(labels=True)
+        ```
+
+        The layer is an ordinary `Graph`, so its own methods apply to it. Its node table is where
+        `multiplex_pagerank()` and `multiplex_community_detection()` store their results.
         """
         if name not in self._layers:
             raise KeyError(f"No layer named '{name}'")
