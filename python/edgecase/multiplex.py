@@ -261,7 +261,30 @@ class MultiplexGraph:
         return len(self._layers)
 
     def node_labels(self) -> set[str]:
-        """Return the set of node labels shared across all layers."""
+        """
+        Return the set of node labels shared across all layers.
+
+        A node without a label is named by its ID, as a string.
+
+        See Also
+        --------
+        MultiplexGraph.count_shared_nodes : The number of those nodes.
+        MultiplexGraph.get_layer : One layer, whose node table holds the labels with their IDs.
+
+        Examples
+        --------
+        A set has no order, so sorting the labels gives the same list every time:
+
+        ```{python}
+        import edgecase as ec
+
+        ppi = ec.Graph().add_nodes(["A", "B", "C"]).add_edge("A", "B")
+        coex = ec.Graph().add_nodes(["A", "B", "C"]).add_edge("B", "C")
+        mpx = ec.MultiplexGraph({"ppi": ppi, "coex": coex})
+
+        sorted(mpx.node_labels())
+        ```
+        """
         return self._node_labels(next(iter(self._layers.values())))
 
     # ------------------------------------------------------------------
