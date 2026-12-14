@@ -355,6 +355,7 @@ class MultiplexGraph:
         damping: float = 0.85,
         max_iter: int = 100,
         tol: float = 1e-6,
+        attr_name: Optional[str] = None,
         return_dict: bool = False,
     ) -> Union[dict[str, float], "MultiplexGraph"]:
         """
