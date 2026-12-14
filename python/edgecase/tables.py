@@ -246,15 +246,40 @@ def tbl_centrality(
     Eastfield is second with only three tracks, since every route to Business Park and the
     airport passes through it, while Central, where the Red and Blue lines cross, is fourth.
     """
-    if measures is None:
-        measures = ["betweenness", "pagerank", "degree"]
+    measures = list(_MEASURES) if measures is None else list(measures)
+    if not measures:
+        raise ValueError(
+            "measures is empty; give one or more of 'degree', 'betweenness', 'pagerank'"
+        )
+    unknown = [measure for measure in measures if measure not in _MEASURES]
+    if unknown:
+        raise ValueError(
+            f"Unknown measure {unknown[0]!r}; use 'degree', 'betweenness' or 'pagerank'"
+        )
+    if top is not None and top < 1:
+        raise ValueError(f"top must be positive or None, not {top}")
 
-    # Placeholder implementation
-    return pl.DataFrame(
-        {
-            "node": [],
-            "betweenness": [],
-            "pagerank": [],
-            "degree": [],
-        }
+    ids = graph.get_node_ids()
+    data = {"id": ids}
+    data["node"] = [
+        label if (label := graph.get_label_from_id(nid)) is not None else str(nid) for nid in ids
+    ]
+    for measure in measures:
+        scores = _scores(graph, measure)
+        data[measure] = [scores.get(nid) for nid in ids]
+
+    df = pl.DataFrame(data).sort([measures[0], "id"], descending=[True, False], nulls_last=True)
+    if top is not None:
+        df = df.head(top)
+
+    from great_tables import GT
+
+    table = GT(df.drop("id"), rowname_col="node").cols_label(
+        **{measure: _MEASURES[measure] for measure in measures}
     )
+    if "degree" in measures:
+        table = table.fmt_integer(columns="degree")
+    real = [measure for measure in measures if measure != "degree"]
+    if real:
+        table = table.fmt_number(columns=real, decimals=3)
+    return table.sub_missing()
