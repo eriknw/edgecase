@@ -70,6 +70,12 @@ class EdgeNotFoundError(ValueError, KeyError):
     Raised whenever a method is given an edge ID that isn't in the graph. Like
     `NodeNotFoundError`, it is both a `ValueError` and a `KeyError`.
 
+    See Also
+    --------
+    Graph.has_edge_id : Check for an edge ID without raising.
+    Graph.has_edge : Check for an edge between two nodes, which needs no ID.
+    NodeNotFoundError : The same error for a node ID or label.
+
     Examples
     --------
     ```{python}
@@ -108,6 +114,12 @@ class CypherSchemaWarning(UserWarning):
         The line of the name in the query, counted from 1.
     column
         The column of the name in its line, counted from 1.
+
+    See Also
+    --------
+    CypherSchemaError : The error that `strict=True` raises in place of these warnings.
+    Graph.match : Run a query, with `strict=True` to raise rather than warn.
+    Graph.schema_text : The labels, types and properties that a query can name.
 
     Examples
     --------
@@ -161,6 +173,12 @@ class CypherTypeWarning(UserWarning):
     column
         The column of the comparison's operator in its line, counted from 1.
 
+    See Also
+    --------
+    Graph.match : Run a query, reading a string as a date with `date()`.
+    Graph.get_schema : The type of each property, which shows the dates and times.
+    CypherSchemaWarning : The warning for a name that the graph doesn't have.
+
     Examples
     --------
     ```{python}
@@ -209,6 +227,12 @@ class CypherScopeWarning(UserWarning):
         The line of the `CALL` in the query, counted from 1.
     column
         The column of the `CALL` in its line, counted from 1.
+
+    See Also
+    --------
+    Graph.match : Run a query with `CALL { }` subqueries.
+    CypherSchemaWarning : The warning for a name that the graph doesn't have.
+    CypherTypeWarning : The warning for a comparison that can't be true.
 
     Examples
     --------
@@ -261,6 +285,12 @@ class CypherSchemaError(ValueError):
         The line of the first name, counted from 1.
     column
         The column of the first name in its line, counted from 1.
+
+    See Also
+    --------
+    CypherSchemaWarning : The warning given for each name without `strict=True`.
+    Graph.match : Run a query; `select_match()` and `count_matches()` take `strict=` too.
+    Graph.schema_text : The labels, types and properties that a query can name.
 
     Examples
     --------
