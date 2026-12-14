@@ -259,7 +259,7 @@ def tbl_centrality(
     if top is not None and top < 1:
         raise ValueError(f"top must be positive or None, not {top}")
 
-    ids = graph.get_node_ids()
+    ids = graph.get_node_ids(limit=None)
     data = {"id": ids}
     data["node"] = [
         label if (label := graph.get_label_from_id(nid)) is not None else str(nid) for nid in ids
