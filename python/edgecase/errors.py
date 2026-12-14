@@ -135,7 +135,7 @@ class CypherSchemaWarning(UserWarning):
         warnings.simplefilter("always")
         graph.match("MATCH (p:Person) RETURN p.brn")
 
-    print(caught[0].message)
+    print(textwrap.fill(str(caught[0].message), 72))
     ```
 
     Like any warning, it can be turned into an error, or silenced, with a filter:
@@ -194,7 +194,7 @@ class CypherTypeWarning(UserWarning):
         warnings.simplefilter("always")
         graph.match("MATCH (p:Person) WHERE p.born = '1990-05-01' RETURN p.name")
 
-    print(caught[0].message)
+    print(textwrap.fill(str(caught[0].message), 72))
     ```
 
     Reading the string as a date makes the comparison work:
@@ -254,7 +254,7 @@ class CypherScopeWarning(UserWarning):
             "MATCH (p:Person) CALL { MATCH (p)-->(f) RETURN f } RETURN p.name, f.name"
         )
 
-    print(caught[0].message)
+    print(textwrap.fill(str(caught[0].message), 72))
     ```
 
     Importing the variable makes the subquery read the `p` of each row:
