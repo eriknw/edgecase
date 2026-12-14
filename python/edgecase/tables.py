@@ -72,36 +72,77 @@ def tbl_network_summary(
     """
     Create a publication-ready summary table of network statistics.
 
+    The table has a row for each statistic, in three groups: the size of the network (nodes and
+    edges), its structure (density, mean degree, mean clustering coefficient and number of
+    connected components), and the highest centrality of any node (degree, betweenness and
+    PageRank). With `by=`, it gains a column for each value of a node attribute, describing the
+    nodes with that value and the edges among them.
+
+    The statistics are those of `density()`, `average_degree()`,
+    `average_clustering_coefficient()` and `count_weakly_connected_components()`, so a directed
+    graph's components are its weakly connected ones. The centralities are those of `degrees()`,
+    `betweenness_centrality()` and `pagerank()`, with their defaults. The graph isn't modified.
+
     Parameters
     ----------
     graph
-        The input graph to summarize.
+        The graph to summarize.
     by
-        Column to group by (for stratified analysis).
+        A node attribute to group the nodes by. Each of its values gets a column, in sorted
+        order, after the column for the whole network. Nodes without a value count only in the
+        whole network's column.
     include_centrality
-        Whether to include centrality measures.
+        Whether to include the rows of centrality measures.
 
     Returns
     -------
-    dict
-        Summary statistics ready for Great Tables formatting
+    GT
+        A Great Tables table, which renders in a notebook and can be styled further or saved
+        with the `great_tables` methods.
+
+    Raises
+    ------
+    ValueError
+        If `by` isn't a node attribute of `graph`.
+
+    See Also
+    --------
+    tbl_centrality : The nodes ranked by their centrality.
+    Graph.density : The density, one of the statistics.
+    Graph.subgraph : The subgraph each `by=` column describes.
 
     Examples
     --------
-    ```python
+    The summary of a small graph, two triangles joined by an edge:
+
+    ```{python}
     import edgecase as ec
 
-    G = ec.Graph(directed=False)
-    for i in range(10):
-        G.add_node(label=str(i))
-    for i in range(9):
-        G.add_edge(source=str(i), target=str(i+1))
+    graph = ec.Graph.from_edges([
+        ("A", "B"), ("B", "C"), ("C", "A"),
+        ("C", "D"),
+        ("D", "E"), ("E", "F"), ("F", "D"),
+    ])
 
-    summary = ec.tbl_network_summary(G)
-
-    # Returns summary dict with n_nodes, n_edges, directed, weighted
-    summary
+    ec.tbl_network_summary(graph)
     ```
+
+    The clustering coefficient is 1 for the four nodes that are only in a triangle, and 1/3 for
+    C and D, whose bridge leads to a neighbor outside their triangle: a mean of 0.778.
+
+    ### Comparing the two factions of a karate club
+
+    Zachary's karate club split in two, and the `faction` node attribute records the side each
+    member joined. With `by="faction"`, each faction gets a column describing its members and
+    the friendships among them:
+
+    ```{python}
+    ec.tbl_network_summary(ec.karate_club(), by="faction")
+    ```
+
+    The two factions hold 68 of the club's 78 friendships, so only 10 cross between them, and
+    friends of a member are more often friends of each other within a faction than in the club
+    as a whole: the clustering is 0.720 and 0.652, against 0.571.
     """
     stats = {
         "n_nodes": graph.count_nodes(),
