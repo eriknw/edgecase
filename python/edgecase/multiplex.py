@@ -212,7 +212,28 @@ class MultiplexGraph:
         return self._layers[name]
 
     def count_shared_nodes(self) -> int:
-        """Return the number of nodes (shared across all layers)."""
+        """
+        Return the number of nodes (shared across all layers).
+
+        See Also
+        --------
+        MultiplexGraph.node_labels : The labels of those nodes.
+        MultiplexGraph.count_layers : The number of layers.
+
+        Examples
+        --------
+        ```{python}
+        import edgecase as ec
+
+        ppi = ec.Graph().add_nodes(["A", "B", "C"]).add_edge("A", "B")
+        coex = ec.Graph().add_nodes(["A", "B", "C"]).add_edge("B", "C")
+        mpx = ec.MultiplexGraph({"ppi": ppi, "coex": coex})
+
+        mpx.count_shared_nodes()
+        ```
+
+        Node C has no edge in the `ppi` layer but is counted, since every layer holds every node.
+        """
         ref_graph = next(iter(self._layers.values()))
         return ref_graph.count_nodes()
 
