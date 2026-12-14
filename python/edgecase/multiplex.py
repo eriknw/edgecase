@@ -238,7 +238,26 @@ class MultiplexGraph:
         return ref_graph.count_nodes()
 
     def count_layers(self) -> int:
-        """Return the number of layers."""
+        """
+        Return the number of layers.
+
+        See Also
+        --------
+        MultiplexGraph.layer_names : The names of the layers.
+        MultiplexGraph.count_shared_nodes : The number of nodes each layer holds.
+
+        Examples
+        --------
+        ```{python}
+        import edgecase as ec
+
+        ppi = ec.Graph().add_nodes(["A", "B", "C"]).add_edge("A", "B")
+        coex = ec.Graph().add_nodes(["A", "B", "C"]).add_edge("B", "C")
+        mpx = ec.MultiplexGraph({"ppi": ppi, "coex": coex})
+
+        mpx.count_layers()
+        ```
+        """
         return len(self._layers)
 
     def node_labels(self) -> set[str]:
