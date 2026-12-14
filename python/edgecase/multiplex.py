@@ -149,7 +149,28 @@ class MultiplexGraph:
 
     @property
     def layer_names(self) -> list[str]:
-        """Return the list of layer names."""
+        """
+        Return the list of layer names.
+
+        The names are in the order the layers were given.
+
+        See Also
+        --------
+        MultiplexGraph.layers : The names with their graphs.
+        MultiplexGraph.count_layers : The number of layers.
+
+        Examples
+        --------
+        ```{python}
+        import edgecase as ec
+
+        ppi = ec.Graph().add_nodes(["A", "B", "C"]).add_edge("A", "B")
+        coex = ec.Graph().add_nodes(["A", "B", "C"]).add_edge("B", "C")
+        mpx = ec.MultiplexGraph({"ppi": ppi, "coex": coex})
+
+        mpx.layer_names
+        ```
+        """
         return list(self._layers.keys())
 
     def get_layer(self, name: str) -> Graph:
