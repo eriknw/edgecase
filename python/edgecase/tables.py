@@ -144,20 +144,34 @@ def tbl_network_summary(
     friends of a member are more often friends of each other within a faction than in the club
     as a whole: the clustering is 0.720 and 0.652, against 0.571.
     """
-    stats = {
-        "n_nodes": graph.count_nodes(),
-        "n_edges": graph.count_edges(),
-        "directed": graph.is_directed,
-        "weighted": graph.is_weighted,
+    node_df = graph.get_node_df()
+    if by is not None and by not in node_df.columns:
+        raise ValueError(f"{by!r} isn't a node attribute; the attributes are {node_df.columns}")
+
+    from great_tables import GT
+
+    rows = _SUMMARY_ROWS + (_CENTRALITY_ROWS if include_centrality else [])
+    data = {
+        "group": [group for group, _, _ in rows],
+        "statistic": [statistic for _, statistic, _ in rows],
+        "network": _statistics(graph, include_centrality),
     }
+    labels = {"network": "Network"}
+    if by is not None:
+        values = node_df.get_column(by).drop_nulls().unique().sort().to_list()
+        for i, value in enumerate(values):
+            ids = node_df.filter(pl.col(by) == value).get_column("id").to_list()
+            data[f"group_{i}"] = _statistics(graph.subgraph(ids), include_centrality)
+            labels[f"group_{i}"] = str(value)
 
-    # TODO: Add more network statistics
-    # - Density
-    # - Average degree
-    # - Clustering coefficient
-    # - Connected components
-
-    return stats
+    table = GT(
+        pl.DataFrame(data, schema_overrides={c: pl.Float64 for c in labels}),
+        rowname_col="statistic",
+        groupname_col="group",
+    ).cols_label(**labels)
+    if by is not None:
+        table = table.tab_spanner(label=by, columns=[c for c in labels if c != "network"])
+    return _format(table, rows)
 
 
 def tbl_centrality(
