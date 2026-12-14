@@ -31,28 +31,50 @@ class MultiplexGraph:
 
     Examples
     --------
+    Two layers on the same three genes, one of protein interactions and one of co-expression:
+
     ```{python}
     import edgecase as ec
 
-    ppi = (
-        ec.Graph()
-        .add_node(label="A")
-        .add_node(label="B")
-        .add_node(label="C")
-        .add_edge(source="A", target="B")
-    )
-
-    coex = (
-        ec.Graph()
-        .add_node(label="A")
-        .add_node(label="B")
-        .add_node(label="C")
-        .add_edge(source="B", target="C")
-    )
+    ppi = ec.Graph().add_nodes(["A", "B", "C"]).add_edge("A", "B")
+    coex = ec.Graph().add_nodes(["A", "B", "C"]).add_edge("B", "C")
 
     mpx = ec.MultiplexGraph({"ppi": ppi, "coex": coex})
     mpx
     ```
+
+    ### A metro, a layer per line
+
+    `metro()` records each track's line in the `line` edge attribute, so grouping the tracks by
+    line gives one layer per line, each holding all 20 stations:
+
+    ```{python}
+    metro = ec.metro()
+    stations = metro.get_node_df().select("label")
+    tracks = metro.get_edge_df(labels=True)
+
+    mpx = ec.MultiplexGraph({
+        line: ec.Graph().upsert_nodes(stations).add_edges(
+            group.select("source", "target").rows()
+        )
+        for (line,), group in tracks.group_by("line", maintain_order=True)
+    })
+    mpx.layer_names
+    ```
+
+    A station that a line doesn't reach is isolated in that line's layer. Counting the rest
+    gives the stations each line serves:
+
+    ```{python}
+    {
+        name: layer.count_nodes() - len(layer.isolates())
+        for name, layer in mpx.layers.items()
+    }
+    ```
+
+    The lines serve 29 stations between them, counting a station once for each line, so 9 of
+    the 20 stations are interchanges. The Airport layer is mostly isolated nodes: three stations
+    with tracks between them and 17 without.
     """
 
     def __init__(self, layers: dict[str, Graph]) -> None:
