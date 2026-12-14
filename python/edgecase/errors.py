@@ -21,6 +21,12 @@ class NodeNotFoundError(ValueError, KeyError):
     either (older versions raised `KeyError` from some methods, such as `delete_node()` and
     `select_nodes_by_id()`, and `ValueError` from the rest) keeps working.
 
+    See Also
+    --------
+    Graph.has_node : Check for a node, by ID or label, without raising.
+    Graph.get_id_from_label : Look up a label's ID, or `None` for a label the graph lacks.
+    EdgeNotFoundError : The same error for an edge ID.
+
     Examples
     --------
     ```{python}
