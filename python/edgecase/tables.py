@@ -176,8 +176,9 @@ def tbl_network_summary(
 
 def tbl_centrality(
     graph: Graph,
-    measures: Optional[List[str]] = None,
-) -> pl.DataFrame:
+    measures: Optional[list[str]] = None,
+    top: Optional[int] = 10,
+) -> "GT":
     """
     Create a table of centrality measures for all nodes.
 
