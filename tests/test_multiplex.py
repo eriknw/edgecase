@@ -592,3 +592,116 @@ class TestMultiplexIntegration:
         pr = mpx.multiplex_pagerank(return_dict=True)
         assert len(pr) == 20
         assert abs(sum(pr.values()) - 1.0) < 1e-6
+
+
+# ===========================================================================
+# Results stored as node attributes
+# ===========================================================================
+
+
+def stored(mpx, attr_name):
+    """Each layer's `attr_name` column, keyed by node label."""
+    return {
+        name: dict(layer.get_node_df().select("label", attr_name).rows())
+        for name, layer in mpx.layers.items()
+    }
+
+
+class TestStoredResults:
+    @pytest.mark.parametrize(
+        "method, default",
+        [
+            ("multiplex_pagerank", "multiplex_pagerank"),
+            ("multiplex_community_detection", "multiplex_cmty"),
+        ],
+    )
+    def test_stored_on_every_layer(self, method, default):
+        mpx = make_cluster_layers()
+        values = getattr(mpx, method)(return_dict=True)
+        getattr(mpx, method)()
+        assert stored(mpx, default) == {name: values for name in mpx.layer_names}
+
+    @pytest.mark.parametrize("method", ["multiplex_pagerank", "multiplex_community_detection"])
+    def test_attr_name(self, method):
+        mpx = make_cluster_layers()
+        getattr(mpx, method)(attr_name="result")
+        values = getattr(mpx, method)(return_dict=True)
+        assert stored(mpx, "result") == {name: values for name in mpx.layer_names}
+
+    @pytest.mark.parametrize("method", ["multiplex_pagerank", "multiplex_community_detection"])
+    def test_return_dict_stores_nothing(self, method):
+        mpx = make_cluster_layers()
+        before = {name: layer.get_node_df().columns for name, layer in mpx.layers.items()}
+        getattr(mpx, method)(return_dict=True)
+        assert {name: layer.get_node_df().columns for name, layer in mpx.layers.items()} == before
+
+    def test_layers_are_the_graphs_given(self):
+        ppi = ec.Graph().add_nodes(["A", "B", "C"]).add_edge("A", "B")
+        coex = ec.Graph().add_nodes(["A", "B", "C"]).add_edge("B", "C")
+        MultiplexGraph({"ppi": ppi, "coex": coex}).multiplex_pagerank()
+        assert "multiplex_pagerank" in ppi.get_node_df().columns
+        assert "multiplex_pagerank" in coex.get_node_df().columns
+
+
+# ===========================================================================
+# The metro, a layer per line (as in the docstrings)
+# ===========================================================================
+
+
+def metro_by_line():
+    metro = ec.metro()
+    stations = metro.get_node_df().select("label", "zone")
+    tracks = metro.get_edge_df(labels=True)
+    return metro, MultiplexGraph(
+        {
+            line: ec.Graph()
+            .upsert_nodes(stations)
+            .add_edges(group.select("source", "target").rows())
+            for (line,), group in tracks.group_by("line", maintain_order=True)
+        }
+    )
+
+
+class TestMetroByLine:
+    def test_layers(self):
+        _, mpx = metro_by_line()
+        served = {
+            name: layer.count_nodes() - len(layer.isolates()) for name, layer in mpx.layers.items()
+        }
+        assert served == {"Red": 7, "Blue": 8, "Green": 5, "Ring": 6, "Airport": 3}
+
+    def test_equal_weights_are_the_metros_pagerank(self):
+        metro, mpx = metro_by_line()
+        scores = mpx.multiplex_pagerank(return_dict=True)
+        expected = metro.pagerank(weighted=False, return_dict=True)
+        for label, score in scores.items():
+            assert score == pytest.approx(expected[metro.get_id_from_label(label)], abs=1e-6)
+        ranked = sorted(scores, key=scores.get, reverse=True)
+        assert ranked[:6] == ["Riverside", "Museum", "Market", "Old Town", "Harbor", "Central"]
+
+    def test_service_weights_put_central_first(self):
+        _, mpx = metro_by_line()
+        service = {"Red": 12, "Blue": 12, "Ring": 6, "Green": 4, "Airport": 4}
+        scores = mpx.multiplex_pagerank(layer_weights=service, return_dict=True)
+        assert max(scores, key=scores.get) == "Central"
+        assert round(scores["Central"], 3) == 0.089
+        assert round(mpx.multiplex_pagerank(return_dict=True)["Central"], 3) == 0.067
+
+    def test_districts(self):
+        _, mpx = metro_by_line()
+        cmty = mpx.multiplex_community_detection(return_dict=True)
+        groups = {}
+        for label, c in cmty.items():
+            groups.setdefault(c, set()).add(label)
+        assert groups == {
+            0: {"Eastfield", "Lakeside", "Business Park", "Airport"},
+            1: {"Old Town", "Central", "Market", "Museum", "Riverside", "Cathedral", "Opera"},
+            2: {"Harbor", "Docks", "Shipyard"},
+            3: {"Westgate", "Mill Lane", "Northpark", "University", "Hillcrest", "Garden"},
+        }
+        zone_1 = {
+            label
+            for label, zone in mpx.get_layer("Ring").get_node_df().select("label", "zone").rows()
+            if zone == 1
+        }
+        assert groups[1] == zone_1
