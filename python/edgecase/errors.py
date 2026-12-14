@@ -124,6 +124,7 @@ class CypherSchemaWarning(UserWarning):
     Examples
     --------
     ```{python}
+    import textwrap
     import warnings
 
     import edgecase as ec
@@ -182,6 +183,7 @@ class CypherTypeWarning(UserWarning):
     Examples
     --------
     ```{python}
+    import textwrap
     import warnings
 
     import edgecase as ec
@@ -237,6 +239,7 @@ class CypherScopeWarning(UserWarning):
     Examples
     --------
     ```{python}
+    import textwrap
     import warnings
 
     import edgecase as ec
@@ -295,6 +298,8 @@ class CypherSchemaError(ValueError):
     Examples
     --------
     ```{python}
+    import textwrap
+
     import edgecase as ec
 
     graph = ec.from_cypher(
