@@ -501,7 +501,7 @@ class MultiplexGraph:
 
         if return_dict:
             return scores
-        self._last_pagerank = scores
+        self._store(attr_name or "multiplex_pagerank", scores)
         return self
 
     def multiplex_community_detection(
