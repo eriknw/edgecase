@@ -1,7 +1,9 @@
-"""Tests for from_graphrag() and to_graphrag(), on hand-made tables in GraphRAG's columns."""
+"""Tests for from_graphrag() and to_graphrag(), on hand-made tables in GraphRAG's columns and on
+a real GraphRAG output."""
 
 import math
 import uuid
+from pathlib import Path
 
 import edgecase as ec
 import pandas as pd
@@ -642,6 +644,52 @@ def _plain(value):
     if hasattr(value, "tolist"):
         return repr(value.tolist())
     return repr(value)
+
+
+# GraphRAG v3.3.0's own output on the first four text units of A Christmas Carol, written by
+# `graphrag index` with the settings.yaml beside it
+REAL = Path(__file__).parent / "data" / "graphrag_christmas_carol"
+
+
+class TestARealOutput:
+    def test_reads_it(self):
+        g, tables = ec.from_graphrag(REAL)
+        assert (g.count_nodes(), g.count_edges()) == (31, 39)
+        assert list(tables) == ["documents", "text_units", "communities", "community_reports"]
+        scrooge = g.get_node("SCROOGE").attributes
+        assert scrooge["type"] == "PERSON"
+        assert scrooge["frequency"] == 3
+        assert scrooge["communities"] == [0, 4]
+        # GraphRAG's degree is the graph's
+        entities = pl.read_parquet(REAL / "entities.parquet")
+        degree = {g.get_label_from_id(n): d for n, d in g.degrees(return_dict=True).items()}
+        assert degree == dict(zip(entities["title"], entities["degree"]))
+
+    def test_text_units_as_nodes(self):
+        g, tables = ec.from_graphrag(REAL, text_units=True)
+        assert (g.count_nodes(), g.count_edges()) == (35, 77)
+        assert g.get_node_df().filter(pl.col("type") == "TextUnit").height == 4
+        assert "text_units" not in tables
+
+    @pytest.mark.parametrize("text_units", [False, True])
+    def test_round_trip(self, text_units, tmp_path):
+        g, tables = ec.from_graphrag(REAL, text_units=text_units)
+        written = ec.to_graphrag(g, tmp_path / "again", tables=tables)
+        before, after = _read_all(REAL), _read_all(tmp_path / "again")
+        assert set(after) == set(before)
+        for name in before:
+            assert after[name].equals(before[name]), name
+            assert written[name].equals(before[name]), name
+
+    def test_pandas_reads_the_tables(self, tmp_path):
+        g, tables = ec.from_graphrag(REAL)
+        ec.to_graphrag(g, tmp_path / "again", tables=tables)
+        for path in sorted(REAL.glob("*.parquet")):
+            original = pd.read_parquet(path)
+            again = pd.read_parquet(tmp_path / "again" / path.name)
+            assert list(again.columns) == list(original.columns)
+            assert list(again.dtypes) == list(original.dtypes)
+            assert again.map(_plain).equals(original.map(_plain)), path.stem
 
 
 NAMES = st.sampled_from(["A", "B", "C", "D", "E"])
