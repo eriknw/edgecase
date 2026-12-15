@@ -5730,6 +5730,40 @@ export function mount(root, buffer, options = {}) {
   if (options.state?.view) put.view(options.state.view);
   if (options.state?.filters?.length) put.filters(options.state.filters);
   for (const name in state) told[name] = JSON.stringify(state[name]());
+  // In 3D, the camera turning about the vertical by `options.spin` degrees a second (see
+  // `plot(spin=)`), but not while a mouse is over the plot or the plot is out of sight, until it
+  // is pressed or given a key, and not where motion is reduced
+  if (options.spin && space && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    let turning = 0, last = 0, over = false, seen = false, done = false;
+    const step = (now) => {
+      turning = 0;
+      if (done || over || !seen || !space) return;
+      if (last) cam.yaw = wrapYaw(cam.yaw + (options.spin * Math.min(now - last, 50)) / 1000);
+      last = now;
+      redraw();
+      turning = requestAnimationFrame(step);
+    };
+    const go = () => {
+      if (turning || done) return;
+      last = 0;
+      turning = requestAnimationFrame(step);
+    };
+    const stop = () => {
+      done = true;
+      cancelAnimationFrame(turning);
+    };
+    root.addEventListener("pointerdown", stop, { capture: true });
+    root.addEventListener("keydown", stop, { capture: true });
+    root.addEventListener("pointerenter", (e) => { if (e.pointerType !== "touch") over = true; });
+    root.addEventListener("pointerleave", () => {
+      over = false;
+      go();
+    });
+    new IntersectionObserver(([e]) => {
+      seen = e.isIntersecting;
+      go();
+    }).observe(root);
+  }
   const known = (name) => {
     if (!Object.hasOwn(state, name)) throw new Error(`No state ${name}; there are ${Object.keys(state).join(", ")}`);
     return name;
