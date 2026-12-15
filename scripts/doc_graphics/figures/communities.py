@@ -710,7 +710,7 @@ def _classify(s: Scene, method: str) -> None:
     g = _ec_graph(TWO, TWO_EDGES)
     g.set_node_attrs("label", {g.get_id_from_label("A"): "red",
                                g.get_id_from_label("H"): "blue"})
-    pred = {g.get_label_from_id(n): v for n, v in getattr(g, method)().items()}
+    pred = {g.get_label_from_id(n): v for n, v in getattr(g, method)("label").items()}
     assert pred == {**dict.fromkeys("ABCD", "red"), **dict.fromkeys("EFGH", "blue")}
     left, right = compute(s, "g", f"g.{method}()")
     _partition(s, place(TWO, left, unit=UNIT), TWO_EDGES, TWO_GROUPS)
