@@ -248,6 +248,16 @@ about, beside `"x"` and `"y"`, and `"yaw"` and `"pitch"`, in degrees, beside `"z
 nodes' `"positions"` are each `[x, y, z]`. The SVG and the PNG image draw that view as the viewer
 shows it.
 
+A graph in 3D looks flat until it turns, so a plot that shows one off, on a page or a slide, can
+turn by itself: `spin=` is the camera's turn about the vertical, in degrees a second. It pauses
+while the mouse is over the plot, so that a tooltip can be read, and while the plot is scrolled
+out of sight, stops for good at the first click, tap or key, and doesn't start where the system
+asks for reduced motion. The dolphins of Doubtful Sound, turning slowly:
+
+```{python}
+ec.dolphins().plot(dim=3, show_labels=False, seed=1, spin=8, backend="viewer")
+```
+
 ## The widget and its state
 
 In a notebook with a running kernel, as in JupyterLab, Jupyter Notebook, VS Code, Colab or marimo,
@@ -556,6 +566,7 @@ plays graphs of tens of thousands of nodes (see
 | hide and show parts of the graph | the legend's swatches, the Filter tab, or `filters=` |
 | run the layout | the Layout tab, then "Capture view" for the positions |
 | turn a graph in 3D | `plot(dim=3, backend="viewer")`, or the Layout tab's Dimensions, then a drag |
+| have a 3D graph turn by itself until touched | `spin=`, in degrees a second |
 | draw far and small groups of a large graph as one disc each | `stand_ins=True`, or the default past 20,000 nodes |
 | draw a summary of a large graph | `reduce=`, such as `reduce="communities"` |
 | zoom into a summary | `reduce={"to": "communities", "open": True}`, then the wheel, or a click on a community |
