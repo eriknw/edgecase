@@ -18,7 +18,6 @@ from core import (
     MARGIN,
     TEXT_SIZES,
     BBox,
-    H,
     Scene,
     Text,
     W,
@@ -101,7 +100,7 @@ def lint(scene: Scene) -> list[Issue]:
 
     # canvas bounds
     def inside(b: BBox, what: str, m: float = MARGIN - 4) -> None:
-        if b[0] < m or b[1] < m or b[2] > W - m or b[3] > H - m:
+        if b[0] < m or b[1] < m or b[2] > W - m or b[3] > scene.height - m:
             add("bounds", f"{what} leaves the canvas: {tuple(round(v) for v in b)}")
 
     for n in nodes.values():
@@ -116,7 +115,8 @@ def lint(scene: Scene) -> list[Issue]:
             add("caption-zone", f"{r.role} intrudes on the caption row")
     for _, e, pts in edge_polys:
         for x, y in pts:
-            if x < MARGIN - 4 or x > W - MARGIN + 4 or y < MARGIN - 4 or y > H - MARGIN + 4:
+            if (x < MARGIN - 4 or x > W - MARGIN + 4 or y < MARGIN - 4
+                    or y > scene.height - MARGIN + 4):
                 add("bounds", f"edge {e.a}->{e.b} leaves the canvas")
                 break
 
