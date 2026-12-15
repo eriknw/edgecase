@@ -1,3 +1,5 @@
+from typing import Optional
+
 # Sequential color schemes (single-hue, multi-hue)
 # Good for continuous data, ordered data
 SEQUENTIAL_PALETTES = {
@@ -399,6 +401,69 @@ QUALITATIVE_PALETTES = {
         "#ccebc5",
         "#ffed6f",
     ],
+    # Tableau 10, the default of `plot()`
+    "tableau": [
+        "#4e79a7",
+        "#f28e2c",
+        "#e15759",
+        "#76b7b2",
+        "#59a14f",
+        "#edc949",
+        "#af7aa1",
+        "#ff9da7",
+        "#9c755f",
+        "#bab0ab",
+    ],
+    # Matplotlib's tab10, the default of `Graph.colorize_node_attrs()`
+    "default": [
+        "#1f77b4",
+        "#ff7f0e",
+        "#2ca02c",
+        "#d62728",
+        "#9467bd",
+        "#8c564b",
+        "#e377c2",
+        "#7f7f7f",
+        "#bcbd22",
+        "#17becf",
+    ],
+    # Set1, Pastel1 and Dark2, made up to ten colors from Set2 and Set3
+    "vibrant": [
+        "#e41a1c",
+        "#377eb8",
+        "#4daf4a",
+        "#984ea3",
+        "#ff7f00",
+        "#ffff33",
+        "#a65628",
+        "#f781bf",
+        "#999999",
+        "#66c2a5",
+    ],
+    "pastel": [
+        "#fbb4ae",
+        "#b3cde3",
+        "#ccebc5",
+        "#decbe4",
+        "#fed9a6",
+        "#ffffcc",
+        "#e5d8bd",
+        "#fddaec",
+        "#f2f2f2",
+        "#8dd3c7",
+    ],
+    "dark": [
+        "#1b9e77",
+        "#d95f02",
+        "#7570b3",
+        "#e7298a",
+        "#66a61e",
+        "#e6ab02",
+        "#a6761d",
+        "#666666",
+        "#8da0cb",
+        "#fc8d62",
+    ],
 }
 
 # Viridis color scales (perceptually uniform, colorblind-friendly)
@@ -465,77 +530,12 @@ VIRIDIS_PALETTES = {
     ],
 }
 
-# Legacy palettes from widget.py for backwards compatibility
-LEGACY_PALETTES = {
-    "default": [
-        "#1f77b4",
-        "#ff7f0e",
-        "#2ca02c",
-        "#d62728",
-        "#9467bd",
-        "#8c564b",
-        "#e377c2",
-        "#7f7f7f",
-        "#bcbd22",
-        "#17becf",
-    ],
-    "vibrant": [
-        "#e41a1c",
-        "#377eb8",
-        "#4daf4a",
-        "#984ea3",
-        "#ff7f00",
-        "#ffff33",
-        "#a65628",
-        "#f781bf",
-        "#999999",
-        "#66c2a5",
-    ],
-    "pastel": [
-        "#fbb4ae",
-        "#b3cde3",
-        "#ccebc5",
-        "#decbe4",
-        "#fed9a6",
-        "#ffffcc",
-        "#e5d8bd",
-        "#fddaec",
-        "#f2f2f2",
-        "#8dd3c7",
-    ],
-    "dark": [
-        "#1b9e77",
-        "#d95f02",
-        "#7570b3",
-        "#e7298a",
-        "#66a61e",
-        "#e6ab02",
-        "#a6761d",
-        "#666666",
-        "#8da0cb",
-        "#fc8d62",
-    ],
-    "tableau": [
-        "#4e79a7",
-        "#f28e2c",
-        "#e15759",
-        "#76b7b2",
-        "#59a14f",
-        "#edc949",
-        "#af7aa1",
-        "#ff9da7",
-        "#9c755f",
-        "#bab0ab",
-    ],
-}
-
 # Combined palette dictionary for easy lookup
 COLOR_PALETTES = {
     **SEQUENTIAL_PALETTES,
     **DIVERGING_PALETTES,
     **QUALITATIVE_PALETTES,
     **VIRIDIS_PALETTES,
-    **LEGACY_PALETTES,
 }
 
 # Palette categories for documentation
@@ -544,7 +544,6 @@ PALETTE_CATEGORIES = {
     "diverging": list(DIVERGING_PALETTES.keys()),
     "qualitative": list(QUALITATIVE_PALETTES.keys()),
     "viridis": list(VIRIDIS_PALETTES.keys()),
-    "legacy": list(LEGACY_PALETTES.keys()),
 }
 
 
@@ -573,19 +572,99 @@ def get_palette(name: str) -> list[str]:
     )
 
 
-def list_palettes(category: str = None) -> list[str]:
-    """List available color palettes, optionally filtered by category.
+def list_palettes(category: Optional[str] = None) -> list[str]:
+    """
+    List the color palettes, optionally those of one category.
+
+    ![The palettes](../assets/graphs/list-palettes.light.svg){.lightbox fig-alt="Swatches of the 45 palettes in their four categories, each palette a row of squares, one per color, after its name. The 18 sequential palettes, such as Blues and YlOrRd, run from a pale to a dark color in nine steps. The 9 diverging ones, such as RdBu and Spectral, run between two hues through a light middle in nine steps. The 13 qualitative ones are sets of distinct colors: 8 in Accent, Dark2, Pastel2 and Set2, 9 in Pastel1 and Set1, 10 in dark, default, pastel, tableau and vibrant, and 12 in Paired and Set3. The 5 viridis ones, viridis, magma, inferno, plasma and cividis, run from dark to light in ten steps." width="100%"}
+
+    The palettes are the colors that `palette=` names, in `Graph.plot()` and
+    `Graph.colorize_node_attrs()`. They fall into four categories:
+
+    - `"sequential"`: the ColorBrewer scales of one or more hues, from light to dark, such as
+      `"Blues"` and `"YlOrRd"`, for ordered values.
+    - `"diverging"`: the ColorBrewer scales of two hues meeting at a light middle, such as
+      `"RdBu"` and `"Spectral"`, for values on either side of a midpoint.
+    - `"qualitative"`: distinct colors with no order, for groups such as communities. These
+      are the ColorBrewer sets, such as `"Set2"` and `"Paired"`, and `"tableau"` (the default
+      of `plot()`), `"default"` (the default of `colorize_node_attrs()`), `"vibrant"`,
+      `"pastel"` and `"dark"`.
+    - `"viridis"`: the perceptually uniform scales `"viridis"`, `"magma"`, `"inferno"`,
+      `"plasma"` and `"cividis"`, which also read in grayscale and with color blindness.
+
+    A palette gives its colors to groups in order, and repeats them when there are more groups
+    than colors, so only a palette with at least as many colors as there are groups gives each
+    group a color of its own. `plot()` colors numeric values with scales of its own, set by
+    `color_scale=`, not with a palette. The colors of a palette are returned by `get_palette()`,
+    in `edgecase.colors`.
 
     Parameters
     ----------
     category
-        Palette category ('sequential', 'diverging', 'qualitative', 'viridis', 'legacy'). If `None`,
-        returns all palettes.
+        The category to list: `"sequential"`, `"diverging"`, `"qualitative"` or `"viridis"`. If
+        `None` (default), every palette is listed.
 
     Returns
     -------
     list[str]
-        Sorted list of palette names
+        The names of the palettes, sorted, so the capitalized names (the ColorBrewer ones) come
+        first.
+
+    Raises
+    ------
+    ValueError
+        If `category` isn't one of the four categories.
+
+    See Also
+    --------
+    Graph.plot : Draws the graph, coloring groups of nodes with `palette=`.
+    Graph.colorize_node_attrs : Stores a palette's colors as a node attribute.
+
+    Examples
+    --------
+    The palettes of one category:
+
+    ```{python}
+    import edgecase as ec
+
+    ec.list_palettes("qualitative")
+    ```
+
+    There are 45 palettes in all:
+
+    ```{python}
+    len(ec.list_palettes())
+    ```
+
+    ### Enough colors for every conference
+
+    The 115 teams of `football()` play in 11 conferences, and five are independents, so their
+    `conference` attribute has 12 values. Only the qualitative palettes of 12 colors or more
+    give each one a color of its own:
+
+    ```{python}
+    from edgecase.colors import get_palette
+
+    football = ec.football()
+    groups = football.get_node_df()["conference"].n_unique()
+    [
+        name
+        for name in ec.list_palettes("qualitative")
+        if len(get_palette(name)) >= groups
+    ]
+    ```
+
+    `"Paired"` and `"Set3"`, both with 12 colors. With `"Set3"`, the conferences are the
+    clusters of the drawing:
+
+    ```{python}
+    football.plot(
+        color_by="conference", palette="Set3", show_labels=False, seed=1
+    )
+    ```
+
+    [Aesthetics](../user-guide/aesthetics.qmd#palettes) describes how `plot()` uses the
+    palettes.
     """
     if category is None:
         return sorted(COLOR_PALETTES.keys())
