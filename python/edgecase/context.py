@@ -40,21 +40,48 @@ class Context(str):
 
     String methods, and joining it to other text, give a plain `str`.
 
+    See Also
+    --------
+    Graph.to_context : Write the graph as text for a language model's prompt.
+    Retrieval.to_context : Write the part of a graph that a question is about.
+    Graph.community_context : Write reports on the graph's communities.
+
     Examples
     --------
     ```{python}
     import edgecase as ec
 
     carol = ec.Graph().add_nodes(["Scrooge", "Bob Cratchit", "Tiny Tim"])
-    carol.add_edges([("Scrooge", "Bob Cratchit"), ("Bob Cratchit", "Tiny Tim")])
+    carol.add_edges(
+        [("Scrooge", "Bob Cratchit"), ("Bob Cratchit", "Tiny Tim")]
+    )
     context = carol.to_context()
     print(context)
     ```
 
+    Bob Cratchit comes first, as the entities are ranked by their number of relationships.
     The IDs say which nodes and edges the text holds, and the labels name them:
 
     ```{python}
     [carol.get_label_from_id(n) for n in context.node_ids], context.edge_ids
+    ```
+
+    Written whole, as tables with each entity's description, `christmas_carol()` is about
+    50,000 tokens, and even as triples it's about 3,800. With `max_tokens=`, the text keeps
+    the nodes ranked highest that fit, and the edges among them, and says what it kept:
+
+    ```{python}
+    book = ec.christmas_carol()
+    short = book.to_context("triples", max_tokens=300)
+    short.tokens, short.truncated, len(short.node_ids), len(short.edge_ids)
+    ```
+
+    The 13 nodes kept are Scrooge and the 12 with the most relationships after him, and the
+    text starts with his. The book's edges have no `rel`, so each says "related to":
+
+    ```{python}
+    for line in short.splitlines()[:4]:
+        print(line)
     ```
     """
 
