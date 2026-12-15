@@ -27,7 +27,7 @@ OUT = ROOT / "assets" / "graphs"
 FAMILY_ORDER = [
     "mutation", "transforms", "set-ops", "selection", "querying", "data", "traversal", "paths",
     "node-metrics", "graph-metrics", "similarity", "diffusion", "connectivity", "communities",
-    "substructures", "enrichment", "predicates", "generators", "layout",
+    "substructures", "enrichment", "predicates", "generators", "layout", "palettes",
 ]
 
 
