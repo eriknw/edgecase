@@ -173,6 +173,47 @@ karate = (
 [Quick start →](user_guide/02-quick-start.qmd){.ec-more}
 [Node and edge data →](user_guide/07-node-and-edge-data.qmd){.ec-more}
 
+## Ten thousand nodes, in 3D {.ec-heading}
+
+A network is easier to understand once you can see it, so EdgeCase draws graphs as well as it
+analyzes them, with nothing else to install. `plot()` makes the figures above, and with
+`backend="viewer"` it hands the graph to a WebGL viewer that stays quick with hundreds of
+thousands of edges. This is the PGP web of trust: 10,680 keys and the 24,316 signatures between
+them, laid out in three dimensions and colored by the 98 communities that Louvain finds.
+
+::: {.ec-showcase}
+```{python}
+#| code-fold: true
+#| code-summary: "The code: one call to plot()"
+pgp = (
+    ec.pgp()
+    .to_undirected()
+    .simplify()
+    .cmty_louvain(attr_name="community")
+)
+
+pgp.plot(
+    dim=3,
+    color_by="community",
+    show_labels=False,
+    spin=8,
+    width="100%",
+    height=620,
+    seed=1,
+    backend="viewer",
+)
+```
+:::
+
+Drag to turn it, and let go while moving to set it spinning. Click it, then scroll to zoom in
+until single keys come apart, hover over one to see its details, or press `/` to search for one.
+The sliders button opens the settings, to restyle the nodes and edges, filter them by degree, or
+run the force layout live, in 3D or flattened to 2D, and "Copy as code" writes the `plot()` call
+for what you see.
+
+[Interactive plots →](user_guide/25-interactive.qmd){.ec-more}
+[Static plots →](user_guide/22-plotting.qmd){.ec-more}
+
 ## Ask the graph with Cypher {.ec-heading}
 
 Many questions about a network are questions about a shape: a ring of payments, everyone two
