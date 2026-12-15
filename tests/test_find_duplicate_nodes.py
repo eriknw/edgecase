@@ -417,6 +417,22 @@ class TestExamples:
             shared += sorted(neighbors(a) & neighbors(b))
         assert shared == ["MARLEY", "SCROOGE", "SCROOGE", "SCROOGE"]
 
+        # The drawing: the six names, Scrooge and Marley, with each of the four ties twice
+        names = same["id_1"].to_list() + same["id_2"].to_list()
+        both = [carol.get_id_from_label(n) for n in ["SCROOGE", "MARLEY"]]
+        drawn = carol.subgraph(names + both)
+        assert (drawn.count_nodes(), drawn.count_edges()) == (8, 10)
+
+        def weight(graph, a, b):
+            found = graph.get_edge_df(labels=True).filter(
+                (pl.col("source") == a) & (pl.col("target") == b)
+                | (pl.col("source") == b) & (pl.col("target") == a)
+            )
+            return found["weight"].to_list()
+
+        firm = ["SCROOGE AND MARLEY", "SCROOGE AND MARLEY'S"]
+        before = [weight(carol, "MARLEY", name) + weight(carol, "SCROOGE", name) for name in firm]
+
         carol.merge_nodes(
             same.select("id_1", "id_2").rows(),
             combine={
@@ -427,6 +443,10 @@ class TestExamples:
             },
         )
         assert (carol.count_nodes(), carol.count_edges()) == (176, 373)
+        # Each tie is one edge now, with the two weights added up
+        (survivor,) = [name for name in firm if carol.has_node(name)]
+        after = weight(carol, "MARLEY", survivor) + weight(carol, "SCROOGE", survivor)
+        assert after == [sum(pair) for pair in zip(*before)]
         left = carol.find_duplicate_nodes("fuzzy").select("label_1", "label_2").rows()
         assert left == [
             ("MRS. FEZZIWIG", "MR. FEZZIWIG"),
