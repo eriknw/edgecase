@@ -42,8 +42,16 @@ class Retrieval:
     its ranking, so a token budget leaves out the nodes ranked last. The reports, if any, come
     first, as GraphRAG's local search writes them.
 
+    See Also
+    --------
+    Graph.retrieve : Gather the part of the graph around some nodes, as a `Retrieval`.
+    Graph.find_nodes : Find the nodes a question names, to start from.
+    Context : The text that `to_context()` returns, with the nodes and edges it holds.
+
     Examples
     --------
+    Bob Cratchit's part of a few people of *A Christmas Carol*, with a budget of three nodes:
+
     ```{python}
     import edgecase as ec
 
@@ -60,11 +68,14 @@ class Retrieval:
     found
     ```
 
-    The nodes, ranked, and the text they make for a prompt:
+    The nodes, ranked. Bob Cratchit is the seed, and Scrooge, his employer, and Tiny Tim, his
+    son, are a hop from him, scored lower:
 
     ```{python}
     found.nodes
     ```
+
+    The text they make for a prompt has each edge's `rel`:
 
     ```{python}
     print(found.to_context("triples"))
