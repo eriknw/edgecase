@@ -645,6 +645,43 @@ class StepPlayer:
     change. Elsewhere, as in a page that Quarto renders, it is the HTML. A step player drawn
     with the viewer (with `backend="viewer"`, or `"auto"` for a large graph) is a widget too,
     with the same `.view` and `.filters`, but it shows no selection.
+
+    See Also
+    --------
+    Graph.plot : Draw the graph, as a `StepPlayer`.
+    Graph.play : Play the graph's step log, a frame for each step.
+    runtime_tags : Put the viewer's runtime on a page once, for all its plots.
+
+    Examples
+    --------
+    A plot is a `StepPlayer`, which a notebook shows as its drawing:
+
+    ```{python}
+    import edgecase as ec
+
+    plot = ec.karate_club().plot(color_by="faction", seed=1)
+    plot
+    ```
+
+    `save()` writes it to a file, in the format its extension names:
+
+    ```{python}
+    import os
+    import tempfile
+
+    folder = tempfile.mkdtemp()
+    for ext in ["html", "svg", "png"]:
+        plot.save(os.path.join(folder, f"karate.{ext}"))
+
+    for name in sorted(os.listdir(folder)):
+        size = os.path.getsize(os.path.join(folder, name))
+        print(f"{name:12} {size / 1000:5.1f} kB")
+    ```
+
+    The HTML has the drawing with its tooltips, the SVG the drawing alone, for a page or a
+    document of one's own, and the PNG an image of it, for where neither can go. A plot drawn
+    with `backend="viewer"` also has a `selection`, a `view` and `filters` that follow the
+    viewer, below.
     """
 
     def __init__(
@@ -751,7 +788,7 @@ class StepPlayer:
 
         A plot drawn with `backend="viewer"` is an `<ec-graph>` element, which the viewer's
         runtime draws (see `runtime_tags()`). With the runtime, the HTML works wherever it goes;
-        a page that has the runtime once can take its plots without it, about 100 kB smaller
+        a page that has the runtime once can take its plots without it, about 180 kB smaller
         each. The other renderings hold their own code, and `runtime=` doesn't change them. A
         summary whose levels are past what the page holds (see `reduce=` of `Graph.plot()`) has
         those that fit, the largest blocks first, and the rest don't open; `save()` writes a page
@@ -771,7 +808,9 @@ class StepPlayer:
 
         Examples
         --------
-        ```python
+        The HTML with the runtime and without it differ by the runtime, in characters:
+
+        ```{python}
         import edgecase as ec
 
         plot = ec.karate_club().plot(backend="viewer")
@@ -799,7 +838,7 @@ class StepPlayer:
 
         It is an [anywidget](https://anywidget.dev), made when it is first wanted, which a
         notebook shows when it shows the plot, so this is for putting the plot in a layout of
-        widgets of one's own. Its module is the viewer's runtime, about 100 kB, so it works
+        widgets of one's own. Its module is the viewer's runtime, about 180 kB, so it works
         offline, and in a notebook saved with its widgets' state. A step player drawn with the
         viewer has one too. It is `None` for a rendering that isn't the viewer's. For a summary
         whose levels are past what its page holds (see `reduce=` of `Graph.plot()`), the widget
@@ -814,7 +853,8 @@ class StepPlayer:
         import ipywidgets as widgets
 
         g = ec.karate_club()
-        plots = [g.plot(layout=name, backend="viewer", width=420) for name in ["force", "circular"]]
+        names = ["force", "circular"]
+        plots = [g.plot(layout=name, backend="viewer", width=420) for name in names]
         widgets.HBox([p.widget for p in plots])
         ```
         """
@@ -895,7 +935,10 @@ class StepPlayer:
 
         Examples
         --------
-        ```python
+        Selecting the club's instructor and its administrator, nodes 1 and 34, in the viewer
+        selects them in the graph too:
+
+        ```{python}
         import edgecase as ec
 
         g = ec.karate_club()
@@ -937,12 +980,14 @@ class StepPlayer:
 
         Examples
         --------
-        ```python
+        Zooming in twice as far, at the same center (its numbers rounded here):
+
+        ```{python}
         import edgecase as ec
 
         p = ec.karate_club().plot(backend="viewer")
         p.view = {**p.view, "zoom": 2}
-        p.view
+        {key: round(value, 2) for key, value in p.view.items()}
         ```
         """
         if not self._viewer:
@@ -972,13 +1017,15 @@ class StepPlayer:
 
         Examples
         --------
-        ```python
+        Showing only the instructor's faction, as clicking off the other's swatch in the legend
+        does:
+
+        ```{python}
         import edgecase as ec
 
-        g = ec.karate_club()
-        g.set_node_attrs("age", [20 + i for i in range(34)], nodes=g.get_node_ids(limit=None))
-        p = g.plot(backend="viewer")
-        p.filters = [{"attr": "age", "of": "nodes", "range": (30, 40)}]
+        p = ec.karate_club().plot(color_by="faction", backend="viewer")
+        p.filters = [{"attr": "faction", "values": [1]}]
+        p.filters
         ```
         """
         if not self._viewer:
@@ -993,8 +1040,7 @@ class StepPlayer:
         self._set("filters", _norm_filters(value))
 
     def on_change(self, callback: Callable[[str, Any], Any]) -> Callable[[str, Any], Any]:
-        """Call a function whenever the selection, the view or the filters of a plot of the
-        viewer's change.
+        """Call a function whenever the viewer's selection, view or filters change.
 
         The function is called with the name of what changed (`"selection"`, `"view"` or
         `"filters"`) and its new value, as the property of that name gives it, whether it
@@ -1015,7 +1061,9 @@ class StepPlayer:
 
         Examples
         --------
-        ```python
+        A function that reports each new selection, called here by a selection set from Python:
+
+        ```{python}
         import edgecase as ec
 
         g = ec.karate_club()
@@ -1050,14 +1098,15 @@ class StepPlayer:
         return png, {"width": round(width / RASTER_SCALE), "height": round(height / RASTER_SCALE)}
 
     def save(self, path: str) -> None:
-        """Write the rendering to `path`, in the format of its extension: `.html` (or `.htm`) for
-        the HTML with its tooltips and controls, `.svg` for the SVG (see `svg`), and `.png` for
-        the PNG image of a plot. A step player has no PNG image, and `.png` raises `ValueError`
-        for one, as does any other extension. A summary whose levels are past what its page holds
-        (see `reduce=` of `Graph.plot()`) has them in files beside the page, in the folder named
-        after it (`<name>_files`, for `<name>.html`), which goes with the page, from a server or
-        the file system alike. Files of levels in it from before are replaced, and the rest of
-        it is left as it was."""
+        """Write the rendering to the file `path`, in the format of its extension.
+
+        `.html` (or `.htm`) is for the HTML with its tooltips and controls, `.svg` for the SVG
+        (see `svg`), and `.png` for the PNG image of a plot. A step player has no PNG image, and
+        `.png` raises `ValueError` for one, as does any other extension. A summary whose levels
+        are past what its page holds (see `reduce=` of `Graph.plot()`) has them in files beside
+        the page, in the folder named after it (`<name>_files`, for `<name>.html`), which goes
+        with the page, from a server or the file system alike. Files of levels in it from before
+        are replaced, and the rest of it is left as it was."""
         p = Path(path)
         suffix = p.suffix.lower()
         if suffix == ".svg":
@@ -3701,7 +3750,7 @@ def runtime_tags(nonce: Optional[str] = None, src: Optional[str] = None) -> str:
     """The `<script>` tag that puts the viewer's runtime on a page, once for all its plots.
 
     A plot drawn with `plot(backend="viewer")` is an `<ec-graph>` element, and the runtime is
-    the code that defines the element and draws it, about 100 kB. A plot carries the runtime
+    the code that defines the element and draws it, about 180 kB. A plot carries the runtime
     itself unless told otherwise, so that a saved file or a lone output works; a page that has
     the runtime in its `<head>` can leave it out of each plot, with
     `StepPlayer.as_raw_html(runtime="none")` or `set_runtime("none")`. Copies of it on the same
@@ -3725,18 +3774,43 @@ def runtime_tags(nonce: Optional[str] = None, src: Optional[str] = None) -> str:
     str
         A `<script type="module">` tag.
 
+    See Also
+    --------
+    write_runtime : Write the runtime to a file, for a site to serve.
+    set_runtime : Whether the viewer's plots carry the runtime themselves.
+    StepPlayer.as_raw_html : A plot's HTML, with the runtime or without it.
+
     Examples
     --------
+    The tag holds the runtime's code, in characters:
+
+    ```{python}
+    import edgecase as ec
+
+    tag = ec.runtime_tags()
+    tag[:22], len(tag)
+    ```
+
     A page of several plots can carry the runtime once, in its `<head>`, and each plot without
     it:
 
-    ```python
-    import edgecase as ec
-
+    ```{python}
     g = ec.karate_club()
-    plots = [g.plot(layout=name, backend="viewer") for name in ["force", "circular"]]
+    names = ["force", "circular"]
+    plots = [g.plot(layout=name, backend="viewer") for name in names]
     body = "\\n".join(p.as_raw_html(runtime="none") for p in plots)
-    page = f"<html><head>{ec.runtime_tags()}</head><body>{body}</body></html>"
+    head = f"<head>{ec.runtime_tags()}</head>"
+    page = f"<html>{head}<body>{body}</body></html>"
+
+    len(page), sum(len(p.as_raw_html()) for p in plots)
+    ```
+
+    The page is little more than half the size of the two plots that carry the runtime each,
+    and each plot more saves the runtime again. With `src=`, the tag loads the runtime from a
+    site instead, and `nonce=` lets the page's Content Security Policy run it:
+
+    ```{python}
+    print(ec.runtime_tags(src="/assets/ec-graph.js", nonce="r4nd0m"))
     ```
     """
     attrs = "" if nonce is None else f' nonce="{html_mod.escape(nonce)}"'
@@ -3757,14 +3831,34 @@ def write_runtime(path: str) -> None:
     path
         The file to write, such as `"assets/ec-graph.js"`.
 
+    See Also
+    --------
+    runtime_tags : The `<script>` tag that loads the runtime, from its URL with `src=`.
+    set_runtime : Whether the viewer's plots carry the runtime themselves.
+
     Examples
     --------
-    ```python
+    A site keeps the runtime as a file of its own, here in a temporary folder:
+
+    ```{python}
+    import os
+    import tempfile
+
     import edgecase as ec
 
-    ec.write_runtime("ec-graph.js")
-    ec.runtime_tags(src="/ec-graph.js")
+    path = os.path.join(tempfile.mkdtemp(), "ec-graph.js")
+    ec.write_runtime(path)
+    os.path.getsize(path)
     ```
+
+    Each page then loads it, from the URL the site serves it at, with a tag of
+    `runtime_tags(src=...)`, and its plots leave it out, with `set_runtime("none")`:
+
+    ```{python}
+    print(ec.runtime_tags(src="/assets/ec-graph.js"))
+    ```
+
+    The browser caches the file, so it's fetched once for the site, not once for each page.
     """
     Path(path).write_text(_runtime_js(), encoding="utf-8")
 
@@ -3783,8 +3877,37 @@ def set_runtime(runtime: str) -> None:
         `"inline"`, the default, for plots that carry the runtime, or `"none"` for plots without
         it. Any other value raises `ValueError`.
 
+    See Also
+    --------
+    runtime_tags : The `<script>` tag that puts the runtime on a page once.
+    StepPlayer.as_raw_html : A plot's HTML, with `runtime=` for that plot alone.
+
     Examples
     --------
+    With `"none"`, a plot's HTML leaves the runtime out, and is a small part of the size:
+
+    ```{python}
+    import edgecase as ec
+
+    plot = ec.karate_club().plot(backend="viewer")
+    with_runtime = len(plot.as_raw_html())
+    ec.set_runtime("none")
+    without = len(plot.as_raw_html())
+    ec.set_runtime("inline")
+
+    with_runtime, without
+    ```
+
+    It's set back to `"inline"` at the end, as this page doesn't have the runtime, and any
+    plot after it would need it. A value other than the two is an error:
+
+    ```{python}
+    try:
+        ec.set_runtime("cdn")
+    except ValueError as e:
+        print(e)
+    ```
+
     In a Quarto page, a hidden cell at the top can put the runtime on the page once, for the
     plots that follow:
 
