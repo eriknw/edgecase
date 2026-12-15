@@ -644,6 +644,27 @@ def test_the_viewer_has_the_edges_tone_and_the_shading(monkeypatch):
     assert _options(g.plot(backend="viewer", seed=1)._repr_html_())["tone"]["auto"] == "log"
 
 
+def test_a_3d_plot_in_the_viewer_spins_until_touched():
+    g = ec.karate_club()
+    assert "spin" not in _options(g.plot(backend="viewer", dim=3, seed=1)._repr_html_())
+    options = _options(g.plot(backend="viewer", dim=3, seed=1, spin=-7.5)._repr_html_())
+    assert options["spin"] == -7.5 and dict(options["call"]["args"])["spin"] == "-7.5"
+    # 0 keeps the camera still
+    assert "spin" not in _options(g.plot(backend="viewer", dim=3, seed=1, spin=0)._repr_html_())
+    with pytest.raises(ValueError, match="backend='viewer'"):
+        g.plot(dim=3, seed=1, spin=8)
+    with pytest.raises(ValueError, match="use dim=3"):
+        g.plot(backend="viewer", seed=1, spin=8)
+    for bad in ["fast", True, math.inf]:
+        with pytest.raises(TypeError, match="spin takes a finite number"):
+            g.plot(backend="viewer", dim=3, seed=1, spin=bad)
+    # The viewer turns the yaw, pausing under a mouse and out of sight, and stops once pressed
+    js = (Path(svg_renderer.__file__).parent / "static" / "viewer.js").read_text()
+    assert "cam.yaw = wrapYaw(cam.yaw + (options.spin * Math.min(now - last, 50)) / 1000)" in js
+    assert 'root.addEventListener("pointerdown", stop, { capture: true })' in js
+    assert "new IntersectionObserver(" in js and "if (done || over || !seen || !space)" in js
+
+
 def test_the_viewer_draws_arrowheads_self_loops_and_the_log_tone():
     js = (Path(svg_renderer.__file__).parent / "static" / "viewer.js").read_text()
     shader = js[js.index("const LINK_VS") : js.index("const LINK_FS")]
