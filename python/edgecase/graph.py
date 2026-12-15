@@ -3404,9 +3404,11 @@ class Graph:
         ```{python}
         import polars as pl
 
-        more = pl.DataFrame(
-            {"label": ["Bob", "Dan"], "mentions": [2, 1], "seen_in": ["doc3", None]}
-        )
+        more = pl.DataFrame({
+            "label": ["Bob", "Dan"],
+            "mentions": [2, 1],
+            "seen_in": ["doc3", None],
+        })
         graph.upsert_nodes(more, combine={"mentions": "sum", "seen_in": "union"})
 
         graph.get_node_df()
@@ -3457,9 +3459,30 @@ class Graph:
         ```
 
         The 328 records make 179 nodes, those of `christmas_carol()`, which also has a summary
-        of each list of descriptions, written by the model (`upsert_edges()` makes its edges).
-        Scrooge is in 36 of the 38 text units, and a few of them gave him more than one record,
-        which makes 41.
+        of each list of descriptions, written by the model. Scrooge is in 36 of the 38 text
+        units, and a few of them gave him more than one record, which makes 41.
+
+        `upsert_edges()` makes the edges from the model's relationships, here with their weights
+        added up, and the drawing sizes each entity by its `frequency`:
+
+        ```{python}
+        rels = ec.christmas_carol_extraction()["relationships"]
+        carol.upsert_edges(
+            rels.select("source", "target", "weight"),
+            key=("source", "target"),
+            combine={"weight": "sum"},
+        )
+
+        carol.plot(
+            color_by="type", size_by="frequency", label_by="label",
+            max_labels=8, seed=1,
+        )
+        ```
+
+        Scrooge, the largest node by far, is in the middle, with an edge to 115 of the other
+        178 entities. The four nodes with no edges, in a row at the bottom, are the entities
+        that no relationship names, one of them `CRATCHIT'S WIFE`, a second name for Mrs.
+        Cratchit.
         """
         policy = _combine_lookup(combine)
         if isinstance(nodes, pl.DataFrame):
@@ -3715,7 +3738,11 @@ class Graph:
                 pl.col("text_unit_id").alias("text_unit_ids"),
             ),
             key=("source", "target"),
-            combine={"weight": "sum", "descriptions": "union", "text_unit_ids": "union"},
+            combine={
+                "weight": "sum",
+                "descriptions": "union",
+                "text_unit_ids": "union",
+            },
             auto_create_nodes=True,
         )
         carol.count_nodes(), carol.count_edges()
@@ -3735,6 +3762,22 @@ class Graph:
             .head(5)
         )
         ```
+
+        The 13 edges of weight 30 or more, drawn thicker the stronger they are:
+
+        ```{python}
+        strong = carol.get_edge_df().filter(pl.col("weight") >= 30)["id"]
+
+        carol.edge_subgraph(strong.to_list()).plot(
+            edge_width_by="weight", label_by="label", seed=1
+        )
+        ```
+
+        Scrooge is at one end of nine of them, his ties to the ghosts, to Marley, to Christmas
+        and to the people around him. The other four are the Cratchits, Bob, his wife and Tiny
+        Tim, a triangle of their own, and Fred and his wife, Scrooge's niece. Marley is there
+        twice, as `JACOB MARLEY` and as `MARLEY`, two names for one man that `merge_nodes()`
+        can make one node.
         """
         policy = _combine_lookup(combine)
         key_attrs = _edge_key_attrs(key)
@@ -4369,7 +4412,9 @@ class Graph:
         ```{python}
         import edgecase as ec
 
-        cities = ec.Graph().add_nodes(["New York", "new  york", "NEW YORK", "Boston"])
+        cities = ec.Graph().add_nodes(
+            ["New York", "new  york", "NEW YORK", "Boston"]
+        )
         cities.find_duplicate_nodes()
         ```
 
@@ -4377,7 +4422,9 @@ class Graph:
         while "Ebenezer Scrooge" is too far from either:
 
         ```{python}
-        names = ec.Graph().add_nodes(["Scrooge", "Scroge", "Ebenezer Scrooge", "Marley"])
+        names = ec.Graph().add_nodes(
+            ["Scrooge", "Scroge", "Ebenezer Scrooge", "Marley"]
+        )
         names.find_duplicate_nodes("fuzzy", threshold=0.8)
         ```
 
@@ -4387,7 +4434,10 @@ class Graph:
         places = ec.Graph().add_nodes(["Paris"], type="CITY")
         places.add_nodes(["paris"], type="PERSON")
 
-        places.find_duplicate_nodes(), places.find_duplicate_nodes(same_type=False)
+        (
+            places.find_duplicate_nodes(),
+            places.find_duplicate_nodes(same_type=False),
+        )
         ```
 
         Names that look nothing alike need vectors, here made up, with three values: how much
@@ -4395,10 +4445,17 @@ class Graph:
         Scrooge's vector:
 
         ```{python}
-        cast = ec.Graph().add_nodes(["Scrooge", "the old miser", "Marley", "Fred"])
+        cast = ec.Graph().add_nodes(
+            ["Scrooge", "the old miser", "Marley", "Fred"]
+        )
         cast.set_node_vectors(
             "embedding",
-            [[0.9, 0.3, 0.1], [0.85, 0.2, 0.15], [0.6, 0.9, 0.0], [0.2, 0.1, 0.8]],
+            [
+                [0.9, 0.3, 0.1],
+                [0.85, 0.2, 0.15],
+                [0.6, 0.9, 0.0],
+                [0.2, 0.1, 0.8],
+            ],
         )
         cast.find_duplicate_nodes("vector", by="embedding")
         ```
@@ -4421,11 +4478,23 @@ class Graph:
         Scrooge's and the Christmas party is Fred's, and the `SPIRITS` are all three spirits
         at once. The other three are one entity each: the firm of Scrooge and Marley, the last
         of the spirits with and without "the", and the Royal Exchange, which Dickens calls
-        "'Change". The rows of those three give the groups to merge:
+        "'Change". Drawn with Scrooge and Marley:
 
         ```{python}
         same = pairs[[1, 2, 4]]
+        names = same["id_1"].to_list() + same["id_2"].to_list()
+        both = [carol.get_id_from_label(n) for n in ["SCROOGE", "MARLEY"]]
 
+        carol.subgraph(names + both).plot(
+            highlight=names, label_by="label", seed=1
+        )
+        ```
+
+        Scrooge has an edge to both names of each of the three, and Marley to both names of the
+        firm, so each of those four ties is drawn twice. The rows of the three give the groups
+        to merge:
+
+        ```{python}
         carol.merge_nodes(
             same.select("id_1", "id_2").rows(),
             combine={
@@ -4438,9 +4507,9 @@ class Graph:
         carol.count_nodes(), carol.count_edges()
         ```
 
-        The graph has three nodes and four edges fewer: Scrooge had an edge to both names of
-        each of the three, and Marley to both names of the firm. The pairs that are left are
-        the three that aren't duplicates:
+        The graph has three nodes and four edges fewer, each of the four ties now one edge,
+        with the weights of the two added up. The pairs that are left are the three that aren't
+        duplicates:
 
         ```{python}
         carol.find_duplicate_nodes("fuzzy")
