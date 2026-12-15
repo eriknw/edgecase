@@ -470,8 +470,15 @@ def courses() -> Graph:
     whose prerequisites are done:
 
     ```{python}
-    [[courses.get_label_from_id(i) for i in semester] for semester in courses.topological_generations()]
+    [
+        [courses.get_label_from_id(i) for i in semester]
+        for semester in courses.topological_generations()
+    ]
     ```
+
+    Six semesters, as many as there are courses in the longest chain of prerequisites, the
+    one through the math sequence. The first semester holds the three courses that require
+    nothing, CS101, MATH101 and MATH150, and the last holds only CS460, Deep Learning.
     """
     nodes = [
         (
@@ -591,16 +598,25 @@ def pipeline() -> Graph:
 
     pipeline = ec.pipeline()
 
-    pipeline.plot(layout="pos", color_by="kind", label_by="label", width=700, height=360)
+    pipeline.plot(
+        layout="pos", color_by="kind", label_by="label",
+        width=700, height=360,
+    )
     ```
 
     The most water the city can get, and the pipes that limit it:
 
     ```{python}
-    value, (reservoir_side, city_side) = pipeline.minimum_cut("Reservoir", "City")
+    value, (_, city_side) = pipeline.minimum_cut("Reservoir", "City")
 
-    value, [pipeline.get_label_from_id(i) for i in city_side]
+    print(value)
+    for node in city_side:
+        print(pipeline.get_label_from_id(node))
     ```
+
+    45 ML a day. The city's side of the cut starts at Valley Junction and Ridge Tank, so the
+    limit is the two pipes into them from the plants, of 25 and 20 ML a day. Widening any
+    pipe upstream of the plants would bring the city no more water.
     """
     nodes = [
         (name, name, {"kind": kind, "pos": (x, y)})
@@ -729,6 +745,10 @@ def exams() -> Graph:
         for strategy in ["largest_first", "smallest_last", "dsatur"]
     }
     ```
+
+    `"largest_first"`, the default, needs a fifth slot, while the other two find a timetable
+    of four. No timetable has fewer: Calculus, Physics, Chemistry and Biology all share
+    students, so each of their exams needs a slot of its own.
     """
     nodes = [(name, name, {"students": students}) for name, students in _EXAM_COURSES.items()]
     edges = [(u, v, None, {"shared": shared}) for u, v, shared in _EXAM_CONFLICTS]
@@ -854,11 +874,14 @@ def teams(contractor: bool = False) -> Graph:
     team = ec.teams(contractor=True)
     matched = team.bipartite_minimum_weight_full_matching()
 
-    (
-        team.layout_bipartite(align="horizontal", aspect_ratio=0.4)
-        .plot(layout="pos", highlight_edges=matched, label_by="label", height=300)
+    team.layout_bipartite(align="horizontal", aspect_ratio=0.4).plot(
+        layout="pos", highlight_edges=matched, label_by="label", height=300
     )
     ```
+
+    The highlighted edges are the cheapest assignment, 37 hours in all. Quinn takes DevOps,
+    which frees Kofi for Security and Omar for Database, and Luis is the one worker left
+    without a task.
     """
     workers = dict(_TEAM_WORKERS)
     skills = list(_TEAM_SKILLS)
@@ -1047,8 +1070,16 @@ def friends(snapshot: int = 1) -> Graph:
 
     later = ec.friends(snapshot=2)
 
-    later.get_edge_df().filter(pl.col("since") == 2025).select("source", "target")
+    (
+        later.get_edge_df(labels=True)
+        .filter(pl.col("since") == 2025)
+        .select("source", "target")
+    )
     ```
+
+    Seven of the eight join two members of the same club, and all seven close a triangle:
+    Ada and Dev, for one, were both friends of Ben, Cleo and Ella. The one that crosses
+    between the clubs, Femi and Vik, joins two people with no friends in common.
     """
     if snapshot not in (1, 2):
         raise ValueError(f"snapshot= must be 1 or 2, not {snapshot!r}")
@@ -1487,6 +1518,10 @@ def towns() -> Graph:
 
     towns.plot(layout="pos", highlight=tour, label_by="label")
     ```
+
+    The tour visits each of the 12 towns once and is 396 km long, the shortest there is. The
+    greedy method, which always drives on to the nearest town not yet visited, strands itself
+    and has to double back, for a tour of 533 km.
     """
     nodes = [
         (name, name, {"population": population, "pos": (x, y)})
@@ -1623,6 +1658,10 @@ def offices() -> Graph:
 
     offices.plot(layout="pos", highlight=halls, label_by="label")
     ```
+
+    The two halls on each floor are the smallest set of rooms that does it, and the only set
+    of four: no three rooms reach every other. The quicker `dominating_set()`, which doesn't
+    look for the smallest, returns 10 rooms.
     """
     nodes = [
         (room, room, {"floor": floor, "kind": kind, "pos": (x, y)})
@@ -1754,6 +1793,10 @@ def project() -> Graph:
     ```{python}
     project.dag_longest_path_length()
     ```
+
+    66 days, the durations of the seven tasks on the path added up, from signing the lease to
+    the soft opening. A day lost on any of them delays the opening by a day, while the tasks
+    off the path, such as ordering the equipment, have time to spare.
     """
     nodes = [
         (task, task, {"days": days, "owner": owner, "pos": (x, y)})
@@ -1865,6 +1908,11 @@ def causal() -> Graph:
         causal.is_d_separator(["Exercise"], ["Diet"], ["Weight"]),
     )
     ```
+
+    `True`, then `False`. Weight is a collider, an effect of both, and knowing it links its
+    causes: among people of the same weight, those who exercise less must eat better. So
+    adjusting for Weight would create an association between Exercise and Diet, not remove
+    one.
     """
     nodes = [
         (name, name, {"observed": observed, "pos": (x, y)})
@@ -1993,6 +2041,10 @@ def molecules() -> dict[str, Graph]:
         ethanol.is_isomorphic(ether, node_attr="element"),
     )
     ```
+
+    `True`, then `False`. Both are three atoms in a row, so they match as shapes, but the
+    oxygen ends ethanol's chain (C–C–O) and sits in the middle of dimethyl ether's (C–O–C),
+    so they don't once the elements have to match too.
     """
     out = {}
     for name, (atoms, bonds) in _MOLECULES.items():
@@ -2105,6 +2157,10 @@ def konigsberg() -> Graph:
 
     degrees, konigsberg.has_eulerian_path()
     ```
+
+    Kneiphof has 5 bridges and the other three 3 each. A walk that crosses every bridge once
+    leaves each land mass as often as it arrives, except where it starts and ends, so at most
+    two land masses can have an odd number. Here all four do.
     """
     nodes = [(name, name, {"kind": kind, "pos": (x, y)}) for name, (kind, x, y) in _LAND.items()]
     edges = [(u, v, None, {"bridge": bridge}) for bridge, u, v in _BRIDGES]
@@ -2204,6 +2260,10 @@ def org_chart() -> Graph:
     ```{python}
     org.get_label_from_id(org.lowest_common_ancestor("Noor", "Pia"))
     ```
+
+    Ruth, the tech lead. Pia reports to her directly, and Noor, the intern, through Tariq,
+    so a question between the two goes no higher than Ruth. For people in different
+    departments, such as Noor and Ada in Finance, it's Mira, the chief executive.
     """
     reports: dict[str, list[str]] = {name: [] for name in _STAFF}
     for name, (_, _, manager) in _STAFF.items():
@@ -2434,6 +2494,10 @@ def proteins() -> Graph:
         .select("label", "pathway", "expression")
     )
     ```
+
+    Four of the five, REP1, REP2, REP5 and CYC2, sit together among the DNA repair proteins,
+    and changed by 1.8 to 2.6. The fifth, TRN3, a transport protein three steps from the
+    others, changed by only 0.6, so a search by expression alone would miss it.
     """
     nodes = []
     for name, (pathway, expression, disease_gene, drug, x, y) in _PROTEINS.items():
@@ -2570,6 +2634,10 @@ def food_web() -> Graph:
     )
     ```
 
+    The Fox is at the top, at 3.67, one level above the average of the frogs, shrews and
+    rabbits it eats, and above the Hawk, at 3.5. The Jay, eating acorns and caterpillars, is at
+    2.5, between the herbivores and the predators.
+
     [Aesthetics](../user-guide/aesthetics.qmd#coloring-edges-by-group) colors the web's edges
     by the kind of food they carry.
     """
@@ -2699,6 +2767,11 @@ def control_flow() -> Graph:
     ```{python}
     cfg.get_node_df().select("label", "code")
     ```
+
+    A block runs straight through, and only its last line can jump. Each test goes on along
+    the edge labeled `true` or `false` in the drawing, and `loop` along `next` to the next
+    value or, when they run out, `done`. `exit` has no code: it only marks where the
+    function returns.
     """
     nodes = [(name, name, {"code": code, "pos": (x, y)}) for name, (code, x, y) in _BLOCKS.items()]
     edges = [(u, v, None, {"branch": b} if b else {}) for u, v, b in _JUMPS]
