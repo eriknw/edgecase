@@ -13,6 +13,7 @@ except _PackageNotFoundError:  # pragma: no cover
 # Import Rust core with Python wrapper for API compatibility
 from edgecase.colors import (
     COLOR_PALETTES,
+    get_palette,
     list_palettes,
 )
 from edgecase.context import Context
@@ -203,6 +204,9 @@ __all__ = [
     "runtime_tags",
     "set_runtime",
     "write_runtime",
+    # Palettes
+    "get_palette",
+    "list_palettes",
     # Tables
     "tbl_centrality",
     "tbl_network_summary",
