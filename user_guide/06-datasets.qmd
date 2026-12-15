@@ -253,7 +253,7 @@ Three registered datasets are too large to ship with the package:
 The first call downloads the data and stores it in `~/.cache/edgecase/datasets/`, and later calls
 read it from there. Set the environment variable `EDGECASE_NO_DOWNLOAD=1` to turn downloading off,
 for example on a machine without network access; loading a dataset that isn't on disk then raises a
-`FileNotFoundError` instead.
+`RuntimeError` instead.
 
 ```python
 web = ec.web_google()   # downloads about 10 MB the first time
