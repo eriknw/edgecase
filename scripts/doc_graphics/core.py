@@ -262,7 +262,8 @@ def text_width(s: str, size: float, mono: bool = True, weight: int = 400) -> flo
 class Scene:
     """A figure under construction. Coordinates are absolute canvas px."""
 
-    def __init__(self) -> None:
+    def __init__(self, height: float = H) -> None:
+        self.height = height  # taller than H only for reference sheets (the palettes)
         self.nodes: dict[str, Node] = {}
         self.edges: list[Edge] = []
         self.texts: list[Text] = []
@@ -502,12 +503,12 @@ class Scene:
 
     def render(self, theme: Theme, title: str = "") -> str:
         o: list[str] = [
-            f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" '
-            f'width="{W}" height="{H}" role="img" xml:space="preserve">',
+            f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {self.height}" '
+            f'width="{W}" height="{self.height}" role="img" xml:space="preserve">',
         ]
         if title:
             o.append(f"<title>{_esc(title)}</title>")
-        o.append(f'<rect width="{W}" height="{H}" fill="{theme.paper}"/>')
+        o.append(f'<rect width="{W}" height="{self.height}" fill="{theme.paper}"/>')
         for h in self.hulls:
             o.append(self._render_hull(h, theme))
         for r in self.rects:
@@ -963,6 +964,7 @@ Family = Literal[
     "mutation", "selection", "querying", "traversal", "paths", "node-metrics", "graph-metrics",
     "similarity", "communities", "predicates", "connectivity", "substructures",
     "generators", "data", "transforms", "set-ops", "diffusion", "enrichment", "layout",
+    "palettes",
 ]
 
 
@@ -974,13 +976,14 @@ class Figure:
     alt: str
     build: Callable[[Scene], None]
     template: str = ""
+    height: float = H
 
     @property
     def slug(self) -> str:
         return self.method.replace("_", "-")
 
     def scene(self) -> Scene:
-        s = Scene()
+        s = Scene(self.height)
         self.build(s)
         return s
 
@@ -988,13 +991,13 @@ class Figure:
 REGISTRY: list[Figure] = []
 
 
-def figure(method: str, family: Family, title: str, alt: str):
+def figure(method: str, family: Family, title: str, alt: str, *, height: float = H):
     """Decorator registering a figure builder: `def build(s: Scene) -> None`."""
 
     def deco(fn: Callable[[Scene], None]) -> Callable[[Scene], None]:
         if any(f.method == method for f in REGISTRY):
             raise ValueError(f"duplicate figure for {method!r}")
-        REGISTRY.append(Figure(method, family, title, alt, fn))
+        REGISTRY.append(Figure(method, family, title, alt, fn, height=height))
         return fn
 
     return deco
