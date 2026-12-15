@@ -2746,6 +2746,14 @@ def render_plot(
     shade = None if shade is None else bool(shade)
     backdrop = options.pop("backdrop", None)
     opened = options.pop("opened", None)
+    spin = options.pop("spin", None)
+    if spin is not None:
+        spin = _state_number(spin, "spin")
+        if backend != "viewer":
+            raise ValueError(
+                "spin= turns the camera of a 3D plot in the viewer; use backend='viewer', or "
+                "leave spin= out for a figure"
+            )
     if edge_tone not in EDGE_TONES:
         raise ValueError(
             f"Unknown edge_tone {edge_tone!r}; use one of {', '.join(map(repr, EDGE_TONES))}"
@@ -2788,6 +2796,8 @@ def render_plot(
             "reduce: 'backdrop' draws the graph behind the summary in 2D; use dim=2, or leave "
             "'backdrop' out for dim=3"
         )
+    if spin is not None and scene.dim != 3:
+        raise ValueError("spin= turns the camera of a 3D plot; use dim=3, or leave spin= out")
     if shade is None:
         shade = scene.dim == 3
     # The graph behind the summary, drawn once the scene is chosen
@@ -2832,6 +2842,7 @@ def render_plot(
             shade,
             unit=kept["unit"],
             levels=host is not None,
+            spin=spin,
         )
         # With the runtime, as a notebook has it
         total = len(html_str) + len(_runtime_js())
@@ -2921,14 +2932,16 @@ def _viewer_html(
     unit: Optional[float] = None,
     player: Optional[str] = None,
     levels: bool = False,
+    spin: Optional[float] = None,
 ) -> Tuple[str, Dict[str, float], Dict[str, Any]]:
     """The viewer's HTML for `scene`, built from the `plot()` arguments `options` (see
     `emit_viewer()`), with `auto_tone` the tone that `edge_tone="auto"` is; the view that fits
     the graph; and the state that it starts with, as `StepPlayer` keeps it, the view (with the
     positions that `plot()` was given, and their frame) and the filters. `stable` gives it an
     ID that is the same on each run, and `unit` is the force layout's (see
-    `_force_directed_layout()`), for the simulation, `player` a player's frames, and `levels`
-    whether a summary opens into levels (see `emit_viewer()`)."""
+    `_force_directed_layout()`), for the simulation, `player` a player's frames, `levels`
+    whether a summary opens into levels (see `emit_viewer()`), and `spin` the degrees a second
+    that a 3D camera turns by while the plot is left alone (see `plot(spin=)`)."""
     # Overlap removal lays the nodes out for their size, but not those the view places
     view = options.get("view")
     placed = view is not None and view.get("positions") is not None
@@ -2938,6 +2951,8 @@ def _viewer_html(
         and not placed
     )
     look = {"tone": {"value": edge_tone, "auto": auto_tone}, "shade": shade}
+    if spin:
+        look["spin"] = spin
     # The view that fits the graph, and the view and the filters that the viewer starts with,
     # with the positions given and their frame, which the viewer's HTML has as its nodes'. In
     # 3D, the camera targets the middle of the layout's box from the home turn
@@ -3983,7 +3998,8 @@ def emit_viewer(
     Its panel of controls writes the `plot()` call that draws what they show, from `call` (see
     `plot_call()`), and `moves` says that the layout depends on the node size, as overlap
     removal makes it. `look` has how the viewer starts to draw, `{"tone": {"value": edge_tone,
-    "auto": the tone that "auto" is}, "shade": shade}`, by default "over" and flat. `state`
+    "auto": the tone that "auto" is}, "shade": shade}`, by default "over" and flat, and in 3D
+    `"spin"`, the degrees a second that the camera turns by until the plot is touched. `state`
     has the view that it starts at (None for the one that fits the graph) and the filters that
     it starts with, `{"view": ..., "filters": [...]}`, as `StepPlayer.view` and
     `StepPlayer.filters` have them, but for the view's positions, and `"placed"`, true where
