@@ -78,6 +78,8 @@ class EdgeNotFoundError(ValueError, KeyError):
 
     Examples
     --------
+    The graph has one edge, with ID 1, so there's no edge 99:
+
     ```{python}
     import edgecase as ec
 
@@ -87,6 +89,22 @@ class EdgeNotFoundError(ValueError, KeyError):
         graph.get_edge(99)
     except ec.EdgeNotFoundError as e:
         print(e)
+    ```
+
+    `has_edge_id()` checks an ID without raising, and `has_edge()` checks for an edge between
+    two nodes, which needs no ID at all:
+
+    ```{python}
+    graph.has_edge_id(99), graph.has_edge("A", "B")
+    ```
+
+    The error is a `KeyError` too, so code that catches `KeyError` catches it as well:
+
+    ```{python}
+    try:
+        graph.delete_edge(id=99)
+    except KeyError as e:
+        print(f"KeyError: {e}")
     ```
     """
 
@@ -123,6 +141,8 @@ class CypherSchemaWarning(UserWarning):
 
     Examples
     --------
+    A query that misspells `born`:
+
     ```{python}
     import textwrap
     import warnings
@@ -138,13 +158,16 @@ class CypherSchemaWarning(UserWarning):
     print(textwrap.fill(str(caught[0].message), 72))
     ```
 
-    Like any warning, it can be turned into an error, or silenced, with a filter:
+    The message points at `p.brn` and suggests `born`, the closest property that `Person`
+    nodes have. Like any warning, it can be turned into an error, or silenced, with a filter:
 
     ```{python}
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", ec.CypherSchemaWarning)
         print(graph.match("MATCH (p:Person) RETURN p.brn"))
     ```
+
+    Silenced, the query still runs, and reads `null` for Ann.
     """
 
     def __init__(self, message: str, line: int = 0, column: int = 0):
@@ -182,6 +205,9 @@ class CypherTypeWarning(UserWarning):
 
     Examples
     --------
+    Ann's `born` is a date, and the query compares it with a string that writes the same
+    day:
+
     ```{python}
     import textwrap
     import warnings
@@ -201,13 +227,17 @@ class CypherTypeWarning(UserWarning):
     print(textwrap.fill(str(caught[0].message), 72))
     ```
 
-    Reading the string as a date makes the comparison work:
+    The query matched no one. Reading the string as a date, as the message suggests, makes
+    the comparison work:
 
     ```{python}
     graph.match(
         "MATCH (p:Person) WHERE p.born = date('1990-05-01') RETURN p.name"
     )
     ```
+
+    Both sides are dates now, so the query finds Ann. The same goes for `<` and the other
+    comparisons, which order two dates but not a date and a string.
     """
 
     def __init__(self, message: str, line: int = 0, column: int = 0):
@@ -244,6 +274,8 @@ class CypherScopeWarning(UserWarning):
 
     Examples
     --------
+    Ann knows Bo, and the query asks whom each person knows, without importing `p`:
+
     ```{python}
     import textwrap
     import warnings
@@ -256,12 +288,19 @@ class CypherScopeWarning(UserWarning):
 
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        graph.match(
+        rows = graph.match(
             "MATCH (p:Person) CALL { MATCH (p)-->(f) RETURN f } "
             "RETURN p.name, f.name"
         )
 
     print(textwrap.fill(str(caught[0].message), 72))
+    ```
+
+    The `p` inside the subquery matched anyone who knows someone, so Bo, who knows no one,
+    got Ann's friend as well:
+
+    ```{python}
+    rows
     ```
 
     Importing the variable makes the subquery read the `p` of each row:
@@ -272,6 +311,8 @@ class CypherScopeWarning(UserWarning):
         "RETURN p.name, f.name"
     )
     ```
+
+    Bo has no row now, since a subquery that returns nothing drops the row it ran for.
     """
 
     def __init__(self, message: str, line: int = 0, column: int = 0):
@@ -307,6 +348,8 @@ class CypherSchemaError(ValueError):
 
     Examples
     --------
+    A query with two misspelled names, run with `strict=True`:
+
     ```{python}
     import textwrap
 
@@ -321,6 +364,17 @@ class CypherSchemaError(ValueError):
     except ec.CypherSchemaError as e:
         for _, _, message in e.problems:
             print(textwrap.fill(message, 72))
+    ```
+
+    One error lists both names, each with its place in the query and the name the graph has,
+    so one run finds every misspelling. It is a `ValueError`, so a handler for the other
+    problems with a query catches it too, and `problems` holds each position:
+
+    ```{python}
+    try:
+        graph.match("MATCH (p:Persn)-[:KNOW]->(q) RETURN q.name", strict=True)
+    except ValueError as e:
+        print([(line, column) for line, column, _ in e.problems])
     ```
     """
 
