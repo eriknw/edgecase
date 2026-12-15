@@ -517,6 +517,21 @@ class TestExamples:
         book = ec.christmas_carol().get_node_df().select(columns).sort("label")
         assert nodes.select(columns).sort("label").equals(book)
 
+        # The drawing: the relationships added as edges, Scrooge joined to 115 of the others,
+        # and four entities no relationship names
+        rels = ec.christmas_carol_extraction()["relationships"]
+        carol.upsert_edges(
+            rels.select("source", "target", "weight"),
+            key=("source", "target"),
+            combine={"weight": "sum"},
+        )
+        assert (carol.count_nodes(), carol.count_edges()) == (179, 377)
+        assert len(carol.get_neighbors("SCROOGE")) == 115
+        alone = sorted(carol.get_label_from_id(node) for node in carol.isolates())
+        assert alone == ["CRATCHIT'S WIFE", "FIRE", "SAINT DUNSTAN", "THE DEATH OF JACOB"]
+        wife = found.filter(title="CRATCHIT'S WIFE")["description"].to_list()
+        assert len(wife) == 1 and "Mrs. Cratchit" in wife[0]
+
     def test_relationships_from_the_text_units(self):
         found = ec.christmas_carol_extraction()["relationships"]
         assert found.height == 491
@@ -570,3 +585,18 @@ class TestExamples:
             )
 
         assert pairs(carol) == pairs(ec.christmas_carol())
+
+        # The drawing: 13 edges of weight 30 or more, nine of them Scrooge's, and the rest the
+        # Cratchits' triangle and Fred with his wife
+        strong = edges.filter(pl.col("weight") >= 30).select("source", "target").rows()
+        assert len(strong) == 13
+        assert sum("SCROOGE" in edge for edge in strong) == 9
+        others = sorted(tuple(sorted(edge)) for edge in strong if "SCROOGE" not in edge)
+        assert others == [
+            ("BOB CRATCHIT", "MRS. CRATCHIT"),
+            ("BOB CRATCHIT", "TINY TIM"),
+            ("FRED", "SCROOGE'S NIECE"),
+            ("MRS. CRATCHIT", "TINY TIM"),
+        ]
+        drawn = carol.edge_subgraph(edges.filter(pl.col("weight") >= 30)["id"].to_list())
+        assert {"JACOB MARLEY", "MARLEY"} <= set(drawn.get_node_df()["label"])
