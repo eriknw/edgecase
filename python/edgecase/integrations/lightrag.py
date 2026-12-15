@@ -67,15 +67,39 @@ def register() -> None:
     keeps its knowledge graph in an EdgeCase graph. Call it once before making a `LightRAG`;
     calling it again changes nothing.
 
+    See Also
+    --------
+    EdgeCaseGraphStorage : The storage that `register()` adds, which LightRAG then makes.
+
     Examples
     --------
+    LightRAG checks the name of each storage against the names it knows, so until
+    `register()` has run, it refuses this one:
+
     ```{python}
-    from lightrag.kg import STORAGES
+    import textwrap
+
+    from lightrag.kg import STORAGES, verify_storage_implementation
+
     from edgecase.integrations.lightrag import register
 
+    try:
+        verify_storage_implementation("GRAPH_STORAGE", "EdgeCaseGraphStorage")
+    except ValueError as e:
+        print(textwrap.fill(str(e), 72))
+    ```
+
+    After it, the name passes the check, and LightRAG knows the module to import the storage
+    from:
+
+    ```{python}
     register()
+    verify_storage_implementation("GRAPH_STORAGE", "EdgeCaseGraphStorage")
     STORAGES["EdgeCaseGraphStorage"]
     ```
+
+    `LightRAG(graph_storage="EdgeCaseGraphStorage")` then makes the storage, as the
+    `EdgeCaseGraphStorage` page shows.
     """
     STORAGES[_NAME] = __name__
     implementations = STORAGE_IMPLEMENTATIONS["GRAPH_STORAGE"]["implementations"]
