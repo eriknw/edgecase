@@ -6481,9 +6481,9 @@ class Graph:
             light theme, since programs other than browsers don't switch colors. Any other value
             raises `ValueError`.
         palette
-            Name of a color palette from `edgecase.colors` used for `color_by=` and
-            `edge_color_by=` (see `edgecase.colors.list_palettes()` for the options, e.g., `"Set2"`
-            or `"Dark2"`). Default is `"tableau"`. An unknown name raises a `ValueError` when
+            Name of a color palette used for `color_by=` and `edge_color_by=` (see
+            `list_palettes()` for the options, e.g., `"Set2"` or `"Dark2"`, and `get_palette()`
+            for their colors). Default is `"tableau"`. An unknown name raises a `ValueError` when
             `color_by=` or `edge_color_by=` is set.
         width
             SVG canvas width in pixels. Default is `700`. Together with `height=`, it also
