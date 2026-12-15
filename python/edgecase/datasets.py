@@ -1633,63 +1633,165 @@ def christmas_carol_extraction() -> dict[str, pl.DataFrame]:
 
 def web_google() -> Graph:
     """
-    Google web graph (released 2002).
+    Google web graph.
 
-    A web graph from Google where nodes represent web pages and edges represent
-    hyperlinks between them. This is a commonly used benchmark for PageRank.
-
-    **Expected file**: `data/web_google.mtx`
+    The web pages and the hyperlinks between them that Google released in 2002 for the Google
+    Programming Contest, a common benchmark for PageRank. Each node is a page and each arc a link
+    from one page to another. The pages are numbered, without their addresses.
 
     Network Properties:
 
-    - Nodes: 875,713
-    - Edges: 5,105,039
-    - Directed: Yes
-    - Weighted: No
-    - Avg degree: 11.6
+    - 875,713 nodes (pages)
+    - 5,105,039 arcs (hyperlinks)
+    - Directed, unweighted
+    - Average degree: 11.66, in and out together
+    - 2,746 weak components, the largest with 855,802 pages (98%)
+
+    The graph isn't bundled with the package. The first call downloads it and caches it in
+    `~/.cache/edgecase/datasets/`, and later calls read it from there (see `load_dataset()`).
 
     Returns
     -------
     Graph
-        Google web graph
+        The Google web graph
+
+    See Also
+    --------
+    Graph.pagerank : Rank the pages by the links into them.
+    Graph.strongly_connected_components : The pages that can all reach each other.
+    soc_livejournal : The other large directed network that's downloaded on first use.
+
+    Notes
+    -----
+    Leskovec, J., Lang, K., Dasgupta, A. and Mahoney, M. (2009). Community structure in large
+    networks: natural cluster sizes and the absence of large well-defined clusters. *Internet
+    Mathematics*, 6(1), 29-123.
+
+    Examples
+    --------
+    The examples aren't run here, as the graph is downloaded. Reading it takes about 20 seconds:
+
+    ```python
+    import edgecase as ec
+
+    web = ec.web_google()
+    web.count_nodes(), web.count_edges(), web.is_directed()
+    # (875713, 5105039, True)
+    ```
+
+    PageRank, which takes a few seconds, stores each page's rank on the nodes. A few pages hold
+    much of it: the top 1%, 8,757 pages, hold 27% of the rank, which sums to 1:
+
+    ```python
+    ranked = web.pagerank().get_node_df().sort("pagerank", descending=True)
+    top = ranked["pagerank"].head(web.count_nodes() // 100)
+    round(top.sum(), 2)
+    # 0.27
+    ```
+
+    Each page passes its rank on in shares along its links, so the order isn't that of the links
+    in. The page with the most, 6,326, ranks fourth, and the page ranked second has 4,219:
+
+    ```python
+    in_links = [web.get_in_degree(n) for n in ranked["id"]]
+    in_links[:5], max(in_links)
+    # ([5354, 4219, 4731, 6326, 4010], 6326)
+    ```
+
+    Just under half the pages, 434,818, can all reach each other along the links, and 98% are in
+    one weak component. Under a third of the links, 31%, are returned:
+
+    ```python
+    strong = max(web.strongly_connected_components(), key=len)
+    weak = max(web.weakly_connected_components(), key=len)
+    len(strong), len(weak), round(web.reciprocity(), 2)
+    # (434818, 855802, 0.31)
+    ```
+
+    [Datasets](../user-guide/datasets.qmd#very-large-networks) describes the networks that are
+    downloaded.
     """
-    return _load_dataset_from_file(
-        "web_google.mtx", directed=True, weighted=False, graph_name="Google Web Graph"
-    )
+    return load_dataset("web_google")
 
 
 def soc_livejournal() -> Graph:
     """
     LiveJournal social network.
 
-    A large social network from LiveJournal, a free on-line blogging community.
-    Nodes are users and edges represent friendships.
-
-    **Expected file**: `data/soc_livejournal.mtx`
+    The friendships among the members of LiveJournal, a free online community for journals and
+    blogs, where members list which others are their friends. Each node is a member and each arc
+    runs from a member to one they list. The members are numbered, without their names.
 
     Network Properties:
 
-    - Nodes: 4,847,571
-    - Edges: 68,993,773
-    - Directed: Yes
-    - Weighted: No
-    - Avg degree: 28.5
+    - 4,847,571 nodes (members)
+    - 68,993,773 arcs (friends listed), 518,382 of them self-loops
+    - Directed, unweighted
+    - Average degree: 28.47, in and out together
+    - 1,876 weak components, the largest with 4,843,953 members (99.9%)
+
+    The graph isn't bundled with the package. The first call downloads it and caches it in
+    `~/.cache/edgecase/datasets/`, and later calls read it from there (see `load_dataset()`).
+    Loading it takes several minutes and more than 38 GB of memory.
 
     Returns
     -------
     Graph
-        LiveJournal social network
+        The LiveJournal social network
+
+    See Also
+    --------
+    Graph.reciprocity : The share of friends listed who list the member back.
+    Graph.strongly_connected_components : The members who can all reach each other.
+    web_google : The other large directed network that's downloaded on first use.
 
     Notes
     -----
-    This is a very large graph. Requires significant RAM (~10-15GB).
+    Backstrom, L., Huttenlocher, D., Kleinberg, J. and Lan, X. (2006). Group formation in large
+    social networks: membership, growth, and evolution. *Proceedings of the 12th ACM SIGKDD
+    International Conference on Knowledge Discovery and Data Mining*, 44-54.
+
+    Leskovec, J., Lang, K., Dasgupta, A. and Mahoney, M. (2009). Community structure in large
+    networks: natural cluster sizes and the absence of large well-defined clusters. *Internet
+    Mathematics*, 6(1), 29-123.
+
+    Examples
+    --------
+    The examples aren't run here, as the graph is downloaded. Three quarters of the friends
+    listed, 74%, list the member back, against 31% of the links in `web_google()`:
+
+    ```python
+    import edgecase as ec
+
+    lj = ec.soc_livejournal()
+    lj.count_nodes(), lj.count_edges(), round(lj.reciprocity(), 2)
+    # (4847571, 68993773, 0.74)
+    ```
+
+    Most members list few friends. Half have four arcs out or fewer, 539,119 have none, and the
+    one with the most has 20,293:
+
+    ```python
+    ids = lj.get_node_ids(limit=None)
+    arcs_out = sorted(lj.get_out_degree(n) for n in ids)
+    arcs_out[len(arcs_out) // 2], arcs_out.count(0), arcs_out[-1]
+    # (4, 539119, 20293)
+    ```
+
+    Even so, 79% of the members, 3,828,682, can all reach each other along the arcs, and all but
+    3,618 are in one weak component:
+
+    ```python
+    strong = max(lj.strongly_connected_components(), key=len)
+    weak = max(lj.weakly_connected_components(), key=len)
+    len(strong), len(weak)
+    # (3828682, 4843953)
+    ```
+
+    [Datasets](../user-guide/datasets.qmd#very-large-networks) describes the networks that are
+    downloaded.
     """
-    return _load_dataset_from_file(
-        "soc_livejournal.mtx",
-        directed=True,
-        weighted=False,
-        graph_name="LiveJournal Social Network",
-    )
+    return load_dataset("soc_livejournal")
 
 
 # Teams of the 2000 Division I-A season, each with its conference (numbered as in the source file)
