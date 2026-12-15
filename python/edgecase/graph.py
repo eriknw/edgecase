@@ -6782,7 +6782,7 @@ class Graph:
             attributes (and of their degree and weight), and a drag across one, or a range typed
             in, shows only the nodes or edges within it, as `filters=` does. The HTML holds the drawing's data, the labels and the
             tooltips, about 15 MB for 600,000 edges, half of it the tooltips, and the viewer's code
-            (about 100 kB), which a page of several plots needs only once (see `runtime_tags()`
+            (about 180 kB), which a page of several plots needs only once (see `runtime_tags()`
             and `set_runtime()`). A plot lets its WebGL context go while it is out of view, as a
             page keeps only about 16, and the browser needs WebGL 2. Any other value raises
             `ValueError`.
