@@ -63,10 +63,19 @@ use std::cmp::Ordering;
 /// v
 /// ```
 ///
-/// It works like a short list that can't change:
+/// The numbers are 32-bit floats, but each shows as the shortest decimal that reads back as the
+/// same float, so `0.1` is `0.1` rather than `0.10000000149011612`. It works like a short list
+/// that can't change:
 ///
 /// ```{python}
 /// len(v), v[0], v[1:], v.tolist()
+/// ```
+///
+/// Two vectors with the same numbers are equal and hash alike, so a vector can be a key:
+///
+/// ```{python}
+/// same = ec.Vector((0.1, 0.2, 0.3))
+/// same == v, {v: "Scrooge"}[same]
 /// ```
 ///
 /// A vector is an attribute value, so a node can hold one under any name:
@@ -76,7 +85,13 @@ use std::cmp::Ordering;
 /// carol.get_node("Scrooge").attributes
 /// ```
 ///
-/// Long vectors show their first and last numbers:
+/// In the node table, the vectors are an `Array(Float32, 3)` column:
+///
+/// ```{python}
+/// carol.get_node_df()
+/// ```
+///
+/// Long vectors show their first and last numbers, and their length:
 ///
 /// ```{python}
 /// ec.Vector(range(384))
