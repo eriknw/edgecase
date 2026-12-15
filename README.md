@@ -40,7 +40,8 @@
   and toolkits for network biology and spreading processes.
 - **Publication-ready pictures.** `plot()` draws a self-contained SVG in light or dark themes,
   with nodes colored and sized by any attribute. A WebGL viewer, for exploring graphs of
-  hundreds of thousands of edges, is one argument away.
+  hundreds of thousands of edges in 2D or 3D, is one argument away. See
+  [Explore it in 3D](#explore-it-in-3d).
 - **Every method illustrated.** 709 methods have their own diagram showing what they compute
   on a small example (see the [gallery](#every-method-illustrated)).
 - **Validated.** Over 9,200 tests, including cross-checks against NetworkX and property-based
@@ -167,6 +168,31 @@ karate.plot(color_by="cmty_louvain", size_by="pagerank", label_by="label")
 
 `plot()` returns an SVG that renders in notebooks and Quarto documents, and `.save("karate.svg")`
 writes it to disk.
+
+## Explore it in 3D
+
+With `backend="viewer"`, `plot()` hands the graph to a WebGL viewer instead. It's built in, with
+nothing else to install, and stays quick with hundreds of thousands of edges. Here it shows the
+PGP web of trust, 10,680 keys and the signatures between them, colored by the communities that
+Louvain finds:
+
+```python
+pgp = ec.pgp().to_undirected().simplify().cmty_louvain(attr_name="community")
+
+pgp.plot(dim=3, color_by="community", show_labels=False, spin=8, backend="viewer")
+```
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/rich-iannone/edgecase/main/assets/readme/viewer.dark.webp">
+    <img src="https://raw.githubusercontent.com/rich-iannone/edgecase/main/assets/readme/viewer.light.webp" width="100%" alt="A screen recording of the EdgeCase viewer showing the PGP web of trust in 3D, its nodes colored by community. The graph turns by itself until it's dragged and released, and then it glides. A scroll zooms in until single keys come apart, and pressing 0 returns to the whole graph. A search for a key flies the camera to it, and hovering over it shows its details. The settings panel enlarges the nodes, and a filter keeps only the nodes of degree 6 or more, leaving the core. In the layout tab the graph is flattened to 2D, the force layout runs live, and switching back to 3D lifts the nodes off the plane. Restoring the positions brings back the original layout, and Copy as code shows the plot() call for the view.">
+  </picture>
+</p>
+
+Drag to turn the graph, scroll to zoom and hover for details, or press `/` to search. The settings
+panel restyles the nodes and edges, filters them by any attribute, and runs the force layout live
+in 2D or 3D. When the view is right, "Copy as code" writes the `plot()` call that draws it. In a
+notebook, the viewer is a widget whose selection can be read back into Python.
 
 ## Use cases
 
