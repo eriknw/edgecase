@@ -145,6 +145,18 @@ def _kept_settings():
         svg_renderer._runtime = runtime
 
 
+def _remote_dataset(context: str) -> str | None:
+    """The remote dataset that a loader's page is about, if it is one. Its examples download the
+    dataset, and the largest takes tens of GB to load even once cached, so they aren't run."""
+    from edgecase.datasets import DATASET_REGISTRY
+
+    module, _, name = context.partition(".")
+    info = DATASET_REGISTRY.get(name)
+    if module == "datasets" and info and info.get("location") == "remote":
+        return name
+    return None
+
+
 def _make_namespace() -> dict:
     """Create a fresh execution namespace with edgecase pre-imported."""
     namespace = {
@@ -256,7 +268,11 @@ def test_all_docstring_examples():
                 loop.close()
                 loop = asyncio.new_event_loop()
 
-            success, error = execute_code_example(code, context, namespace=shared_ns, loop=loop)
+            remote = _remote_dataset(context)
+            if remote:
+                success, error = True, f"{remote} is downloaded"
+            else:
+                success, error = execute_code_example(code, context, namespace=shared_ns, loop=loop)
 
             if success and error:
                 print(f"- SKIPPED ({error})")
