@@ -977,6 +977,11 @@ body.quarto-dark.gd-homepage :is(#quarto-content, main.content, #quarto-document
     padding: 0.4rem 0.4rem 0.2rem;
   }
 
+  /* (One finger turns a 3D plot, so on a phone it leaves room above and below to scroll by) */
+  .ec-showcase ec-graph {
+    height: 420px !important;
+  }
+
   .ec-new-count {
     display: none;
   }
