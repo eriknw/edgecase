@@ -5909,3 +5909,13 @@ See `DOC_GRAPHICS_PLAN.md` at the repo root for the design system.
 ```markdown
 ![Rescale a layout](../assets/graphs/rescale-layout.light.svg){.lightbox fig-alt="A four-node cycle placed by hand: nodes 1 to 4 at (0, 0), (4, 8), (12, 8) and (16, 0), with a small cross at their mean (8, 4). After rescale_layout() the same shape is centered on the origin and fits the dashed square from -1 to 1: the nodes move to (-1, -0.5), (-0.5, 0.5), (0.5, 0.5) and (1, -0.5), shown in accent." width="100%"}
 ```
+
+## palettes
+
+### `list_palettes()` — The palettes
+
+<img src="list-palettes.light.svg" alt="Swatches of the 45 palettes in their four categories, each palette a row of squares, one per color, after its name. The 18 sequential palettes, such as Blues and YlOrRd, run from a pale to a dark color in nine steps. The 9 diverging ones, such as RdBu and Spectral, run between two hues through a light middle in nine steps. The 13 qualitative ones are sets of distinct colors: 8 in Accent, Dark2, Pastel2 and Set2, 9 in Pastel1 and Set1, 10 in dark, default, pastel, tableau and vibrant, and 12 in Paired and Set3. The 5 viridis ones, viridis, magma, inferno, plasma and cividis, run from dark to light in ten steps." width="570">
+
+```markdown
+![The palettes](../assets/graphs/list-palettes.light.svg){.lightbox fig-alt="Swatches of the 45 palettes in their four categories, each palette a row of squares, one per color, after its name. The 18 sequential palettes, such as Blues and YlOrRd, run from a pale to a dark color in nine steps. The 9 diverging ones, such as RdBu and Spectral, run between two hues through a light middle in nine steps. The 13 qualitative ones are sets of distinct colors: 8 in Accent, Dark2, Pastel2 and Set2, 9 in Pastel1 and Set1, 10 in dark, default, pastel, tableau and vibrant, and 12 in Paired and Set3. The 5 viridis ones, viridis, magma, inferno, plasma and cividis, run from dark to light in ten steps." width="100%"}
+```
