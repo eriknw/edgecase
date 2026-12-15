@@ -6404,6 +6404,7 @@ class Graph:
         explore: Union[bool, str] = False,
         reduce: Union[str, dict, None] = None,
         stand_ins: Optional[bool] = None,
+        spin: Optional[float] = None,
     ):
         """
         Render the graph as a static SVG image.
@@ -6902,6 +6903,16 @@ class Graph:
             always and never. A summary that opens (see
             `reduce=`) has no stand-ins, since its levels draw it. Anything else raises
             `ValueError`. Default is `None`.
+        spin
+            For a 3D plot drawn by the viewer (`dim=3` and `backend="viewer"`), the camera's turn
+            about the vertical while the plot is left alone, in degrees a second (a negative
+            number turns it the other way), so that the depth of the layout shows before anyone
+            drags it, as on a page that shows a graph off. It pauses while the mouse is over the
+            plot and while the plot is out of sight, stops for good once the plot is clicked,
+            tapped or given a key, and doesn't start where the system asks for reduced motion.
+            Between 5 and 10 turns the graph slowly. Given with another backend, or in 2D, it
+            raises `ValueError`, and anything but a finite number `TypeError`. Default is
+            `None`, for a camera that keeps still.
 
         Returns
         -------
@@ -6937,12 +6948,14 @@ class Graph:
             kind, has an unknown option or one out of range, names a core, a node or (as `"by"`)
             an attribute the graph doesn't have, finds no core small enough, asks for
             `"backdrop"` with `backend="viewer"`, gives `"open"` to a kind other than
-            `"communities"`, or a list as `"by"` of more than one attribute without it, or the
+            `"communities"`, or a list as `"by"` of more than one attribute without it, `spin=`
+            is given other than to a 3D plot with `backend="viewer"`, or the
             graph is so large that its SVG would
             pass 200 MB (with `backend="svg"`, or for the `.svg` of a plot that `backend="auto"`
             drew as images or that the viewer draws).
         TypeError
-            If `explore=` is other than `True`, `False` or a path, `forces=` is not a dict,
+            If `explore=` is other than `True`, `False` or a path, `spin=` is not a finite
+            number, `forces=` is not a dict,
             or its `"cluster_by"` not a string, or `reduce=` is neither a string nor a dict, or
             its `"by"` not a string (or, for `"communities"`, a list of them), its `"nodes"`
             neither a node nor a list of them or its `"backdrop"` or `"open"` neither `True` nor
@@ -7174,6 +7187,7 @@ class Graph:
             backdrop=backdrop,
             opened=opened,
             stand_ins=stand_ins,
+            spin=spin,
         )
 
     def play(
