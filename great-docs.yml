@@ -1336,6 +1336,7 @@ reference:
         - CypherSchemaError
 
     - title: Utilities
-      desc: Utility functions for visualization and palettes
+      desc: The color palettes of plots and stored colors
       contents:
         - list_palettes
+        - get_palette
