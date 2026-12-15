@@ -1159,6 +1159,31 @@ class TestRepositoryDatasetPages:
         out_degrees = [gnutella.get_out_degree(n) for n in ids]
         assert (gnutella.reciprocity(), len(largest), out_degrees.count(0)) == (0.0, 2068, 3836)
 
+    @pytest.mark.parametrize(
+        "name, graph_name",
+        [("web_google", "Google Web Graph"), ("soc_livejournal", "LiveJournal Social Network")],
+    )
+    def test_remote_loaders(self, name, graph_name, tmp_path, monkeypatch):
+        import edgecase as ec
+        import edgecase.datasets as datasets
+
+        # The loaders go through `load_dataset()`, so a cached file loads with the registry's
+        # metadata, and a missing one is downloaded (here, turned off)
+        monkeypatch.setattr(datasets, "CACHE_DIR", tmp_path)
+        monkeypatch.setattr(datasets, "ALLOW_DOWNLOAD", False)
+        with pytest.raises(RuntimeError, match="EDGECASE_NO_DOWNLOAD"):
+            getattr(ec, name)()
+
+        (tmp_path / f"{name}.mtx").write_text(
+            "%%MatrixMarket matrix coordinate pattern general\n3 3 3\n1 2\n2 3\n3 1\n"
+        )
+        graph = getattr(ec, name)()
+        assert (graph.get_graph_name(), graph.is_directed(), graph.count_edges()) == (
+            graph_name,
+            True,
+            3,
+        )
+
 
 def _add_stave(graph, extraction, number):
     """The guide page's add_stave(), adding one stave's records to `graph`."""
