@@ -548,25 +548,82 @@ PALETTE_CATEGORIES = {
 
 
 def get_palette(name: str) -> list[str]:
-    """Get a color palette by name.
+    """
+    Get the colors of a palette.
+
+    A palette is a list of colors, in the order `Graph.plot()` and `Graph.colorize_node_attrs()`
+    give them to an attribute's values: the first color to the first value in sorted order, the
+    second to the second, and so on. `list_palettes()` lists the palettes, with a swatch of each.
 
     Parameters
     ----------
     name
-        Palette name (e.g., 'Greens', 'RdBu', 'viridis', 'Set1')
+        The name of the palette, such as `"Set2"`, `"Blues"`, `"RdBu"` or `"viridis"`. Names are
+        case-sensitive.
 
     Returns
     -------
     list[str]
-        List of hex color strings
+        The palette's colors as hex strings, such as `"#66c2a5"`. The list is a copy, so changing
+        it leaves the palette as it is.
 
     Raises
     ------
     ValueError
-        If palette name not found
+        If there is no palette called `name`.
+
+    See Also
+    --------
+    list_palettes : Lists the palettes, optionally those of one category.
+    Graph.colorize_node_attrs : Stores a palette's colors, or any list of colors, as a node
+        attribute.
+    Graph.plot : Draws the graph, coloring groups of nodes with `palette=`.
+
+    Examples
+    --------
+    The eight colors of `"Set2"`:
+
+    ```{python}
+    import edgecase as ec
+
+    ec.get_palette("Set2")
+    ```
+
+    ### The colors of a drawing
+
+    `plot()` gives a palette's colors to an attribute's values in sorted order, as long as there
+    are no more values than colors. The karate club's two factions are 1, Mr. Hi's, and 2, John
+    A.'s, so with `"Set2"` they take its first two colors:
+
+    ```{python}
+    karate = ec.karate_club()
+    factions = karate.get_node_df()["faction"].unique().sort().to_list()
+    dict(zip(factions, ec.get_palette("Set2")))
+    ```
+
+    Those are the colors of the drawing, for a figure or table made elsewhere to match:
+
+    ```{python}
+    karate.plot(color_by="faction", palette="Set2", seed=1)
+    ```
+
+    ### Part of a palette
+
+    A sequential palette starts near white, which hardly shows on a white page, and its
+    neighboring steps are close. `colorize_node_attrs()` takes a list of colors as well as a
+    name, so a slice of the palette can leave out the palest steps and keep every other one of
+    the rest. The club's coreness runs from 1 to 4, and four steps of `"Blues"` make a node
+    darker the deeper it lies in the club's cores:
+
+    ```{python}
+    karate.coreness()
+    blues = ec.get_palette("Blues")[2::2]
+    karate.colorize_node_attrs("coreness", palette=blues)
+    karate.plot(color_by="color", seed=1)
+    ```
     """
     if name in COLOR_PALETTES:
-        return COLOR_PALETTES[name]
+        return list(COLOR_PALETTES[name])
     raise ValueError(
         f"Unknown palette '{name}'. Available palettes: {', '.join(sorted(COLOR_PALETTES.keys()))}"
     )
@@ -595,8 +652,7 @@ def list_palettes(category: Optional[str] = None) -> list[str]:
     A palette gives its colors to groups in order, and repeats them when there are more groups
     than colors, so only a palette with at least as many colors as there are groups gives each
     group a color of its own. `plot()` colors numeric values with scales of its own, set by
-    `color_scale=`, not with a palette. The colors of a palette are returned by `get_palette()`,
-    in `edgecase.colors`.
+    `color_scale=`, not with a palette. `get_palette()` returns the colors of a palette.
 
     Parameters
     ----------
@@ -617,6 +673,7 @@ def list_palettes(category: Optional[str] = None) -> list[str]:
 
     See Also
     --------
+    get_palette : Gets the colors of a palette.
     Graph.plot : Draws the graph, coloring groups of nodes with `palette=`.
     Graph.colorize_node_attrs : Stores a palette's colors as a node attribute.
 
@@ -643,14 +700,12 @@ def list_palettes(category: Optional[str] = None) -> list[str]:
     give each one a color of its own:
 
     ```{python}
-    from edgecase.colors import get_palette
-
     football = ec.football()
     groups = football.get_node_df()["conference"].n_unique()
     [
         name
         for name in ec.list_palettes("qualitative")
-        if len(get_palette(name)) >= groups
+        if len(ec.get_palette(name)) >= groups
     ]
     ```
 
