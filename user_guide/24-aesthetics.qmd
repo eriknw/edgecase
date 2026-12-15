@@ -99,44 +99,44 @@ describes it in more detail.
 ## Palettes
 
 `palette=` chooses the colors that `color_by=` and `edge_color_by=` use. The default is
-`"tableau"`, and [`list_palettes()`](../reference/list_palettes.qmd) lists the others:
+`"tableau"`, and [`list_palettes()`](../reference/list_palettes.qmd) lists the others, with a
+swatch of each on its page. These are the ones for groups:
 
 ```{python}
-from edgecase import colors
-
-colors.list_palettes()
+ec.list_palettes("qualitative")
 ```
 
-The palettes fall into three families:
+The 45 palettes fall into four categories, the names that `list_palettes()` takes:
 
 - **qualitative** palettes, such as `"tableau"`, `"Set1"`, `"Set2"`, `"Dark2"`, `"Paired"`, and
   `"Accent"`, have colors that are distinct but not ordered, which suits categories such as
   communities, types, or factions
-- **sequential** palettes, such as `"Blues"`, `"Greens"`, `"YlOrRd"`, and the perceptually uniform
-  `"viridis"`, `"magma"`, `"inferno"`, `"plasma"`, and `"cividis"`, run from light to dark
+- **sequential** palettes, such as `"Blues"`, `"Greens"`, and `"YlOrRd"`, run from light to dark
 - **diverging** palettes, such as `"RdBu"`, `"PiYG"`, and `"Spectral"`, run between two contrasting
   colors through a neutral middle
+- **viridis** palettes, `"viridis"`, `"magma"`, `"inferno"`, `"plasma"`, and `"cividis"`, are
+  perceptually uniform scales from dark to light that also read in grayscale
 
-The `get_palette()` function returns the colors of a palette as hex strings, which is useful for
-matching other figures or legends to a plot:
+[`get_palette()`](../reference/get_palette.qmd) returns the colors of a palette as hex strings,
+which is useful for matching other figures or legends to a plot:
 
 ```{python}
-colors.get_palette("Set2")
+ec.get_palette("Set2")
 ```
 
 Most qualitative palettes have 8 to 12 colors (`"Paired"` and `"Set3"` have the most, twelve
 each). When an attribute has more distinct values than the palette has colors, the colors go to
 the groups in order of their size instead, so that the largest groups get distinct colors, and the
 smaller ones past them reuse the colors in the same order. The legend lists the groups that have a
-color to themselves, then how many more there are. College football's 12 conferences are two more
-than the default palette has colors:
+color to themselves, then how many more there are. College football's `conference` attribute has
+12 values, 11 conferences and the independents, two more than the default palette has colors:
 
 ```{python}
 ec.football().plot(color_by="conference", show_labels=False, seed=1)
 ```
 
-The ten largest conferences are listed, and Sun Belt and the Independents, the two smallest, take
-the first two colors again. In the viewer, clicking the legend's "and 2 more" line hides or shows
+The ten largest groups are listed, and Sun Belt and the Independents, the two smallest, take the
+first two colors again. In the viewer, clicking the legend's "and 2 more" line hides or shows
 all of those groups at once, and `filters=` can still name any of them. For attributes with many
 values, such as one with a value for nearly every node, it is usually better to color only the few
 largest groups and merge the rest into an "other" category.
@@ -146,7 +146,7 @@ few ordered categories, such as levels numbered 1 to 5, as long as there are no 
 the palette has colors; past that, the colors go by size and the gradient is lost. Fractional
 numbers get a color scale of their own, and `size_by=`, described next, shows numeric values as
 sizes. The colorblind-safe palettes include `"Dark2"`, `"Set2"`, `"Paired"`, and the viridis
-family.
+palettes.
 
 ## Sizing nodes by value
 
