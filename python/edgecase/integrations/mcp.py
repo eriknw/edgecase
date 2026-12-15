@@ -635,7 +635,10 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
       "mcpServers": {
         "christmas-carol": {
           "command": "python",
-          "args": ["-m", "edgecase.integrations.mcp", "--dataset", "christmas_carol"]
+          "args": [
+            "-m", "edgecase.integrations.mcp",
+            "--dataset", "christmas_carol"
+          ]
         }
       }
     }
@@ -655,6 +658,43 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     make_server : Make an MCP server whose tools read a graph.
     load_kg : Load a knowledge graph saved with `save_kg()`.
     from_parquet : Create a graph from Parquet files of a node table and an edge table.
+
+    Examples
+    --------
+    An MCP client starts the server as the configuration above tells it to, and talks to it
+    over the server's stdin and stdout. The SDK's own client can do the same, which shows what
+    a model would see:
+
+    ```{python}
+    import json
+    import sys
+
+    from mcp import Client, StdioServerParameters
+
+    server = StdioServerParameters(
+        command=sys.executable,
+        args=[
+            "-m", "edgecase.integrations.mcp",
+            "--dataset", "christmas_carol",
+        ],
+    )
+    async with Client(server) as client:
+        tools = await client.list_tools()
+        result = await client.call_tool("find_nodes", {"text": "marley"})
+
+    [tool.name for tool in tools.tools]
+    ```
+
+    The server has the eight tools of `make_server()`, over the 179 entities of
+    `christmas_carol()`. Asked for Marley, `find_nodes` gives every entity whose name has his,
+    best first:
+
+    ```{python}
+    for node in json.loads(result.content[0].text)["nodes"]:
+        print(node["id"], node["label"], round(node["score"], 2))
+    ```
+
+    The server stops when the client does, at the end of the `async with` block.
     """
     parser = argparse.ArgumentParser(
         prog="python -m edgecase.integrations.mcp",
