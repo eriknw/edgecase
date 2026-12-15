@@ -712,7 +712,7 @@ def _classify(s: Scene, method: str) -> None:
                                g.get_id_from_label("H"): "blue"})
     pred = {g.get_label_from_id(n): v for n, v in getattr(g, method)("label").items()}
     assert pred == {**dict.fromkeys("ABCD", "red"), **dict.fromkeys("EFGH", "blue")}
-    left, right = compute(s, "g", f"g.{method}()")
+    left, right = compute(s, "g", f'g.{method}("label")')
     _partition(s, place(TWO, left, unit=UNIT), TWO_EDGES, TWO_GROUPS)
     # the two labels you pass in, as badges on their nodes (as in label_propagation)
     s.badge("A", "red", where="w")
