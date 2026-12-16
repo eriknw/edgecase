@@ -362,7 +362,7 @@ text {{ font-family: {FONT_SANS}; }}
   animation: pop 0.45s cubic-bezier(0.3, 1.6, 0.5, 1) var(--t, 0s) both; }}
 @keyframes pop {{ from {{ transform: scale(0); }} }}
 .cover {{ transform-box: fill-box; transform-origin: right; transform: scaleX(0); }}
-@keyframes cover {{ from {{ transform: scaleX(1); }} }}
+@keyframes cover {{ from {{ transform: scaleX(1); }} to {{ transform: scaleX(0); }} }}
 .caret {{ opacity: 0; }}
 .beat {{ opacity: 0; animation: beat {{beat}}s ease-in-out var(--t) infinite; }}
 .halo {{ opacity: 0; transform-box: fill-box; transform-origin: center;
@@ -374,7 +374,7 @@ text {{ font-family: {FONT_SANS}; }}
 HERO_STILL = "@media (prefers-reduced-motion: reduce) { * { animation: none !important; } }\n"
 
 TYPE_EVERY = 0.014  # seconds a character
-CHAR = 0.6  # a monospace character's advance, in ems (each line's textLength holds it to this)
+CHAR = 0.6  # a monospace character's advance, in ems (each character is placed at it)
 BEAT = 2.5  # seconds the beat stays on each line
 
 
@@ -516,10 +516,13 @@ PY_TOKENS = re.compile(
 )
 
 
-def highlight(t: dict, line: str) -> str:
-    """A line of Python as tspans, lightly highlighted."""
-    if line.startswith("#"):
-        return escape(line)
+def highlight(t: dict, line: str, x: float, size: float) -> str:
+    """A line of Python as tspans, lightly highlighted, each character placed in its column.
+
+    Placing every character (rather than holding the line to its width with `textLength`) keeps
+    the columns whatever the monospace font, and the renderers that stretch `textLength` across
+    a line's text unevenly, scattering the characters between tspans, have nothing to stretch.
+    """
     colors = {
         "kw": t["accent"],
         "str": t["g2"],
@@ -527,36 +530,50 @@ def highlight(t: dict, line: str) -> str:
         "call": t["g3"],
         "punct": t["muted"],
     }
+    if line.startswith("#"):
+        colors = {}
     out = []
     for m in PY_TOKENS.finditer(line):
-        kind, text = m.lastgroup, escape(m.group())
-        out.append(f'<tspan fill="{colors[kind]}">{text}</tspan>' if kind in colors else text)
+        kind, text = m.lastgroup, m.group()
+        if text.isspace():
+            continue
+        xs = " ".join(num(x + (m.start() + i) * CHAR * size) for i in range(len(text)))
+        fill = f' fill="{colors[kind]}"' if kind in colors else ""
+        out.append(f'<tspan x="{xs}"{fill}>{escape(text)}</tspan>')
     return "".join(out)
 
 
 def typed(t, x, y, size, line, start, fill, name, extra="") -> tuple[list[str], str]:
     """A line of code that types itself in from `start`, behind a cover the card's color that
     shrinks away a character at a time, with a caret keeping pace. Returns the elements and
-    the caret's keyframes (named `name`)."""
+    the caret's keyframes (named `name`).
+
+    The steps are `jump-none` ones, whose last step is the end itself: some renderers hold an
+    animation that has finished at its last step rather than at its end, which with plain steps
+    left a sliver of the cover over the last character and a trace of the caret after it."""
     n = len(line)
     width = n * CHAR * size
     dur = n * TYPE_EVERY
+    steps = f"steps({n + 1}, jump-none)"
     body = [
-        f'<text class="mono" x="{num(x)}" y="{num(y)}" font-size="{size}" fill="{fill}" '
-        f'textLength="{num(width)}" lengthAdjust="spacing" xml:space="preserve"{extra}>'
-        f"{highlight(t, line)}</text>",
+        f'<text class="mono" y="{num(y)}" font-size="{size}" fill="{fill}"{extra}>'
+        f"{highlight(t, line, x, size)}</text>",
         f'<rect class="cover" x="{num(x - 1)}" y="{num(y - size)}" width="{num(width + 2)}" '
         f'height="{num(size * 1.45)}" fill="{t["card"]}" '
-        f'style="animation: cover {dur:.2f}s steps({n}) {start:.2f}s both"/>',
+        f'style="animation: cover {dur:.2f}s {steps} {start:.2f}s both"/>',
         f'<rect class="caret" x="{num(x)}" y="{num(y - size * 0.85)}" width="1.6" '
         f'height="{num(size * 1.1)}" fill="{t["accent"]}" '
-        f'style="animation: {name} {dur + 0.25:.2f}s steps({n}) {start:.2f}s forwards"/>',
+        f'style="animation: {name} {dur + 0.25:.2f}s {steps} {start:.2f}s forwards"/>',
     ]
+    # The caret types along, rests at the end of the line, and goes, well before the end
     hold = 100 * dur / (dur + 0.25)
+    at_end = f"transform: translateX({num(width)}px)"
     css = (
         f"@keyframes {name} {{ 0% {{ opacity: 1; transform: translateX(0); }} "
-        f"{hold:.1f}% {{ opacity: 1; transform: translateX({num(width)}px); }} "
-        f"100% {{ opacity: 0; transform: translateX({num(width)}px); }} }}\n"
+        f"{hold:.1f}% {{ opacity: 1; {at_end}; }} "
+        f"{(hold + 100) / 2:.1f}% {{ opacity: 1; {at_end}; }} "
+        f"{(hold + 100) / 2 + 0.1:.1f}% {{ opacity: 0; {at_end}; }} "
+        f"100% {{ opacity: 0; {at_end}; }} }}\n"
     )
     return body, css
 
