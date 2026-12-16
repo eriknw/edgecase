@@ -9,7 +9,8 @@
 
 use crate::graph::Graph;
 use pyo3::prelude::*;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
+use std::collections::BTreeSet;
 
 /// Check if a set of nodes forms a dominating set.
 ///
@@ -139,6 +140,16 @@ pub fn dominating_set(graph: &Graph, start_with: Option<u64>) -> PyResult<Vec<u6
     Ok(result)
 }
 
+/// A key for `cost` that sorts as the number does (`-0.0` as `0.0`)
+fn cost_order(cost: f64) -> u64 {
+    let bits = (cost + 0.0).to_bits();
+    if bits >> 63 == 1 {
+        !bits
+    } else {
+        bits | 1 << 63
+    }
+}
+
 /// Find an approximate minimum weighted dominating set.
 ///
 /// This uses a greedy algorithm that iteratively adds the most cost-effective
@@ -179,7 +190,7 @@ pub fn min_weighted_dominating_set(
     let mut uncovered: FxHashSet<u64> = all_nodes.iter().copied().collect();
 
     // Build closed neighborhoods (node + all neighbors)
-    let mut neighborhoods: std::collections::HashMap<u64, FxHashSet<u64>> = all_nodes
+    let neighborhoods: std::collections::HashMap<u64, FxHashSet<u64>> = all_nodes
         .iter()
         .map(|&node| {
             let mut neighborhood: FxHashSet<u64> = graph
@@ -192,55 +203,41 @@ pub fn min_weighted_dominating_set(
         })
         .collect();
 
-    while !uncovered.is_empty() {
-        // Find the most cost-effective node to add
-        // Cost = weight / |neighborhood ∩ uncovered|
-        let best_node = neighborhoods
-            .iter()
-            .filter(|(_, nbhood)| !nbhood.is_disjoint(&uncovered))
-            .min_by(|(node_a, nbhood_a), (node_b, nbhood_b)| {
-                let count_a = nbhood_a.intersection(&uncovered).count();
-                let count_b = nbhood_b.intersection(&uncovered).count();
+    // Each candidate's count of uncovered nodes in its closed neighborhood (|N[v] ∩ uncovered|),
+    // and the nodes whose closed neighborhoods hold each node, so covering a node only updates
+    // those candidates
+    let mut count: FxHashMap<u64, usize> = FxHashMap::default();
+    let mut held_by: FxHashMap<u64, Vec<u64>> = FxHashMap::default();
+    for (&node, neighborhood) in &neighborhoods {
+        count.insert(node, neighborhood.len());
+        for &member in neighborhood {
+            held_by.entry(member).or_default().push(node);
+        }
+    }
 
-                // Avoid division by zero
-                let cost_a = if count_a > 0 {
-                    node_weights[node_a] / count_a as f64
-                } else {
-                    f64::INFINITY
-                };
-                let cost_b = if count_b > 0 {
-                    node_weights[node_b] / count_b as f64
-                } else {
-                    f64::INFINITY
-                };
+    // Candidates that would cover something, keyed so the first is the most cost-effective
+    // (cost = weight / count), ties going to the smaller node ID (not hash order)
+    let key = |node: u64, count: usize| (cost_order(node_weights[&node] / count as f64), node);
+    let mut candidates: BTreeSet<(u64, u64)> = count.iter().map(|(&v, &c)| key(v, c)).collect();
 
-                // ties go to the smaller node ID (not hash order)
-                cost_a
-                    .partial_cmp(&cost_b)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-                    .then(node_a.cmp(node_b))
-            })
-            .map(|(node, _)| *node);
+    while let Some((_, node)) = candidates.pop_first() {
+        // Add node to dominating set
+        dom_set.insert(node);
+        count.remove(&node);
 
-        match best_node {
-            Some(node) => {
-                // Add node to dominating set
-                dom_set.insert(node);
-
-                // Remove covered nodes from uncovered
-                if let Some(neighborhood) = neighborhoods.get(&node) {
-                    for &covered in neighborhood {
-                        uncovered.remove(&covered);
+        // Remove covered nodes from uncovered
+        for &covered in &neighborhoods[&node] {
+            if !uncovered.remove(&covered) {
+                continue;
+            }
+            for &v in held_by.get(&covered).map_or(&[][..], Vec::as_slice) {
+                if let Some(c) = count.get_mut(&v) {
+                    candidates.remove(&key(v, *c));
+                    *c -= 1;
+                    if *c > 0 {
+                        candidates.insert(key(v, *c));
                     }
                 }
-
-                // Remove node from consideration
-                neighborhoods.remove(&node);
-            }
-            None => {
-                // No more nodes can cover anything - this shouldn't happen in a connected graph
-                // but could happen if uncovered only has isolated nodes already in dom_set
-                break;
             }
         }
     }
