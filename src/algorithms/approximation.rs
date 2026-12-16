@@ -1148,7 +1148,7 @@ impl Dinic {
             }
             let mut it = vec![0usize; n];
             loop {
-                let f = self.dfs(s, t, i64::MAX, &level, &mut it);
+                let f = self.augment(s, t, &level, &mut it);
                 if f == 0 {
                     break;
                 }
@@ -1156,24 +1156,36 @@ impl Dinic {
             }
         }
     }
-    fn dfs(&mut self, u: usize, t: usize, f: i64, level: &[usize], it: &mut [usize]) -> i64 {
-        if u == t {
-            return f;
-        }
-        while it[u] < self.adj[u].len() {
-            let e = self.adj[u][it[u]];
-            let v = self.to[e];
-            if self.cap[e] > 0 && level[v] == level[u] + 1 {
-                let d = self.dfs(v, t, f.min(self.cap[e]), level, it);
-                if d > 0 {
-                    self.cap[e] -= d;
-                    self.cap[e ^ 1] += d;
-                    return d;
+    /// Push flow along one s-t path of the level graph, found by a DFS that follows and advances
+    /// the current-arc pointers `it`; returns the amount pushed, 0 if there's no such path. The
+    /// path's arcs are kept on the heap, so a path of millions of nodes can't overflow the stack.
+    fn augment(&mut self, s: usize, t: usize, level: &[usize], it: &mut [usize]) -> i64 {
+        let mut path: Vec<usize> = Vec::new();
+        let mut u = s;
+        while u != t {
+            if let Some(&e) = self.adj[u].get(it[u]) {
+                let v = self.to[e];
+                if self.cap[e] > 0 && level[v] == level[u] + 1 {
+                    path.push(e);
+                    u = v;
+                } else {
+                    it[u] += 1;
                 }
+            } else {
+                // A dead end: step back and skip the arc that led here
+                let Some(e) = path.pop() else {
+                    return 0;
+                };
+                u = self.to[e ^ 1];
+                it[u] += 1;
             }
-            it[u] += 1;
         }
-        0
+        let d = path.iter().map(|&e| self.cap[e]).fold(i64::MAX, i64::min);
+        for &e in &path {
+            self.cap[e] -= d;
+            self.cap[e ^ 1] += d;
+        }
+        d
     }
     pub(crate) fn source_side(&self, s: usize) -> Vec<bool> {
         let mut seen = vec![false; self.adj.len()];
