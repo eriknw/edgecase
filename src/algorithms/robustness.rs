@@ -4,43 +4,14 @@ use pyo3::prelude::*;
 use rand::seq::SliceRandom;
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
-use rustc_hash::{FxHashMap, FxHashSet};
-use std::collections::VecDeque;
+use rustc_hash::FxHashMap;
 
-fn largest_component_fraction(
-    adj: &FxHashMap<u64, Vec<u64>>,
-    alive: &FxHashSet<u64>,
-    n_original: usize,
-) -> f64 {
-    if alive.is_empty() || n_original == 0 {
-        return 0.0;
+fn find(root: &mut [usize], mut x: usize) -> usize {
+    while root[x] != x {
+        root[x] = root[root[x]];
+        x = root[x];
     }
-    let mut visited = FxHashSet::default();
-    let mut max_size: usize = 0;
-    for &start in alive {
-        if visited.contains(&start) {
-            continue;
-        }
-        let mut size = 0usize;
-        let mut queue = VecDeque::new();
-        queue.push_back(start);
-        visited.insert(start);
-        while let Some(node) = queue.pop_front() {
-            size += 1;
-            if let Some(neighbors) = adj.get(&node) {
-                for &nbr in neighbors {
-                    if alive.contains(&nbr) && !visited.contains(&nbr) {
-                        visited.insert(nbr);
-                        queue.push_back(nbr);
-                    }
-                }
-            }
-        }
-        if size > max_size {
-            max_size = size;
-        }
-    }
-    max_size as f64 / n_original as f64
+    x
 }
 
 fn build_undirected_adj(graph: &Graph) -> FxHashMap<u64, Vec<u64>> {
@@ -71,7 +42,6 @@ pub fn network_robustness(
     }
 
     let adj = build_undirected_adj(graph);
-    let mut alive: FxHashSet<u64> = node_ids.iter().copied().collect();
     let num_steps = steps.unwrap_or(n);
 
     let removal_order: Vec<u64> = match strategy {
@@ -110,16 +80,65 @@ pub fn network_robustness(
         }
     };
 
-    let mut curve = Vec::with_capacity(num_steps + 1);
-    let initial_frac = largest_component_fraction(&adj, &alive, n);
-    curve.push((0.0, initial_frac));
-
-    for (i, &node_id) in removal_order.iter().take(num_steps).enumerate() {
-        alive.remove(&node_id);
-        let frac_removed = (i + 1) as f64 / n as f64;
-        let lc_frac = largest_component_fraction(&adj, &alive, n);
-        curve.push((frac_removed, lc_frac));
+    // The largest component after each removal, found by adding the nodes back in reverse
+    // order with union-find (Newman and Ziff): components only grow as nodes come back
+    let removed = &removal_order[..num_steps.min(n)];
+    let index: FxHashMap<u64, usize> = node_ids
+        .iter()
+        .enumerate()
+        .map(|(i, &id)| (id, i))
+        .collect();
+    let neighbors: Vec<Vec<usize>> = node_ids
+        .iter()
+        .map(|id| {
+            adj.get(id).map_or_else(Vec::new, |list| {
+                list.iter().filter_map(|x| index.get(x).copied()).collect()
+            })
+        })
+        .collect();
+    let mut alive = vec![true; n];
+    for id in removed {
+        if let Some(&v) = index.get(id) {
+            alive[v] = false;
+        }
     }
+    let mut root: Vec<usize> = (0..n).collect();
+    let mut size = vec![1usize; n];
+    // Join `v` to its neighbors that are present, returning the size of its component
+    let mut join = |v: usize, alive: &[bool]| -> usize {
+        for &w in &neighbors[v] {
+            if !alive[w] {
+                continue;
+            }
+            let (a, b) = (find(&mut root, v), find(&mut root, w));
+            if a != b {
+                let (big, small) = if size[a] >= size[b] { (a, b) } else { (b, a) };
+                root[small] = big;
+                size[big] += size[small];
+            }
+        }
+        size[find(&mut root, v)]
+    };
+    let mut largest = 0;
+    for v in 0..n {
+        if alive[v] {
+            largest = largest.max(join(v, &alive));
+        }
+    }
+    let mut sizes = vec![largest];
+    for id in removed.iter().rev() {
+        if let Some(&v) = index.get(id) {
+            alive[v] = true;
+            largest = largest.max(join(v, &alive));
+        }
+        sizes.push(largest);
+    }
+    sizes.reverse();
+    let curve = sizes
+        .into_iter()
+        .enumerate()
+        .map(|(i, size)| (i as f64 / n as f64, size as f64 / n as f64))
+        .collect();
 
     Ok(curve)
 }
