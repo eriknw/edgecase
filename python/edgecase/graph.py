@@ -453,7 +453,9 @@ def _attr_column(name: str, values: list) -> pl.Series:
         # Polars would turn the items into strings
         return pl.Series(name, original, dtype=pl.Object)
     try:
-        return pl.Series(name, values)
+        # lists whose items mix ints and floats (exact as floats, as `_mixed_items()` found)
+        # need `strict=False` in older Polars, which won't otherwise make them floats
+        return pl.Series(name, values, strict=kinds != {"list"})
     except (TypeError, ValueError, OverflowError, pl.exceptions.PolarsError):
         # e.g. ints too big for any integer dtype, or dicts whose fields clash
         return pl.Series(name, original, dtype=pl.Object)
