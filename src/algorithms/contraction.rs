@@ -197,12 +197,66 @@ pub fn contract_nodes_multi(
         }
     }
 
-    // Contract iteratively: merge all nodes into the first one
+    // Merge all nodes into the first one in a single pass, leaving the graph `contract_nodes()`
+    // would give merging them one at a time. A repeated node fails as it would on its turn: the
+    // target can't merge with itself, and any other node is gone by then
     let target = nodes[0];
-    let mut result = copy_graph(py, graph)?;
-
+    let mut merged: FxHashSet<u64> = FxHashSet::default();
     for &node in nodes.iter().skip(1) {
-        result = contract_nodes(py, &result, target, node, self_loops)?;
+        if node == target {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "Cannot contract a node with itself",
+            ));
+        }
+        if !merged.insert(node) {
+            return Err(pyo3::exceptions::PyKeyError::new_err(format!(
+                "Node {} does not exist",
+                node
+            )));
+        }
+    }
+
+    // The nodes left keep their creation order
+    let mut result = Graph::new_rust(graph.is_directed(), graph.is_weighted());
+    for &node_id in &creation_order(graph) {
+        if !merged.contains(&node_id) {
+            let node = Node {
+                id: node_id,
+                label: graph.label_from_id(node_id).ok().flatten(),
+                attributes: crate::graph::copy_attrs(py, &graph.get_nodes()[&node_id].attributes),
+            };
+            result.add_node_rust(node)?;
+        }
+    }
+
+    // Each edge ends up between its ends' final nodes. Edges at the target joining the same pair
+    // collapse into the first of them in edge order (the one-at-a-time steps keep that one
+    // through every step and drop the rest by the last), and every self-loop goes, unrelated
+    // ones included, if self-loops aren't kept
+    let mut added_edges: FxHashSet<(u64, u64)> = FxHashSet::default();
+    let at = |n: u64| if merged.contains(&n) { target } else { n };
+    for edge in graph.get_edges_internal() {
+        let (source, end) = (at(edge.source), at(edge.target));
+        if source == end && !self_loops {
+            continue;
+        }
+        if source == target || end == target {
+            let edge_key = if !graph.is_directed() && source > end {
+                (end, source)
+            } else {
+                (source, end)
+            };
+            if !added_edges.insert(edge_key) {
+                continue;
+            }
+        }
+        result.add_edge_rust(Edge {
+            id: edge.id,
+            source,
+            target: end,
+            weight: edge.weight,
+            attributes: crate::graph::copy_attrs(py, &edge.attributes),
+        })?;
     }
 
     Ok(result)
@@ -832,12 +886,26 @@ pub fn ego_nodes(
     Ok((centers, kept))
 }
 
+/// The node IDs of `graph` in their creation order, any missing from the log last
+fn creation_order(graph: &Graph) -> Vec<u64> {
+    let mut order = graph.live_node_creation_order();
+    if order.len() < graph.num_nodes() {
+        let logged: FxHashSet<u64> = order.iter().copied().collect();
+        let missing = graph
+            .get_node_ids()
+            .into_iter()
+            .filter(|id| !logged.contains(id));
+        order.extend(missing);
+    }
+    order
+}
+
 /// Helper function to create a copy of a graph
 fn copy_graph(py: Python<'_>, graph: &Graph) -> PyResult<Graph> {
     let mut new_graph = Graph::new_rust(graph.is_directed(), graph.is_weighted());
 
-    // Copy nodes
-    for &node_id in graph.get_node_ids().iter() {
+    // Copy nodes, in their creation order
+    for &node_id in &creation_order(graph) {
         let label = graph.label_from_id(node_id).ok().flatten();
         let node = Node {
             id: node_id,
