@@ -1,8 +1,59 @@
 from __future__ import annotations
 
 import time
+from array import array
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any, Optional
+
+
+class LabelPairs(Sequence):
+    """
+    The `(source, target)` label pairs of the edges a bulk load added, read on demand.
+
+    A list of tuples costs about 64 bytes an edge, as much again as the graph itself holds for
+    it, so a step that loads millions of edges keeps two arrays of node IDs instead (4 or 8 bytes
+    an end) and the labels of the nodes those IDs number from `first`. It reads like the list it
+    replaces: it has a length, can be indexed and iterated, and adds to and equals lists.
+    """
+
+    __slots__ = ("_labels", "_sources", "_targets", "_first")
+
+    def __init__(self, labels: Sequence[str], sources: array, targets: array, first: int = 0):
+        self._labels = labels
+        self._sources = sources
+        self._targets = targets
+        self._first = first
+
+    def __len__(self) -> int:
+        return len(self._sources)
+
+    def __getitem__(self, index):
+        if isinstance(index, slice):
+            return [self[i] for i in range(*index.indices(len(self)))]
+        labels, first = self._labels, self._first
+        return (labels[self._sources[index] - first], labels[self._targets[index] - first])
+
+    def __iter__(self):
+        labels, first = self._labels, self._first
+        for source, target in zip(self._sources, self._targets):
+            yield (labels[source - first], labels[target - first])
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, (LabelPairs, list, tuple)):
+            return len(self) == len(other) and all(a == b for a, b in zip(self, other))
+        return NotImplemented
+
+    __hash__ = None
+
+    def __add__(self, other):
+        return list(self) + list(other)
+
+    def __radd__(self, other):
+        return list(other) + list(self)
+
+    def __repr__(self) -> str:
+        return repr(list(self)) if len(self) <= 10 else f"<{len(self)} label pairs>"
 
 
 @dataclass
@@ -11,7 +62,7 @@ class StepDelta:
 
     nodes_added: list[str] = field(default_factory=list)
     nodes_removed: list[str] = field(default_factory=list)
-    edges_added: list[tuple[str, str]] = field(default_factory=list)
+    edges_added: list[tuple[str, str]] | LabelPairs = field(default_factory=list)
     edges_removed: list[tuple[str, str]] = field(default_factory=list)
     attrs_changed: dict[str, Any] = field(default_factory=dict)
     nodes_mutated: list[str] = field(default_factory=list)
@@ -127,7 +178,7 @@ class StepList(list):
                 "narration": s.narration,
                 "nodes_added": s.delta.nodes_added,
                 "nodes_removed": s.delta.nodes_removed,
-                "edges_added": s.delta.edges_added,
+                "edges_added": list(s.delta.edges_added),
                 "edges_removed": s.delta.edges_removed,
                 "nodes_selected": s.delta.nodes_selected,
                 "edges_selected": s.delta.edges_selected,
