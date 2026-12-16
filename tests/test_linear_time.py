@@ -1,0 +1,465 @@
+"""Methods that are linear in principle stay linear in practice, and still give the right
+results.
+
+The growth tests time each method on a sparse graph and on one eight times larger. A linear
+method takes about eight times as long on the larger one, and a quadratic one about sixty-four
+times, so a ratio above 24 is taken as quadratic. Each time is the best of three calls, and a
+call that takes under 5 ms on the larger graph passes outright: a quadratic method can't be that
+fast at 16,000 nodes, and at that scale timer noise would dominate the ratio.
+"""
+
+import itertools
+import random
+import time
+
+import networkx as nx
+import polars as pl
+import pytest
+
+import edgecase as ec
+
+SMALL, LARGE = 2_000, 16_000
+
+
+def sparse(n, directed=False, seed=0):
+    """A path through nodes "0" to str(n - 1) plus n random chords (no self-loops)."""
+    rng = random.Random(seed)
+    src = [*range(n - 1), *(rng.randrange(n) for _ in range(n))]
+    dst = [*range(1, n), *(rng.randrange(n) for _ in range(n))]
+    pairs = [(s, t) for s, t in zip(src, dst) if s != t]
+    edges = pl.DataFrame({"from": [s for s, _ in pairs], "to": [t for _, t in pairs]})
+    return ec.Graph(directed=directed, edges_df=edges)
+
+
+def chain(n, directed=False, closed=False):
+    """Nodes "0" to str(n - 1) joined in a path, or in a cycle if `closed`."""
+    ends = [*range(1, n), *([0] if closed else [])]
+    edges = pl.DataFrame({"from": range(len(ends)), "to": ends})
+    return ec.Graph(directed=directed, edges_df=edges)
+
+
+def best_time(make, call, n):
+    g = make(n)
+    best = float("inf")
+    for _ in range(3):
+        start = time.perf_counter()
+        call(g, n)
+        best = min(best, time.perf_counter() - start)
+    return best
+
+
+def select_all_then(trav):
+    def call(g, n):
+        g.clear_selection()
+        g.select_nodes_by_id(g.get_node_ids(limit=None))
+        getattr(g, trav)()
+
+    return call
+
+
+def weighted_dominating_set(g, n):
+    g.set_node_attrs("w", {v: 1.0 + v % 3 for v in g.get_node_ids(limit=None)})
+    g.minimum_weighted_dominating_set(node_weight_attr="w")
+
+
+def directed(n):
+    return sparse(n, directed=True)
+
+
+GROWTH = {
+    "bridges": (directed, lambda g, n: g.bridges()),
+    "has_bridges": (lambda n: chain(n, True, True), lambda g, n: g.has_bridges()),
+    "reachable_nodes": (directed, lambda g, n: g.reachable_nodes("0")),
+    "get_neighbors_in": (
+        directed,
+        lambda g, n: [g.get_neighbors(v, mode="in") for v in g.get_node_ids(limit=None)],
+    ),
+    "get_neighbors_all": (
+        directed,
+        lambda g, n: [g.get_neighbors(v, mode="all") for v in g.get_node_ids(limit=None)],
+    ),
+    "local_bridges_path": (chain, lambda g, n: g.local_bridges()),
+    "local_bridges_no_span": (sparse, lambda g, n: g.local_bridges(with_span=False)),
+    "k_core": (sparse, lambda g, n: g.k_core(2)),
+    "k_core_directed": (directed, lambda g, n: g.k_core(2)),
+    "k_truss": (sparse, lambda g, n: g.k_truss(3)),
+    "maximum_independent_set": (sparse, lambda g, n: g.maximum_independent_set()),
+    "minimum_weighted_dominating_set": (sparse, weighted_dominating_set),
+    "minimum_edge_cut": (directed, lambda g, n: g.minimum_edge_cut("0", str(n - 1))),
+    "minimum_node_cut": (directed, lambda g, n: g.minimum_node_cut("0", str(n - 1))),
+    "minimum_cut_value": (sparse, lambda g, n: g.minimum_cut_value("0", str(n - 1))),
+    "node_connectivity_between": (
+        sparse,
+        lambda g, n: g.node_connectivity_between("0", str(n - 1)),
+    ),
+    "edge_connectivity": (directed, lambda g, n: g.edge_connectivity()),
+    "edge_connectivity_undirected": (sparse, lambda g, n: g.edge_connectivity()),
+    "is_locally_k_edge_connected": (
+        sparse,
+        lambda g, n: g.is_locally_k_edge_connected("0", str(n - 1), 2),
+    ),
+    "single_source_shortest_path": (sparse, lambda g, n: g.single_source_shortest_path("0")),
+    "multi_source_shortest_path": (
+        sparse,
+        lambda g, n: g.multi_source_shortest_path([str(i) for i in range(0, n, 2)]),
+    ),
+    "edge_subgraph": (sparse, lambda g, n: g.edge_subgraph(g.get_edge_ids(limit=None))),
+    "edge_lookups": (
+        sparse,
+        lambda g, n: [g.get_node_ids_by_edge_id(e) for e in g.get_edge_ids(limit=None)],
+    ),
+    "select_nodes_in_neighborhood": (
+        directed,
+        lambda g, n: g.select_nodes_in_neighborhood(["0", "1"], k=n, mode="all"),
+    ),
+    "trav_out": (directed, select_all_then("trav_out")),
+    "trav_in": (directed, select_all_then("trav_in")),
+    "trav_both": (directed, select_all_then("trav_both")),
+    "random_walk_in": (
+        directed,
+        lambda g, n: g.random_walk("0", n, mode="in", seed=1, return_list=True),
+    ),
+    "random_edge_walk_in": (
+        directed,
+        lambda g, n: g.random_edge_walk("0", n, mode="in", seed=1, return_list=True),
+    ),
+    "is_connected": (sparse, lambda g, n: g.is_connected()),
+    "is_eulerian": (lambda n: chain(n, True, True), lambda g, n: g.is_eulerian()),
+    "average_neighbor_degree_in": (
+        directed,
+        lambda g, n: g.average_neighbor_degree(source_mode="in", target_mode="in"),
+    ),
+    # not bipartite, so the step log names an odd cycle
+    "is_bipartite": (sparse, lambda g, n: g.is_bipartite()),
+    "which_mutual": (directed, lambda g, n: g.which_mutual()),
+    "k_edge_components": (sparse, lambda g, n: g.k_edge_components(2)),
+    "k_edge_components_directed": (directed, lambda g, n: g.k_edge_components(1)),
+    "k_edge_subgraphs": (sparse, lambda g, n: g.k_edge_subgraphs(2)),
+    "k_edge_augmentation": (sparse, lambda g, n: g.k_edge_augmentation(2)),
+    "network_robustness": (sparse, lambda g, n: g.network_robustness(return_dict=True)),
+}
+
+
+@pytest.mark.parametrize("name", list(GROWTH))
+def test_grows_linearly(name):
+    make, call = GROWTH[name]
+    large = best_time(make, call, LARGE)
+    if large < 0.005:
+        return
+    small = best_time(make, call, SMALL)
+    ratio = large / max(small, 1e-6)
+    assert ratio < 24, f"{name}: {small:.4f}s at {SMALL}, {large:.4f}s at {LARGE}"
+
+
+def random_multigraph(seed, directed, n_max=12):
+    """A small random graph with parallel edges and self-loops, and its (source, target) labels."""
+    rng = random.Random(seed)
+    n = rng.randrange(2, n_max)
+    pairs = [(rng.randrange(n), rng.randrange(n)) for _ in range(rng.randrange(1, 3 * n))]
+    edges = pl.DataFrame({"from": [s for s, _ in pairs], "to": [t for _, t in pairs]})
+    return ec.Graph(directed=directed, edges_df=edges)
+
+
+def edge_ends(g):
+    return {e: g.get_node_ids_by_edge_id(e) for e in g.get_edge_ids(limit=None)}
+
+
+def reaches(g, start, goal):
+    """Whether `goal` can be reached from `start` along edge directions."""
+    seen, stack = {start}, [start]
+    while stack:
+        for nxt in g.get_neighbors(stack.pop()):
+            if nxt not in seen:
+                seen.add(nxt)
+                stack.append(nxt)
+    return goal in seen
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_directed_bridges_are_edges_on_no_cycle(seed):
+    # u -> v lies on a cycle exactly when v can reach u; self-loops are cycles on their own
+    g = random_multigraph(seed, directed=True)
+    expected = [e for e, (u, v) in edge_ends(g).items() if not reaches(g, v, u)]
+    assert sorted(g.bridges()) == sorted(expected)
+    assert g.has_bridges() is bool(expected)
+
+
+def from_pairs(pairs, directed=False):
+    edges = pl.DataFrame({"from": [s for s, _ in pairs], "to": [t for _, t in pairs]})
+    return ec.Graph(directed=directed, edges_df=edges)
+
+
+def test_directed_bridges_parallel_edges_and_self_loops():
+    g = from_pairs([("a", "b"), ("a", "b"), ("b", "b"), ("b", "c"), ("c", "b")], directed=True)
+    # both copies of a -> b are bridges (nothing leads back to a); the rest lie on cycles
+    assert sorted(g.bridges()) == sorted(g.find_edge_ids("a", "b"))
+    assert g.has_bridges() is True
+    assert chain(10, directed=True, closed=True).has_bridges() is False
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_get_neighbors_in_and_all_order(seed):
+    g = random_multigraph(seed, directed=True)
+    ends = edge_ends(g)
+    for v in g.get_node_ids(limit=None):
+        preds = list(dict.fromkeys(s for s, t in ends.values() if t == v))
+        out = g.get_neighbors(v, mode="out")
+        assert g.get_neighbors(v, mode="in") == preds
+        assert g.get_neighbors(v, mode="all") == out + [p for p in preds if p not in out]
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_reachable_nodes_is_the_weak_component(seed):
+    g = random_multigraph(seed, directed=True)
+    h = nx.MultiGraph(list(edge_ends(g).values()))
+    h.add_nodes_from(g.get_node_ids(limit=None))
+    for v in g.get_node_ids(limit=None):
+        assert g.reachable_nodes(v) == sorted(nx.node_connected_component(h, v) - {v})
+
+
+def simple_graph(seed, n=14, m=30):
+    rng = random.Random(seed)
+    pairs = {tuple(sorted(rng.sample(range(n), 2))) for _ in range(m)}
+    edges = pl.DataFrame({"from": [s for s, _ in pairs], "to": [t for _, t in pairs]})
+    g = ec.Graph(edges_df=edges)
+    h = nx.Graph()
+    h.add_edges_from((str(s), str(t)) for s, t in pairs)
+    return g, h
+
+
+def labelled_edges(g):
+    return {frozenset(g.get_label_from_id(x) for x in ends) for ends in edge_ends(g).values()}
+
+
+@pytest.mark.parametrize("seed", range(30))
+def test_k_core_and_k_truss_match_networkx(seed):
+    g, h = simple_graph(seed)
+    for k in range(1, 5):
+        core = g.k_core(k)
+        assert labelled_edges(core) == {frozenset(e) for e in nx.k_core(h, k).edges()}
+    for k in range(3, 6):
+        truss = g.k_truss(k)
+        assert labelled_edges(truss) == {frozenset(e) for e in nx.k_truss(h, k).edges()}
+
+
+def test_k_truss_keeps_parallel_edges_together():
+    g = from_pairs([("a", "b"), ("a", "b"), ("b", "c"), ("c", "a"), ("c", "d")])
+    truss = g.k_truss(3)
+    # the doubled a-b edge is on the triangle twice over; c-d is on none
+    assert sorted(truss.get_label_from_id(v) for v in truss.get_node_ids()) == ["a", "b", "c"]
+    assert len(truss.get_edge_ids()) == 4
+
+
+@pytest.mark.parametrize("seed", range(30))
+def test_flow_cuts_match_networkx(seed):
+    g, h = simple_graph(seed, n=10, m=22)
+    nodes = sorted(h.nodes)
+    s, t = nodes[0], nodes[-1]
+    if not nx.has_path(h, s, t):
+        return
+    sid, tid = g.get_id_from_label(s), g.get_id_from_label(t)
+    value = nx.edge_connectivity(h, s, t)
+    assert g.minimum_cut_value(s, t) == value
+    cut = g.minimum_edge_cut(s, t)
+    assert len(cut) == value
+    rest = h.copy()
+    rest.remove_edges_from((g.get_label_from_id(a), g.get_label_from_id(b)) for a, b in cut)
+    assert not nx.has_path(rest, s, t)
+    assert g.is_locally_k_edge_connected(s, t, 2) is (value >= 2)
+    if not h.has_edge(s, t):
+        k = nx.node_connectivity(h, s, t)
+        assert g.node_connectivity_between(s, t) == k
+        node_cut = g.minimum_node_cut(s, t)
+        assert len(node_cut) == k and sid not in node_cut and tid not in node_cut
+        rest = h.copy()
+        rest.remove_nodes_from(g.get_label_from_id(v) for v in node_cut)
+        assert not nx.has_path(rest, s, t)
+
+
+def smallest_cut(g):
+    """The fewest edges leaving any proper subset of the nodes, by trying every subset."""
+    nodes = g.get_node_ids(limit=None)
+    ends = [(u, v) for u, v in edge_ends(g).values() if u != v]
+    best = None
+    # the first node is always on the near side, which covers every cut once
+    for size in range(len(nodes) - 1):
+        for rest in itertools.combinations(nodes[1:], size):
+            near = {nodes[0], *rest}
+            out = sum(u in near and v not in near for u, v in ends)
+            back = sum(v in near and u not in near for u, v in ends)
+            cut = min(out, back) if g.is_directed() else out + back
+            best = cut if best is None else min(best, cut)
+    return best or 0
+
+
+@pytest.mark.parametrize("seed", range(60))
+def test_edge_connectivity_is_the_smallest_cut(seed):
+    g = random_multigraph(seed, directed=seed % 2 == 1)
+    assert g.edge_connectivity() == smallest_cut(g)
+
+
+@pytest.mark.parametrize("seed", range(30))
+def test_edge_connectivity_matches_networkx(seed):
+    rng = random.Random(seed)
+    is_directed = seed % 2 == 1
+    h = nx.gnp_random_graph(rng.randrange(10, 40), rng.uniform(0.15, 0.6), seed, is_directed)
+    h.remove_nodes_from(list(nx.isolates(h)))
+    g = from_pairs([(str(u), str(v)) for u, v in h.edges], directed=is_directed)
+    assert g.edge_connectivity() == nx.edge_connectivity(h)
+
+
+def test_edge_connectivity_checks_every_node():
+    # x has the fewest edges (3), and only the two edges into the K5 cut it to 2
+    big = [f"a{i}" for i in range(50)]
+    small = [f"b{i}" for i in range(5)]
+    pairs = [*itertools.combinations(big, 2), *itertools.combinations(small, 2)]
+    pairs += [("x", "a0"), ("x", "a1"), ("x", "a2"), ("a3", "b0"), ("a4", "b1")]
+    assert from_pairs(pairs).edge_connectivity() == 2
+    # weakly connected, every node has an edge out, but nothing leads back to a
+    one_way = from_pairs([("a", "b"), ("b", "c"), ("c", "b")], directed=True)
+    assert one_way.edge_connectivity() == 0
+    assert chain(6, directed=True, closed=True).edge_connectivity() == 1
+
+
+@pytest.mark.parametrize("seed", range(30))
+def test_k_edge_components_for_small_k_match_networkx(seed):
+    g, h = simple_graph(seed, n=16, m=24)
+    for k in (1, 2):
+        expected = sorted(sorted(c) for c in nx.k_edge_components(h, k))
+        for groups in (g.k_edge_components(k), g.k_edge_subgraphs(k)):
+            assert sorted(sorted(g.get_label_from_id(v) for v in c) for c in groups) == expected
+    d = nx.gnp_random_graph(16, 0.15, seed=seed, directed=True)
+    dg = from_pairs([(str(u), str(v)) for u, v in d.edges], directed=True)
+    d = d.subgraph({x for e in d.edges for x in e})
+    expected = sorted(sorted(str(v) for v in c) for c in nx.strongly_connected_components(d))
+    for groups in (dg.k_edge_components(1), dg.k_edge_subgraphs(1)):
+        assert sorted(sorted(dg.get_label_from_id(v) for v in c) for c in groups) == expected
+
+
+def test_k_edge_components_keep_doubled_edges_together():
+    # the doubled a-b edge is no bridge, so a and b stay together for k = 2 (but not k = 3)
+    g = from_pairs([("a", "b"), ("a", "b"), ("b", "c"), ("c", "c")])
+    label = g.get_label_from_id
+    assert [[label(v) for v in c] for c in g.k_edge_components(2)] == [["a", "b"], ["c"]]
+    assert len(g.k_edge_components(3)) == 3
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_network_robustness_matches_recounting(seed):
+    g = random_multigraph(seed, directed=seed % 2 == 1, n_max=20)
+    h = nx.MultiGraph(list(edge_ends(g).values()))
+    h.add_nodes_from(g.get_node_ids(limit=None))
+    n = h.number_of_nodes()
+    # highest degree first (a self-loop counts twice), ties by ID
+    order = sorted(h, key=lambda v: (-h.degree(v), v))
+    for steps in (None, 3):
+        expected = []
+        for i in range(len(order[:steps]) + 1):
+            rest = h.subgraph(order[i:])
+            biggest = max((len(c) for c in nx.connected_components(rest)), default=0)
+            expected.append((i / n, biggest / n))
+        assert g.network_robustness(steps=steps, return_dict=True) == expected
+
+
+def test_maximum_independent_set_picks_fewest_neighbors_then_smallest_id():
+    g = chain(5)  # 0 - 1 - 2 - 3 - 4
+    ids = {g.get_label_from_id(v): v for v in g.get_node_ids()}
+    # the ends tie on one neighbor and the smaller ID goes first; then 2 and 4 tie in turn
+    assert g.maximum_independent_set() == sorted(ids[x] for x in ["0", "2", "4"])
+
+
+@pytest.mark.parametrize("seed", range(30))
+def test_greedy_sets_are_valid(seed):
+    g = random_multigraph(seed, directed=seed % 2 == 0, n_max=20)
+    mis = g.maximum_independent_set()
+    assert g.is_independent_set(mis)
+    chosen = set(mis)
+    for v in g.get_node_ids(limit=None):
+        if v not in chosen:  # maximal: every other node has a chosen neighbor
+            assert chosen & set(g.get_neighbors(v, mode="all")) - {v}
+    if g.is_directed():
+        # the two methods read edge direction in opposite ways (as documented)
+        return
+    g.set_node_attrs("w", {v: float(v % 3) for v in g.get_node_ids(limit=None)})
+    assert g.is_dominating_set(g.minimum_weighted_dominating_set(node_weight_attr="w"))
+    assert g.is_dominating_set(g.minimum_weighted_dominating_set())
+
+
+def test_local_bridges_spans_and_ids():
+    # a 5-cycle with a tail: each cycle edge's span is 4, the tail edge is a bridge
+    g = from_pairs([("0", "1"), ("1", "2"), ("2", "3"), ("3", "4"), ("4", "0"), ("4", "tail")])
+    spans = dict(g.local_bridges())
+    tail = g.find_edge_ids("4", "tail")[0]
+    assert spans.pop(tail) == float("inf")
+    assert set(spans.values()) == {4}
+    assert g.local_bridges(with_span=False) == sorted([tail, *spans])
+    assert dict(chain(50).local_bridges()) == {e: float("inf") for e in chain(50).get_edge_ids()}
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_local_bridges_without_spans_lists_the_same_edges(seed):
+    g = random_multigraph(seed, directed=False, n_max=20)
+    assert g.local_bridges(with_span=False) == [e for e, _ in g.local_bridges()]
+
+
+def test_edge_lookups_stay_correct_around_edits():
+    g = chain(40)
+    ends = edge_ends(g)  # enough lookups to build the edge index
+    first, *rest = sorted(ends)
+    g.delete_edge_by_id(first)
+    assert g.get_node_ids_by_edge_id(first) is None
+    assert all(g.get_node_ids_by_edge_id(e) == ends[e] for e in rest)
+    g.add_edge("0", "39")
+    new = g.find_edge_ids("0", "39")[0]
+    assert g.get_node_ids_by_edge_id(new) == (g.get_id_from_label("0"), g.get_id_from_label("39"))
+    # a loop that looks an edge up and then deletes it
+    for e in rest:
+        assert g.get_node_ids_by_edge_id(e) == ends[e]
+        g.delete_edge_by_id(e)
+        assert g.get_node_ids_by_edge_id(e) is None
+    assert g.get_edge_ids() == [new]
+
+
+def test_edge_subgraph_reports_the_first_missing_edge():
+    g = chain(10)
+    ids = g.get_edge_ids()
+    sub = g.edge_subgraph(ids[2:5])
+    assert sorted(sub.get_edge_ids()) == sorted(ids[2:5])
+    with pytest.raises(ValueError, match="Edge with ID 998 not found"):
+        g.edge_subgraph([ids[0], 998, 999])
+
+
+@pytest.mark.parametrize("seed", range(60))
+def test_is_bipartite_names_an_odd_cycle(seed):
+    g = random_multigraph(seed, directed=False)
+    h = nx.Graph((u, v) for u, v in edge_ends(g).values() if u != v)
+    h.add_nodes_from(g.get_node_ids(limit=None))
+    g.is_bipartite()
+    step = g.steps[-1]
+    if nx.is_bipartite(h):  # self-loops aside
+        assert "odd cycle" not in step.narration
+        return
+    cycle = [g.get_id_from_label(x) for x in step.delta.nodes_selected]
+    assert len(cycle) % 2 == 1 and len(cycle) >= 3
+    assert all(h.has_edge(cycle[i - 1], cycle[i]) for i in range(len(cycle)))
+    assert cycle[0] == min(cycle) and cycle[1] < cycle[-1]
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_which_mutual_pairs_each_edge_with_its_reverses(seed):
+    g = random_multigraph(seed, directed=True)
+    ends = edge_ends(g)
+    expected = sorted(
+        (a, b)
+        for a in ends
+        for b in ends
+        if a < b and ends[a][0] != ends[a][1] and ends[a] == ends[b][::-1]
+    )
+    assert sorted(g.which_mutual()) == expected
+
+
+@pytest.mark.parametrize("is_directed", [False, True])
+@pytest.mark.parametrize("steps", [0, 3])
+def test_random_edge_walk_checks_mode(is_directed, steps):
+    with pytest.raises(ValueError, match="Invalid mode"):
+        chain(5, directed=is_directed).random_edge_walk("0", steps, mode="sideways")
