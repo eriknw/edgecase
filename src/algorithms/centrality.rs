@@ -2,7 +2,7 @@
 
 use crate::graph::Graph;
 use pyo3::prelude::*;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 /// Calculate betweenness centrality for all nodes using Brandes' algorithm
 ///
@@ -1049,7 +1049,6 @@ pub fn average_neighbor_degree(
 
     // Compute degrees for all nodes using public methods
     let node_ids = graph.get_node_ids();
-    let all_node_ids = node_ids.clone(); // Clone for use in closures
 
     // Get target degree for a node based on target_dir setting
     let get_target_degree = |node_id: u64| -> f64 {
@@ -1075,13 +1074,12 @@ pub fn average_neighbor_degree(
             match source_dir {
                 "out" => graph.neighbors(node_id), // successors
                 "in" => {
-                    // Get predecessors by finding all edges pointing to this node
+                    // Predecessors, each once, from the edges stored with this node as target
                     let mut preds = Vec::new();
-                    for other_id in &all_node_ids {
-                        if let Ok(neighbors) = graph.neighbors(*other_id) {
-                            if neighbors.contains(&node_id) {
-                                preds.push(*other_id);
-                            }
+                    let mut seen = FxHashSet::default();
+                    for &(_, source) in graph.in_pairs(node_id) {
+                        if seen.insert(source) {
+                            preds.push(source);
                         }
                     }
                     Ok(preds)
@@ -1089,11 +1087,10 @@ pub fn average_neighbor_degree(
                 "in+out" => {
                     // Get both successors and predecessors
                     let mut all = graph.neighbors(node_id)?;
-                    for other_id in &all_node_ids {
-                        if let Ok(neighbors) = graph.neighbors(*other_id) {
-                            if neighbors.contains(&node_id) && !all.contains(other_id) {
-                                all.push(*other_id);
-                            }
+                    let mut seen: FxHashSet<u64> = all.iter().copied().collect();
+                    for &(_, source) in graph.in_pairs(node_id) {
+                        if seen.insert(source) {
+                            all.push(source);
                         }
                     }
                     Ok(all)
