@@ -258,17 +258,10 @@ fn is_connected_for_euler(graph: &Graph) -> bool {
 
         // For directed graphs, also consider incoming edges (weakly connected)
         if graph.is_directed() {
-            // Find nodes that point to current
-            for node_id in graph.get_nodes().keys() {
-                if visited.contains(node_id) {
-                    continue;
-                }
-
-                if let Ok(neighbors) = graph.neighbors(*node_id) {
-                    if neighbors.contains(&current) {
-                        visited.insert(*node_id);
-                        queue.push(*node_id);
-                    }
+            // Nodes that point to current, from the edges stored with it as target
+            for &(_, source) in graph.in_pairs(current) {
+                if visited.insert(source) {
+                    queue.push(source);
                 }
             }
         }
