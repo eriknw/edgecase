@@ -90,43 +90,17 @@ fn simple_cycles_directed(graph: &Graph, length_bound: Option<usize>) -> PyResul
                 // reached by a shorter path. Search without blocking instead, pruning
                 // by each node's distance back to the start.
                 let dist = distances_to_node(start_node, &adj_list, &scc);
-                let mut path = vec![start_node];
-                let mut path_set = FxHashSet::default();
-                path_set.insert(start_node);
                 bounded_cycles_from_node(
-                    start_node,
                     start_node,
                     &adj_list,
                     &scc,
                     &dist,
                     bound,
-                    &mut path,
-                    &mut path_set,
                     &mut all_cycles,
                 );
                 continue;
             }
-            let mut blocked: FxHashSet<u64> =
-                FxHashSet::with_capacity_and_hasher(scc.len(), Default::default());
-            let mut blocked_map: FxHashMap<u64, FxHashSet<u64>> =
-                FxHashMap::with_capacity_and_hasher(scc.len(), Default::default());
-            let mut path = Vec::with_capacity(scc.len());
-            path.push(start_node);
-            let mut path_set = FxHashSet::with_capacity_and_hasher(scc.len(), Default::default());
-            path_set.insert(start_node);
-
-            simple_cycles_from_node_directed(
-                start_node,
-                start_node,
-                &adj_list,
-                &scc,
-                &mut path,
-                &mut path_set,
-                &mut blocked,
-                &mut blocked_map,
-                &mut all_cycles,
-                length_bound,
-            );
+            johnson_circuits(start_node, &adj_list, &scc, 0, &mut all_cycles);
         }
     }
 
@@ -165,23 +139,27 @@ fn distances_to_node(
 /// Backtracking search for the cycles through `start` with at most `bound` nodes.
 ///
 /// No node is ever blocked, so no cycle is missed; a neighbor is entered only if the
-/// shortest way back from it to `start` still fits within the bound.
-#[allow(clippy::too_many_arguments)]
+/// shortest way back from it to `start` still fits within the bound. The path and, for each node
+/// on it, the neighbors not yet tried live on the heap, so a long path can't overflow the stack.
 fn bounded_cycles_from_node(
-    current: u64,
     start: u64,
     adj_list: &FxHashMap<u64, Vec<u64>>,
     scc: &FxHashSet<u64>,
     dist: &FxHashMap<u64, usize>,
     bound: usize,
-    path: &mut Vec<u64>,
-    path_set: &mut FxHashSet<u64>,
     cycles: &mut Vec<Vec<u64>>,
 ) {
-    let Some(neighbors) = adj_list.get(&current) else {
-        return;
-    };
-    for &neighbor in neighbors {
+    let neighbors = |node: u64| adj_list.get(&node).map_or(&[][..], Vec::as_slice);
+    let mut path = vec![start];
+    let mut path_set = FxHashSet::from_iter([start]);
+    let mut pending = vec![neighbors(start)];
+    while let Some(rest) = pending.last_mut() {
+        let Some((&neighbor, tail)) = rest.split_first() else {
+            pending.pop();
+            path_set.remove(&path.pop().unwrap());
+            continue;
+        };
+        *rest = tail;
         if !scc.contains(&neighbor) {
             continue;
         }
@@ -196,84 +174,9 @@ fn bounded_cycles_from_node(
         {
             path.push(neighbor);
             path_set.insert(neighbor);
-            bounded_cycles_from_node(
-                neighbor, start, adj_list, scc, dist, bound, path, path_set, cycles,
-            );
-            path.pop();
-            path_set.remove(&neighbor);
+            pending.push(neighbors(neighbor));
         }
     }
-}
-
-/// Recursive function to find cycles using backtracking (directed version)
-#[allow(clippy::too_many_arguments)]
-fn simple_cycles_from_node_directed(
-    current: u64,
-    start: u64,
-    adj_list: &FxHashMap<u64, Vec<u64>>,
-    scc: &FxHashSet<u64>,
-    path: &mut Vec<u64>,
-    path_set: &mut FxHashSet<u64>,
-    blocked: &mut FxHashSet<u64>,
-    blocked_map: &mut FxHashMap<u64, FxHashSet<u64>>,
-    cycles: &mut Vec<Vec<u64>>,
-    length_bound: Option<usize>,
-) -> bool {
-    let mut found_cycle = false;
-    blocked.insert(current);
-
-    if let Some(neighbors) = adj_list.get(&current) {
-        for &neighbor in neighbors {
-            if !scc.contains(&neighbor) {
-                continue;
-            }
-
-            if neighbor == start {
-                // Found a cycle
-                found_cycle = true;
-                // Check length bound
-                if length_bound.is_none_or(|bound| path.len() <= bound) {
-                    cycles.push(path.clone());
-                }
-            } else if !blocked.contains(&neighbor) && !path_set.contains(&neighbor) {
-                // Check if adding this node would exceed length bound
-                if length_bound.is_none_or(|bound| path.len() < bound) {
-                    path.push(neighbor);
-                    path_set.insert(neighbor);
-
-                    let found = simple_cycles_from_node_directed(
-                        neighbor,
-                        start,
-                        adj_list,
-                        scc,
-                        path,
-                        path_set,
-                        blocked,
-                        blocked_map,
-                        cycles,
-                        length_bound,
-                    );
-
-                    path.pop();
-                    path_set.remove(&neighbor);
-
-                    found_cycle = found_cycle || found;
-                }
-            }
-        }
-    }
-
-    if found_cycle {
-        unblock(current, blocked, blocked_map);
-    } else if let Some(neighbors) = adj_list.get(&current) {
-        for &neighbor in neighbors {
-            if scc.contains(&neighbor) {
-                blocked_map.entry(neighbor).or_default().insert(current);
-            }
-        }
-    }
-
-    found_cycle
 }
 
 /// Find simple cycles in an undirected graph using backtracking DFS
@@ -308,18 +211,10 @@ fn simple_cycles_undirected(graph: &Graph, length_bound: Option<usize>) -> PyRes
 
     // Try starting from each node
     for &start_node in &node_ids {
-        let mut path = vec![start_node];
-        let mut path_set = FxHashSet::default();
-        path_set.insert(start_node);
-
         find_cycles_undirected_dfs(
             start_node,
-            start_node,
-            None, // No previous edge initially
             &adj_list,
             &node_to_idx,
-            &mut path,
-            &mut path_set,
             &mut all_cycles,
             &mut seen_cycles,
             length_bound,
@@ -329,68 +224,56 @@ fn simple_cycles_undirected(graph: &Graph, length_bound: Option<usize>) -> PyRes
     Ok(all_cycles)
 }
 
-/// DFS helper for finding cycles in undirected graphs
-#[allow(clippy::too_many_arguments)]
+/// DFS helper for finding the cycles through `start` in undirected graphs.
+///
+/// The path and, for each node on it, the node before it and the neighbors not yet tried live on
+/// the heap, so a long path can't overflow the stack.
 fn find_cycles_undirected_dfs(
-    current: u64,
     start: u64,
-    prev: Option<u64>,
     adj_list: &FxHashMap<u64, Vec<u64>>,
     node_to_idx: &FxHashMap<u64, usize>,
-    path: &mut Vec<u64>,
-    path_set: &mut FxHashSet<u64>,
     cycles: &mut Vec<Vec<u64>>,
     seen_cycles: &mut FxHashSet<Vec<u64>>,
     length_bound: Option<usize>,
 ) {
-    if let Some(neighbors) = adj_list.get(&current) {
-        for &neighbor in neighbors {
-            // Skip the edge we came from (avoid trivial backtracking)
-            if Some(neighbor) == prev {
-                continue;
-            }
+    let neighbors = |node: u64| adj_list.get(&node).map_or(&[][..], Vec::as_slice);
+    let start_idx = node_to_idx.get(&start).copied().unwrap_or(0);
+    let mut path = vec![start];
+    let mut path_set = FxHashSet::from_iter([start]);
+    let mut pending: Vec<(Option<u64>, &[u64])> = vec![(None, neighbors(start))];
+    while let Some((prev, rest)) = pending.last_mut() {
+        let prev = *prev;
+        let Some((&neighbor, tail)) = rest.split_first() else {
+            pending.pop();
+            path_set.remove(&path.pop().unwrap());
+            continue;
+        };
+        *rest = tail;
+        // Skip the edge we came from (avoid trivial backtracking)
+        if Some(neighbor) == prev {
+            continue;
+        }
 
-            if neighbor == start && path.len() >= 3 {
-                // Found a cycle - canonicalize it
-                let canonical = canonicalize_cycle(path, node_to_idx);
-                if !seen_cycles.contains(&canonical) {
-                    // Check length bound
-                    if length_bound.is_none_or(|bound| path.len() <= bound) {
-                        seen_cycles.insert(canonical);
-                        cycles.push(path.clone());
-                    }
-                }
-            } else if !path_set.contains(&neighbor) {
-                // Only explore if we haven't visited this node in current path
-                // and the neighbor has a higher index than start (to avoid duplicates)
-                let start_idx = node_to_idx.get(&start).copied().unwrap_or(0);
-                let neighbor_idx = node_to_idx.get(&neighbor).copied().unwrap_or(0);
-
-                // Only continue if neighbor index >= start index to avoid finding same cycle twice
-                if neighbor_idx >= start_idx {
-                    // Check if adding this node would exceed length bound
-                    if length_bound.is_none_or(|bound| path.len() < bound) {
-                        path.push(neighbor);
-                        path_set.insert(neighbor);
-
-                        find_cycles_undirected_dfs(
-                            neighbor,
-                            start,
-                            Some(current),
-                            adj_list,
-                            node_to_idx,
-                            path,
-                            path_set,
-                            cycles,
-                            seen_cycles,
-                            length_bound,
-                        );
-
-                        path.pop();
-                        path_set.remove(&neighbor);
-                    }
+        if neighbor == start && path.len() >= 3 {
+            // Found a cycle - canonicalize it
+            let canonical = canonicalize_cycle(&path, node_to_idx);
+            if !seen_cycles.contains(&canonical) {
+                // Check length bound
+                if length_bound.is_none_or(|bound| path.len() <= bound) {
+                    seen_cycles.insert(canonical);
+                    cycles.push(path.clone());
                 }
             }
+        } else if !path_set.contains(&neighbor)
+            // Only continue if neighbor index >= start index to avoid finding same cycle twice
+            && node_to_idx.get(&neighbor).copied().unwrap_or(0) >= start_idx
+            // Check if adding this node would exceed length bound
+            && length_bound.is_none_or(|bound| path.len() < bound)
+        {
+            let current = *path.last().unwrap();
+            path.push(neighbor);
+            path_set.insert(neighbor);
+            pending.push((Some(current), neighbors(neighbor)));
         }
     }
 }
@@ -1079,27 +962,7 @@ pub fn find_cycles(graph: &Graph, min_amount: Option<f64>) -> PyResult<Vec<Vec<u
                     .is_some_and(|neighbors| neighbors.contains(&start_node)))
         {
             // There might be cycles in this SCC
-            let mut blocked: FxHashSet<u64> =
-                FxHashSet::with_capacity_and_hasher(scc.len(), Default::default());
-            let mut blocked_map: FxHashMap<u64, FxHashSet<u64>> =
-                FxHashMap::with_capacity_and_hasher(scc.len(), Default::default());
-            let mut path = Vec::with_capacity(scc.len());
-            path.push(start_node);
-            let mut path_set = FxHashSet::with_capacity_and_hasher(scc.len(), Default::default());
-            path_set.insert(start_node);
-
-            find_cycles_from_node(
-                start_node,
-                start_node,
-                &adj_list,
-                &scc,
-                &mut path,
-                &mut path_set,
-                &mut blocked,
-                &mut blocked_map,
-                &mut all_cycles,
-                min_length,
-            );
+            johnson_circuits(start_node, &adj_list, &scc, min_length, &mut all_cycles);
         }
     }
 
@@ -1182,79 +1045,77 @@ fn can_reach_start_from(
     false
 }
 
-/// Recursive function to find cycles using backtracking
-#[allow(clippy::too_many_arguments)]
-fn find_cycles_from_node(
-    current: u64,
+/// Johnson's circuit search: the cycles through `start` within `scc`.
+///
+/// Every cycle is found (blocking only skips nodes that can't currently lead back to `start`),
+/// but only those with at least `min_length` nodes are added to `cycles`. The path and, for each
+/// node on it, the neighbors not yet tried and whether a cycle was found through it live on the
+/// heap, so a cycle of millions of nodes can't overflow the stack.
+fn johnson_circuits(
     start: u64,
     adj_list: &FxHashMap<u64, Vec<u64>>,
     scc: &FxHashSet<u64>,
-    path: &mut Vec<u64>,
-    path_set: &mut FxHashSet<u64>,
-    blocked: &mut FxHashSet<u64>,
-    blocked_map: &mut FxHashMap<u64, FxHashSet<u64>>,
-    cycles: &mut Vec<Vec<u64>>,
     min_length: usize,
-) -> bool {
-    let mut found_cycle = false;
-    blocked.insert(current);
+    cycles: &mut Vec<Vec<u64>>,
+) {
+    let neighbors = |node: u64| adj_list.get(&node).map_or(&[][..], Vec::as_slice);
+    let capacity = scc.len();
+    let mut blocked: FxHashSet<u64> =
+        FxHashSet::with_capacity_and_hasher(capacity, Default::default());
+    let mut blocked_map: FxHashMap<u64, FxHashSet<u64>> =
+        FxHashMap::with_capacity_and_hasher(capacity, Default::default());
+    let mut path = Vec::with_capacity(capacity);
+    let mut path_set = FxHashSet::with_capacity_and_hasher(capacity, Default::default());
+    blocked.insert(start);
+    path.push(start);
+    path_set.insert(start);
+    let mut pending: Vec<(&[u64], bool)> = vec![(neighbors(start), false)];
 
-    if let Some(neighbors) = adj_list.get(&current) {
-        for &neighbor in neighbors {
+    while let Some((rest, found_cycle)) = pending.last_mut() {
+        if let Some((&neighbor, tail)) = rest.split_first() {
+            *rest = tail;
             if !scc.contains(&neighbor) {
                 continue;
             }
-
             if neighbor == start {
                 // Found a cycle (structure-wise, regardless of length)
-                found_cycle = true;
+                *found_cycle = true;
                 // Only add to results if it meets min_length requirement
                 if path.len() >= min_length {
                     cycles.push(path.clone());
                 }
             } else if !blocked.contains(&neighbor) && !path_set.contains(&neighbor) {
                 // Continue DFS
+                blocked.insert(neighbor);
                 path.push(neighbor);
                 path_set.insert(neighbor);
-
-                let found = find_cycles_from_node(
-                    neighbor,
-                    start,
-                    adj_list,
-                    scc,
-                    path,
-                    path_set,
-                    blocked,
-                    blocked_map,
-                    cycles,
-                    min_length,
-                );
-
-                path.pop();
-                path_set.remove(&neighbor);
-
-                found_cycle = found_cycle || found;
+                pending.push((neighbors(neighbor), false));
             }
+            continue;
         }
-    }
 
-    if found_cycle {
-        unblock(current, blocked, blocked_map);
-    } else {
-        // Add current to blocked map of its neighbors
-        if let Some(neighbors) = adj_list.get(&current) {
-            for &neighbor in neighbors {
+        // All neighbors tried: backtrack
+        let found_cycle = *found_cycle;
+        pending.pop();
+        let current = path.pop().unwrap();
+        path_set.remove(&current);
+        if found_cycle {
+            unblock(current, &mut blocked, &mut blocked_map);
+        } else {
+            // Add current to blocked map of its neighbors
+            for &neighbor in neighbors(current) {
                 if scc.contains(&neighbor) {
                     blocked_map.entry(neighbor).or_default().insert(current);
                 }
             }
         }
+        if let Some((_, parent_found)) = pending.last_mut() {
+            *parent_found |= found_cycle;
+        }
     }
-
-    found_cycle
 }
 
-/// Unblock a node and recursively unblock nodes that depend on it
+/// Unblock a node and, in turn, every blocked node that depends on it
 #[inline]
 fn unblock(
     node: u64,
@@ -1262,35 +1123,56 @@ fn unblock(
     blocked_map: &mut FxHashMap<u64, FxHashSet<u64>>,
 ) {
     blocked.remove(&node);
-
-    if let Some(blocked_set) = blocked_map.remove(&node) {
-        for blocked_node in blocked_set {
-            if blocked.contains(&blocked_node) {
-                unblock(blocked_node, blocked, blocked_map);
+    let mut stack = vec![node];
+    while let Some(node) = stack.pop() {
+        for blocked_node in blocked_map.remove(&node).unwrap_or_default() {
+            if blocked.remove(&blocked_node) {
+                stack.push(blocked_node);
             }
         }
     }
 }
 
-/// Detect if graph has any cycle using DFS
+/// Detect if graph has any cycle
 pub fn has_cycle(graph: &Graph) -> bool {
-    if !graph.is_directed() {
-        return has_undirected_cycle(graph);
+    if graph.is_directed() {
+        has_directed_cycle(graph)
+    } else {
+        has_undirected_cycle(graph)
     }
-    let node_ids = graph.get_node_ids();
-    let n = node_ids.len();
-    let mut visited = FxHashSet::with_capacity_and_hasher(n, Default::default());
-    let mut rec_stack = FxHashSet::with_capacity_and_hasher(n, Default::default());
+}
 
-    for node_id in node_ids {
-        if !visited.contains(&node_id)
-            && has_cycle_util(graph, node_id, &mut visited, &mut rec_stack)
-        {
-            return true;
+/// Directed cycle check by Kahn's algorithm.
+///
+/// Nodes with no incoming arcs are removed one at a time, which may free others; a node that is
+/// never removed is on a cycle or reachable from one. Unlike a DFS, this doesn't recurse, so a
+/// path of millions of nodes can't overflow the stack.
+pub(crate) fn has_directed_cycle(graph: &Graph) -> bool {
+    let adj = graph.get_adjacency_list();
+    let mut indegree: FxHashMap<u64, usize> =
+        graph.get_node_ids().into_iter().map(|v| (v, 0)).collect();
+    for targets in adj.values() {
+        for target in targets {
+            *indegree.entry(*target).or_insert(0) += 1;
         }
     }
-
-    false
+    let mut ready: Vec<u64> = indegree
+        .iter()
+        .filter(|(_, &d)| d == 0)
+        .map(|(&v, _)| v)
+        .collect();
+    let mut removed = 0;
+    while let Some(v) = ready.pop() {
+        removed += 1;
+        for target in adj.get(&v).map_or(&[][..], Vec::as_slice) {
+            let d = indegree.get_mut(target).unwrap();
+            *d -= 1;
+            if *d == 0 {
+                ready.push(*target);
+            }
+        }
+    }
+    removed < indegree.len()
 }
 
 /// Undirected cycle check via union-find over the edge list.
@@ -1332,32 +1214,6 @@ fn has_undirected_cycle(graph: &Graph) -> bool {
         }
         parent.insert(ru, rv);
     }
-    false
-}
-
-#[inline]
-fn has_cycle_util(
-    graph: &Graph,
-    node: u64,
-    visited: &mut FxHashSet<u64>,
-    rec_stack: &mut FxHashSet<u64>,
-) -> bool {
-    visited.insert(node);
-    rec_stack.insert(node);
-
-    if let Ok(neighbors) = graph.neighbors(node) {
-        for neighbor in neighbors {
-            if !visited.contains(&neighbor) {
-                if has_cycle_util(graph, neighbor, visited, rec_stack) {
-                    return true;
-                }
-            } else if rec_stack.contains(&neighbor) {
-                return true;
-            }
-        }
-    }
-
-    rec_stack.remove(&node);
     false
 }
 
