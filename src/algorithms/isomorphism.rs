@@ -377,15 +377,11 @@ impl<'a> Matcher<'a> {
         }
     }
 
-    fn search(&mut self, depth: usize) -> bool {
-        if depth == self.order.len() {
-            self.results.push(self.map.clone());
-            return self.results.len() >= self.limit;
-        }
-        let u = self.order[depth];
-        // candidates: neighbors of the image of an already mapped neighbor, else everything
+    /// Target nodes to try for pattern node `u`: the neighbors of the image of an already
+    /// mapped neighbor, else everything.
+    fn candidates(&self, u: usize) -> Vec<usize> {
         let parent = self.p.any[u].iter().copied().find(|&w| self.map[w] != NONE);
-        let candidates: Vec<usize> = match parent {
+        match parent {
             Some(w) => {
                 let img = self.map[w];
                 let mut c: Vec<usize> = Vec::new();
@@ -400,19 +396,52 @@ impl<'a> Matcher<'a> {
                 c
             }
             None => (0..self.t.ids.len()).collect(),
-        };
-        for x in candidates {
-            if self.inv[x] != NONE || !self.feasible(u, x) {
+        }
+    }
+
+    /// Depth-first search over partial mappings, mapping `order[depth]` at each depth, until
+    /// `limit` mappings are found. Each depth's candidates, how many have been tried and the one
+    /// now assigned live on the heap, so a pattern of millions of nodes can't overflow the stack.
+    fn search(&mut self) {
+        if self.order.is_empty() {
+            self.results.push(self.map.clone());
+            return;
+        }
+        let mut stack: Vec<(Vec<usize>, usize, Option<usize>)> =
+            vec![(self.candidates(self.order[0]), 0, None)];
+        while !stack.is_empty() {
+            let depth = stack.len() - 1;
+            let u = self.order[depth];
+            let (candidates, tried, current) = &mut stack[depth];
+            if let Some(x) = current.take() {
+                self.assign(u, x, false);
+            }
+            let next = candidates[*tried..]
+                .iter()
+                .position(|&x| self.inv[x] == NONE && self.feasible(u, x));
+            let Some(offset) = next else {
+                stack.pop();
+                continue;
+            };
+            let x = candidates[*tried + offset];
+            *tried += offset + 1;
+            *current = Some(x);
+            self.assign(u, x, true);
+            if depth + 1 < self.order.len() {
+                stack.push((self.candidates(self.order[depth + 1]), 0, None));
                 continue;
             }
-            self.assign(u, x, true);
-            let stop = self.search(depth + 1);
-            self.assign(u, x, false);
-            if stop {
-                return true;
+            self.results.push(self.map.clone());
+            if self.results.len() >= self.limit {
+                // Undo the mapping, as backtracking all the way out would have
+                for (depth, (_, _, current)) in stack.iter().enumerate().rev() {
+                    if let Some(x) = *current {
+                        self.assign(self.order[depth], x, false);
+                    }
+                }
+                return;
             }
         }
-        false
     }
 }
 
@@ -578,7 +607,7 @@ fn run_matcher(
         limit,
         results: Vec::new(),
     };
-    m.search(0);
+    m.search();
     m.results
 }
 
