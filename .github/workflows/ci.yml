@@ -203,7 +203,7 @@ jobs:
         run: |
           uv pip install --system --resolution lowest-direct -r pyproject.toml
           uv pip install --system --no-deps dist/*.whl
-          uv pip install --system pytest pytest-xdist hypothesis networkx igraph numpy scipy pandas ipython
+          uv pip install --system pytest pytest-xdist hypothesis networkx igraph numpy scipy pandas pyarrow ipython
           python -m pip list
 
       - name: Run the tests
