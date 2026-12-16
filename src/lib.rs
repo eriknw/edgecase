@@ -9,6 +9,7 @@ pub mod algorithms;
 pub mod cypher;
 pub mod graph;
 pub mod layout;
+mod matrix_market;
 pub mod retrieval;
 pub mod scene;
 pub mod temporal;
