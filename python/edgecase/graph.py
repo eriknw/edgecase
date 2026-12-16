@@ -97238,8 +97238,9 @@ class Graph:
         ------
         ValueError
             If fewer than 2 terminal nodes are provided, if any terminal node doesn't exist in the
-            graph, if the terminal nodes are not all connected, or if `weight_attr=` names an
-            attribute that an edge lacks or holds as a non-number.
+            graph, if the terminal nodes are not all connected, if the edge weights make a
+            negative cycle (on an undirected graph, any negative edge does), or if `weight_attr=`
+            names an attribute that an edge lacks or holds as a non-number.
 
         Technical Notes
         ---------------
@@ -97396,8 +97397,9 @@ class Graph:
         ------
         ValueError
             If the graph is not directed, `terminal_nodes=` is empty, the root or a terminal is not
-            found, a terminal is not reachable from the root, or `weight_attr=` names an attribute
-            that an edge lacks or holds as a non-number.
+            found, a terminal is not reachable from the root, the edge weights make a negative
+            cycle, or `weight_attr=` names an attribute that an edge lacks or holds as a
+            non-number.
 
         See Also
         --------
@@ -97502,8 +97504,9 @@ class Graph:
         Raises
         ------
         ValueError
-            If any prize node doesn't exist in the graph, or `weight_attr=` names an attribute that
-            an edge lacks or holds as a non-number.
+            If any prize node doesn't exist in the graph, the edge weights make a negative cycle
+            (on an undirected graph, any negative edge does), or `weight_attr=` names an attribute
+            that an edge lacks or holds as a non-number.
 
         See Also
         --------
