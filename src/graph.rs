@@ -259,6 +259,84 @@ impl UnionFind {
     }
 }
 
+/// Unit-capacity max flow on nodes `0..n`, set up once for many flows over the same graph.
+/// Each edge is a pair of arcs `2k` and `2k + 1`, so `arc ^ 1` is the reverse of `arc`.
+struct UnitFlow {
+    arcs_at: Vec<Vec<usize>>,
+    head: Vec<usize>,
+    capacity: Vec<u32>,
+    residual: Vec<u32>,
+    // The arc each node was reached by, in the search that last reached it (`seen`)
+    via: Vec<usize>,
+    seen: Vec<usize>,
+    stamp: usize,
+    queue: std::collections::VecDeque<usize>,
+}
+
+impl UnitFlow {
+    fn new(n: usize) -> Self {
+        UnitFlow {
+            arcs_at: vec![Vec::new(); n],
+            head: Vec::new(),
+            capacity: Vec::new(),
+            residual: Vec::new(),
+            via: vec![0; n],
+            seen: vec![0; n],
+            stamp: 0,
+            queue: std::collections::VecDeque::new(),
+        }
+    }
+
+    /// Add an edge from `a` to `b` with capacity 1, usable both ways if `both_ways`
+    fn add_edge(&mut self, a: usize, b: usize, both_ways: bool) {
+        for (from, to, cap) in [(a, b, 1), (b, a, u32::from(both_ways))] {
+            self.arcs_at[from].push(self.head.len());
+            self.head.push(to);
+            self.capacity.push(cap);
+        }
+    }
+
+    /// The max flow from `source` to `sink`, or `limit` if the max flow is at least that
+    fn up_to(&mut self, source: usize, sink: usize, limit: usize) -> usize {
+        self.residual.clone_from(&self.capacity);
+        let mut flow = 0;
+        while flow < limit && self.augment(source, sink) {
+            flow += 1;
+        }
+        flow
+    }
+
+    /// Push one unit along a shortest path with capacity left, if there is one
+    fn augment(&mut self, source: usize, sink: usize) -> bool {
+        self.stamp += 1;
+        self.seen[source] = self.stamp;
+        self.queue.clear();
+        self.queue.push_back(source);
+        while let Some(node) = self.queue.pop_front() {
+            for &arc in &self.arcs_at[node] {
+                let next = self.head[arc];
+                if self.residual[arc] == 0 || self.seen[next] == self.stamp {
+                    continue;
+                }
+                self.seen[next] = self.stamp;
+                self.via[next] = arc;
+                if next == sink {
+                    let mut at = sink;
+                    while at != source {
+                        let arc = self.via[at];
+                        self.residual[arc] -= 1;
+                        self.residual[arc ^ 1] += 1;
+                        at = self.head[arc ^ 1];
+                    }
+                    return true;
+                }
+                self.queue.push_back(next);
+            }
+        }
+        false
+    }
+}
+
 /// Main graph structure
 #[pyclass]
 pub struct Graph {
@@ -285,6 +363,9 @@ pub struct Graph {
     // Lazily built lookup tables over `edges` (see `EdgeIndex`); reset whenever edges are
     // removed or edited, and extended in place when edges are added
     edge_index: std::sync::OnceLock<EdgeIndex>,
+    // Lookups by edge ID that scanned `edges` since the index was last reset (see
+    // `edge_position()`)
+    edge_scans: std::sync::atomic::AtomicU32,
 }
 
 /// O(1) lookups over `Graph::edges`, built on first use.
@@ -531,17 +612,26 @@ impl Graph {
 
     /// The position of an edge in `edges`, from the edge index if it's built and by a scan if
     /// not: building the index costs far more than one scan, and a lookup between two deletions
-    /// (as in a loop deleting edges by ID) would only build it to throw it away again
+    /// (as in a loop deleting edges by ID) would only build it to throw it away again. Once a
+    /// few lookups in a row have scanned with no edit between them, though, the index is built,
+    /// so a loop of lookups (one per edge, say) stays linear rather than quadratic.
     fn edge_position(&self, edge_id: u64) -> Option<usize> {
-        match self.edge_index.get() {
-            Some(index) => index.position_by_id.get(&edge_id).copied(),
-            None => self.edges.iter().position(|e| e.id == edge_id),
+        const SCANS_BEFORE_INDEXING: u32 = 8;
+        if self.edge_index.get().is_none() {
+            let scans = self
+                .edge_scans
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if scans < SCANS_BEFORE_INDEXING {
+                return self.edges.iter().position(|e| e.id == edge_id);
+            }
         }
+        self.edge_index().position_by_id.get(&edge_id).copied()
     }
 
     /// Drop the edge lookup index after edges are removed or edited
     fn invalidate_edge_index(&mut self) {
         self.edge_index.take();
+        *self.edge_scans.get_mut() = 0;
     }
 
     /// Remove the edges with these IDs in one pass, O(m) however many there are. Each edge
@@ -660,6 +750,7 @@ impl Graph {
             node_creation_order: Vec::new(),
             edge_creation_order: Vec::new(),
             edge_index: std::sync::OnceLock::new(),
+            edge_scans: std::sync::atomic::AtomicU32::new(0),
         }
     }
 
@@ -1910,10 +2001,10 @@ impl Graph {
                         }
                     }
                     "in" => {
-                        // Incoming neighbors - need to search all edges
-                        for edge in &self.edges {
-                            if edge.target == node_id && !visited.contains(&edge.source) {
-                                next_level.insert(edge.source);
+                        // Incoming neighbors, from the edge index
+                        for &(_, source) in self.in_pairs(node_id) {
+                            if !visited.contains(&source) {
+                                next_level.insert(source);
                             }
                         }
                     }
@@ -1926,10 +2017,10 @@ impl Graph {
                                 }
                             }
                         }
-                        // Incoming neighbors from edge list
-                        for edge in &self.edges {
-                            if edge.target == node_id && !visited.contains(&edge.source) {
-                                next_level.insert(edge.source);
+                        // Incoming neighbors, from the edge index
+                        for &(_, source) in self.in_pairs(node_id) {
+                            if !visited.contains(&source) {
+                                next_level.insert(source);
                             }
                         }
                     }
@@ -2545,10 +2636,9 @@ impl Graph {
 
             // For directed graphs, also check reverse edges (weak connectivity)
             if self.directed {
-                for edge in &self.edges {
-                    if edge.target == current && !visited.contains(&edge.source) {
-                        visited.insert(edge.source);
-                        queue.push(edge.source);
+                for &(_, source) in self.in_pairs(current) {
+                    if visited.insert(source) {
+                        queue.push(source);
                     }
                 }
             }
@@ -2566,47 +2656,7 @@ impl Graph {
             ));
         }
 
-        let n = self.num_nodes();
-        // Use DFS with coloring: white (unvisited), gray (visiting), black (visited)
-        let mut color: FxHashMap<u64, u8> =
-            FxHashMap::with_capacity_and_hasher(n, Default::default());
-        for &node_id in self.nodes.keys() {
-            color.insert(node_id, 0); // white
-        }
-
-        fn has_cycle(
-            node: u64,
-            color: &mut FxHashMap<u64, u8>,
-            adj_list: &FxHashMap<u64, Vec<u64>>,
-        ) -> bool {
-            color.insert(node, 1); // gray
-
-            if let Some(neighbors) = adj_list.get(&node) {
-                for &neighbor in neighbors {
-                    let neighbor_color = *color.get(&neighbor).unwrap_or(&0);
-                    if neighbor_color == 1 {
-                        // Back edge found - cycle detected
-                        return true;
-                    }
-                    if neighbor_color == 0 && has_cycle(neighbor, color, adj_list) {
-                        return true;
-                    }
-                }
-            }
-
-            color.insert(node, 2); // black
-            false
-        }
-
-        for &node_id in self.nodes.keys() {
-            if *color.get(&node_id).unwrap() == 0
-                && has_cycle(node_id, &mut color, &self.adjacency_list)
-            {
-                return Ok(false);
-            }
-        }
-
-        Ok(true)
+        Ok(!crate::algorithms::cycles::has_directed_cycle(self))
     }
 
     /// Check if graph is simple (no self-loops or multi-edges)
@@ -2790,81 +2840,66 @@ impl Graph {
             return Ok(Vec::new());
         }
 
-        let mut visited = FxHashSet::with_capacity_and_hasher(n, Default::default());
-        let mut disc = FxHashMap::with_capacity_and_hasher(n, Default::default()); // Discovery time
-        let mut low = FxHashMap::with_capacity_and_hasher(n, Default::default()); // Lowest reachable ancestor
-        let mut parent: FxHashMap<u64, Option<u64>> =
+        let adj_list = &self.adjacency_list;
+        let neighbors = |node: u64| adj_list.get(&node).map_or(&[][..], Vec::as_slice);
+        // Discovery time, and the lowest discovery time reachable from each node's subtree
+        let mut disc: FxHashMap<u64, usize> =
+            FxHashMap::with_capacity_and_hasher(n, Default::default());
+        let mut low: FxHashMap<u64, usize> =
             FxHashMap::with_capacity_and_hasher(n, Default::default());
         let mut ap = FxHashSet::with_capacity_and_hasher(n, Default::default()); // Articulation points
         let mut time = 0usize;
 
-        // DFS helper function
-        #[allow(clippy::too_many_arguments)] // recursive Tarjan DFS threading its state
-        fn dfs_ap(
-            node: u64,
-            visited: &mut FxHashSet<u64>,
-            disc: &mut FxHashMap<u64, usize>,
-            low: &mut FxHashMap<u64, usize>,
-            parent: &mut FxHashMap<u64, Option<u64>>,
-            ap: &mut FxHashSet<u64>,
-            time: &mut usize,
-            adj_list: &FxHashMap<u64, Vec<u64>>,
-        ) {
-            let mut children = 0;
-            visited.insert(node);
-            *time += 1;
-            disc.insert(node, *time);
-            low.insert(node, *time);
-
-            if let Some(neighbors) = adj_list.get(&node) {
-                for &neighbor in neighbors {
-                    if !visited.contains(&neighbor) {
-                        children += 1;
-                        parent.insert(neighbor, Some(node));
-                        dfs_ap(neighbor, visited, disc, low, parent, ap, time, adj_list);
-
-                        // Check if subtree rooted at neighbor has connection back to ancestors
-                        low.insert(
-                            node,
-                            (*low.get(&node).unwrap()).min(*low.get(&neighbor).unwrap()),
-                        );
-
-                        // If node is root and has 2+ children, it's an AP
-                        if parent.get(&node).unwrap().is_none() && children > 1 {
-                            ap.insert(node);
+        // Run DFS from each unvisited node (handles disconnected components). The DFS keeps
+        // its path on the heap (node, parent, neighbors not yet looked at), so a path of
+        // millions of nodes can't overflow the stack.
+        for &start_node in self.nodes.keys() {
+            if disc.contains_key(&start_node) {
+                continue;
+            }
+            time += 1;
+            disc.insert(start_node, time);
+            low.insert(start_node, time);
+            let mut root_children = 0;
+            let mut path: Vec<(u64, Option<u64>, &[u64])> =
+                vec![(start_node, None, neighbors(start_node))];
+            while let Some((node, parent, rest)) = path.last_mut() {
+                let (node, parent) = (*node, *parent);
+                match rest.split_first() {
+                    Some((&neighbor, tail)) => {
+                        *rest = tail;
+                        if let Some(&d) = disc.get(&neighbor) {
+                            if Some(neighbor) != parent {
+                                // Update low value for back edge
+                                let l = low.get_mut(&node).unwrap();
+                                *l = (*l).min(d);
+                            }
+                        } else {
+                            time += 1;
+                            disc.insert(neighbor, time);
+                            low.insert(neighbor, time);
+                            path.push((neighbor, Some(node), neighbors(neighbor)));
                         }
-
-                        // If node is not root and low[neighbor] >= disc[node], it's an AP
-                        if parent.get(&node).unwrap().is_some()
-                            && *low.get(&neighbor).unwrap() >= *disc.get(&node).unwrap()
-                        {
-                            ap.insert(node);
+                    }
+                    None => {
+                        path.pop();
+                        let Some(parent) = parent else { continue };
+                        // Check if subtree rooted at node has connection back to ancestors
+                        let node_low = low[&node];
+                        let l = low.get_mut(&parent).unwrap();
+                        *l = (*l).min(node_low);
+                        if path.len() == 1 {
+                            root_children += 1;
+                        } else if node_low >= disc[&parent] {
+                            // If parent is not root and low[node] >= disc[parent], it's an AP
+                            ap.insert(parent);
                         }
-                    } else if Some(neighbor) != *parent.get(&node).unwrap() {
-                        // Update low value for back edge
-                        low.insert(
-                            node,
-                            (*low.get(&node).unwrap()).min(*disc.get(&neighbor).unwrap()),
-                        );
                     }
                 }
             }
-        }
-
-        // Run DFS from each unvisited node (handles disconnected components)
-        for &start_node in self.nodes.keys() {
-            if !visited.contains(&start_node) {
-                parent.insert(start_node, None);
-                dfs_ap(
-                    start_node,
-                    &mut visited,
-                    &mut disc,
-                    &mut low,
-                    &mut parent,
-                    &mut ap,
-                    &mut time,
-                    &self.adjacency_list,
-                );
+            // If the root has 2+ children, it's an AP
+            if root_children > 1 {
+                ap.insert(start_node);
             }
         }
 
@@ -3612,36 +3647,8 @@ impl Graph {
         let (flow_source, flow_sink) = (source * 2 + 1, target * 2);
 
         // Run max-flow from source to target on transformed graph
-        let mut residual = capacity.clone();
-        let mut max_flow = 0;
-
-        loop {
-            // Find augmenting path using BFS
-            let path = self.bfs_augmenting_path_custom(flow_source, flow_sink, &residual);
-
-            if path.is_empty() {
-                break;
-            }
-
-            // Find minimum capacity along the path
-            let mut path_flow = usize::MAX;
-            for i in 0..path.len() - 1 {
-                let edge_key = (path[i], path[i + 1]);
-                let cap = residual.get(&edge_key).copied().unwrap_or(0);
-                path_flow = path_flow.min(cap);
-            }
-
-            // Update residual capacities
-            for i in 0..path.len() - 1 {
-                let forward_key = (path[i], path[i + 1]);
-                let backward_key = (path[i + 1], path[i]);
-
-                *residual.entry(forward_key).or_insert(0) -= path_flow;
-                *residual.entry(backward_key).or_insert(0) += path_flow;
-            }
-
-            max_flow += path_flow;
-        }
+        let mut residual = capacity;
+        let (max_flow, _) = Self::saturate(flow_source, flow_sink, &mut residual);
 
         Ok(max_flow)
     }
@@ -4129,42 +4136,9 @@ impl Graph {
             }
         }
 
-        // Initialize residual capacity = capacity
-        let mut residual = capacity.clone();
-
         // Ford-Fulkerson with BFS (Edmonds-Karp algorithm)
-        let mut max_flow = 0;
-
-        loop {
-            // Find augmenting path using BFS
-            let path = self.bfs_augmenting_path(source, sink, &residual);
-
-            if path.is_empty() {
-                break; // No more augmenting paths
-            }
-
-            // Find minimum capacity along the path
-            let mut path_flow = usize::MAX;
-            for i in 0..path.len() - 1 {
-                let edge_key = (path[i], path[i + 1]);
-                let cap = residual.get(&edge_key).copied().unwrap_or(0);
-                path_flow = path_flow.min(cap);
-            }
-
-            // Update residual capacities
-            for i in 0..path.len() - 1 {
-                let forward_key = (path[i], path[i + 1]);
-                let backward_key = (path[i + 1], path[i]);
-
-                // Decrease forward capacity
-                *residual.entry(forward_key).or_insert(0) -= path_flow;
-
-                // Increase backward capacity (for flow reversal)
-                *residual.entry(backward_key).or_insert(0) += path_flow;
-            }
-
-            max_flow += path_flow;
-        }
+        let mut residual = capacity;
+        let (max_flow, _) = Self::saturate(source, sink, &mut residual);
 
         Ok(max_flow)
     }
@@ -4216,45 +4190,11 @@ impl Graph {
         }
 
         // Run max flow algorithm
-        let mut residual = capacity.clone();
-
-        loop {
-            let path = self.bfs_augmenting_path(source, sink, &residual);
-            if path.is_empty() {
-                break;
-            }
-
-            let mut path_flow = usize::MAX;
-            for i in 0..path.len() - 1 {
-                let edge_key = (path[i], path[i + 1]);
-                let cap = residual.get(&edge_key).copied().unwrap_or(0);
-                path_flow = path_flow.min(cap);
-            }
-
-            for i in 0..path.len() - 1 {
-                let forward_key = (path[i], path[i + 1]);
-                let backward_key = (path[i + 1], path[i]);
-                *residual.entry(forward_key).or_insert(0) -= path_flow;
-                *residual.entry(backward_key).or_insert(0) += path_flow;
-            }
-        }
+        let mut residual = capacity;
+        let (_, nbrs) = Self::saturate(source, sink, &mut residual);
 
         // Find reachable nodes from source in residual graph
-        let mut reachable = FxHashSet::default();
-        let mut queue = std::collections::VecDeque::new();
-        queue.push_back(source);
-        reachable.insert(source);
-
-        while let Some(current) = queue.pop_front() {
-            for &other_node in self.nodes.keys() {
-                let edge_key = (current, other_node);
-                let cap = residual.get(&edge_key).copied().unwrap_or(0);
-                if cap > 0 && !reachable.contains(&other_node) {
-                    reachable.insert(other_node);
-                    queue.push_back(other_node);
-                }
-            }
-        }
+        let reachable = Self::residual_reachable(source, &residual, &nbrs);
 
         // Find cut edges: edges from reachable to non-reachable nodes
         let result = PySet::empty(py)?;
@@ -4359,50 +4299,11 @@ impl Graph {
         let source_transformed = source + offset * 2;
         let sink_transformed = sink + offset;
 
-        let mut residual = capacity.clone();
-
-        loop {
-            let path =
-                self.bfs_augmenting_path_custom(source_transformed, sink_transformed, &residual);
-            if path.is_empty() {
-                break;
-            }
-
-            let mut path_flow = usize::MAX;
-            for i in 0..path.len() - 1 {
-                let edge_key = (path[i], path[i + 1]);
-                let cap = residual.get(&edge_key).copied().unwrap_or(0);
-                path_flow = path_flow.min(cap);
-            }
-
-            for i in 0..path.len() - 1 {
-                let forward_key = (path[i], path[i + 1]);
-                let backward_key = (path[i + 1], path[i]);
-                *residual.entry(forward_key).or_insert(0) -= path_flow;
-                *residual.entry(backward_key).or_insert(0) += path_flow;
-            }
-        }
+        let mut residual = capacity;
+        let (_, nbrs) = Self::saturate(source_transformed, sink_transformed, &mut residual);
 
         // Find reachable nodes from source in residual graph
-        let mut reachable = FxHashSet::default();
-        let mut queue = std::collections::VecDeque::new();
-        queue.push_back(source_transformed);
-        reachable.insert(source_transformed);
-
-        while let Some(current) = queue.pop_front() {
-            for (&_from, &to, &_cap) in residual.iter().filter_map(|(k, v)| {
-                if k.0 == current && *v > 0 {
-                    Some((&k.0, &k.1, v))
-                } else {
-                    None
-                }
-            }) {
-                if !reachable.contains(&to) {
-                    reachable.insert(to);
-                    queue.push_back(to);
-                }
-            }
-        }
+        let reachable = Self::residual_reachable(source_transformed, &residual, &nbrs);
 
         // Find nodes whose internal edge was saturated (in reachable but out not reachable)
         let result = PySet::empty(py)?;
@@ -4425,71 +4326,77 @@ impl Graph {
 
     /// Compute edge connectivity (minimum edge cut)
     ///
-    /// Returns the minimum number of edges whose removal disconnects the graph.
-    /// For undirected graphs, this is computed as the minimum over all pairs of nodes.
-    /// For directed graphs, uses a similar approach but respects edge directions.
+    /// Returns the minimum number of edges whose removal disconnects the graph, or for a
+    /// directed graph leaves it not strongly connected. Self-loops are never in a cut.
+    ///
+    /// Any smallest cut separates a fixed node `s` from some other node `v`, so this is the
+    /// minimum over every `v` of the max-flow from `s` to `v` (and from `v` to `s`, when
+    /// directed). `s` is a node with the fewest edges, which bounds the answer, and each flow
+    /// stops once it reaches the smallest cut found so far. Disconnected graphs (0) and graphs
+    /// with a bridge (1) are found first, in linear time.
     pub fn edge_connectivity(&self) -> PyResult<usize> {
-        let n = self.num_nodes();
-
-        if n == 0 {
+        if self.num_nodes() < 2 {
             return Ok(0);
         }
-
-        if n == 1 {
-            return Ok(0);
-        }
-
-        // If disconnected, edge connectivity is 0
-        if !self.is_connected() {
-            return Ok(0);
-        }
-
-        // Optimization: edge connectivity <= min_degree
-        let min_degree = self
-            .nodes
-            .keys()
-            .map(|&id| self.degree(id))
-            .min()
-            .unwrap_or(0);
-
-        if min_degree == 0 {
-            return Ok(0);
-        }
-
-        if min_degree == 1 {
-            return Ok(1);
-        }
-
-        // For small graphs, check all pairs
-        // For larger graphs, use heuristic: check min_degree + 1 random pairs
-        let mut min_cut = usize::MAX;
-
-        // Strategy: compute min-cut from node with minimum degree to several other nodes
-        // This is much faster than checking all pairs and usually finds the minimum
-        let nodes: Vec<u64> = Vec::from_iter(self.nodes.keys().copied());
-
-        if let Some(&source) = nodes.iter().min_by_key(|&&id| self.degree(id)) {
-            // Check cuts to several other nodes
-            let check_count = (nodes.len()).min(10); // Check up to 10 other nodes
-
-            for &target in nodes.iter().take(check_count) {
-                if target != source {
-                    let cut = self.get_min_cut_between(source, target)?;
-                    min_cut = min_cut.min(cut);
-
-                    // Early termination
-                    if min_cut == 1 {
-                        return Ok(1);
-                    }
-                }
+        if self.directed {
+            if !self.is_strongly_connected()? {
+                return Ok(0);
+            }
+        } else {
+            if !self.is_connected() {
+                return Ok(0);
+            }
+            if crate::algorithms::bridges::has_bridges(self)? {
+                return Ok(1);
             }
         }
 
-        if min_cut == usize::MAX {
-            return Ok(0);
+        let mut nodes = self.get_node_ids();
+        nodes.sort_unstable();
+        let index: FxHashMap<u64, usize> =
+            nodes.iter().enumerate().map(|(i, &id)| (id, i)).collect();
+        let mut flows = UnitFlow::new(nodes.len());
+        let (mut out_edges, mut in_edges) = (vec![0; nodes.len()], vec![0; nodes.len()]);
+        for edge in self.edges.iter().filter(|e| e.source != e.target) {
+            if let (Some(&a), Some(&b)) = (index.get(&edge.source), index.get(&edge.target)) {
+                flows.add_edge(a, b, !self.directed);
+                out_edges[a] += 1;
+                in_edges[b] += 1;
+            }
         }
 
-        Ok(min_cut)
+        // Removing every edge out of (or into) a node cuts it off, which bounds the answer
+        let edges_at = |i: usize| {
+            if self.directed {
+                out_edges[i].min(in_edges[i])
+            } else {
+                out_edges[i] + in_edges[i]
+            }
+        };
+        let Some(source) = (0..nodes.len()).min_by_key(|&i| edges_at(i)) else {
+            return Ok(0);
+        };
+        // Connected and bridgeless (or strongly connected) rules out anything below this
+        let floor = if self.directed { 1 } else { 2 };
+        let mut best = edges_at(source);
+        if best <= floor {
+            return Ok(best);
+        }
+
+        for other in (0..nodes.len()).filter(|&i| i != source) {
+            let directions: &[(usize, usize)] = if self.directed {
+                &[(source, other), (other, source)]
+            } else {
+                &[(source, other)]
+            };
+            for &(from, to) in directions {
+                best = best.min(flows.up_to(from, to, best));
+                if best == floor {
+                    return Ok(best);
+                }
+            }
+        }
+        Ok(best)
     }
 
     /// Perform a random walk on the graph
@@ -4553,6 +4460,21 @@ impl Graph {
         let mut path = vec![start_id];
         let mut current = start_id;
 
+        // node -> the nodes with an edge into it, each once, in adjacency-list order (built once
+        // here rather than by scanning every adjacency list at each step)
+        let mut incoming: FxHashMap<u64, Vec<u64>> = FxHashMap::default();
+        if mode != "out" {
+            for (&node, neighbors) in &self.adjacency_list {
+                for &neighbor in neighbors {
+                    let list = incoming.entry(neighbor).or_default();
+                    if list.last() != Some(&node) {
+                        list.push(node);
+                    }
+                }
+            }
+        }
+        let incoming_of = |node: u64| incoming.get(&node).map_or(&[][..], Vec::as_slice);
+
         for _ in 0..steps {
             // Get neighbors based on mode
             let neighbors = match mode {
@@ -4564,16 +4486,8 @@ impl Graph {
                         Vec::new()
                     }
                 }
-                "in" => {
-                    // Follow incoming edges (reverse direction)
-                    let mut in_neighbors = Vec::new();
-                    for (&node, neighbors) in &self.adjacency_list {
-                        if neighbors.contains(&current) {
-                            in_neighbors.push(node);
-                        }
-                    }
-                    in_neighbors
-                }
+                // Follow incoming edges (reverse direction)
+                "in" => incoming_of(current).to_vec(),
                 "all" => {
                     // Follow edges in both directions (ignore direction)
                     let mut all_neighbors = FxHashSet::default();
@@ -4583,11 +4497,10 @@ impl Graph {
                         all_neighbors.extend(neighbors);
                     }
 
-                    // Incoming
-                    for (&node, neighbors) in &self.adjacency_list {
-                        if neighbors.contains(&current) {
-                            all_neighbors.insert(node);
-                        }
+                    // Incoming, one at a time (`extend()` would reserve room first, which can
+                    // change the set's iteration order and so the walk a seed gives)
+                    for &node in incoming_of(current) {
+                        all_neighbors.insert(node);
                     }
 
                     all_neighbors.into_iter().collect()
@@ -4657,38 +4570,39 @@ impl Graph {
         let mut edges_traversed = Vec::new();
         let mut current = start_id;
 
+        // The edges each step can take from each node, in edge order, built once here rather
+        // than by filtering every edge at each step. An undirected edge is stored once with an
+        // arbitrary orientation, so every mode follows any incident edge (otherwise "out" could
+        // only walk edges in their insertion direction).
+        let (from_source, from_target) = match mode {
+            "out" => (true, false),
+            "in" => (false, true),
+            "all" => (true, true),
+            _ => {
+                return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(format!(
+                    "Invalid mode: '{}'. Must be 'out', 'in', or 'all'",
+                    mode
+                )));
+            }
+        };
+        let (from_source, from_target) = if self.directed {
+            (from_source, from_target)
+        } else {
+            (true, true)
+        };
+        let mut edges_at: FxHashMap<u64, Vec<&Edge>> = FxHashMap::default();
+        for e in &self.edges {
+            if from_source {
+                edges_at.entry(e.source).or_default().push(e);
+            }
+            // a self-loop is listed once
+            if from_target && !(from_source && e.source == e.target) {
+                edges_at.entry(e.target).or_default().push(e);
+            }
+        }
+
         for _ in 0..steps {
-            // Get available edges based on mode. An undirected edge is stored once
-            // with an arbitrary orientation, so every mode follows any incident edge
-            // (otherwise "out" could only walk edges in their insertion direction).
-            let available_edges: Vec<&Edge> = match mode {
-                "out" | "in" | "all" if !self.directed => self
-                    .edges
-                    .iter()
-                    .filter(|e| e.source == current || e.target == current)
-                    .collect(),
-                "out" => {
-                    // Outgoing edges from current
-                    self.edges.iter().filter(|e| e.source == current).collect()
-                }
-                "in" => {
-                    // Incoming edges to current (traverse backwards)
-                    self.edges.iter().filter(|e| e.target == current).collect()
-                }
-                "all" => {
-                    // All edges connected to current
-                    self.edges
-                        .iter()
-                        .filter(|e| e.source == current || e.target == current)
-                        .collect()
-                }
-                _ => {
-                    return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(format!(
-                        "Invalid mode: '{}'. Must be 'out', 'in', or 'all'",
-                        mode
-                    )));
-                }
-            };
+            let available_edges = edges_at.get(&current).map_or(&[][..], Vec::as_slice);
 
             if available_edges.is_empty() {
                 // Stuck! Handle according to stuck parameter
@@ -6419,12 +6333,10 @@ impl Graph {
                 }
             }
         } else {
-            // For directed graphs, only get outward neighbors (successors)
+            // For directed graphs, only get outward neighbors (successors), in edge order
             for node_id in current_selection {
-                for edge in &self.edges {
-                    if edge.source == node_id {
-                        new_selection.insert(edge.target);
-                    }
+                for &(_, target) in self.out_pairs(node_id) {
+                    new_selection.insert(target);
                 }
             }
         }
@@ -6459,12 +6371,10 @@ impl Graph {
                 }
             }
         } else {
-            // For directed graphs, only get inward neighbors (predecessors)
+            // For directed graphs, only get inward neighbors (predecessors), in edge order
             for node_id in current_selection {
-                for edge in &self.edges {
-                    if edge.target == node_id {
-                        new_selection.insert(edge.source);
-                    }
+                for &(_, source) in self.in_pairs(node_id) {
+                    new_selection.insert(source);
                 }
             }
         }
@@ -6496,12 +6406,10 @@ impl Graph {
                 new_selection.extend(neighbors.iter().copied());
             }
 
-            // For directed graphs, also get predecessors
+            // For directed graphs, also get predecessors, in edge order
             if self.directed {
-                for edge in &self.edges {
-                    if edge.target == node_id {
-                        new_selection.insert(edge.source);
-                    }
+                for &(_, source) in self.in_pairs(node_id) {
+                    new_selection.insert(source);
                 }
             }
         }
@@ -6852,6 +6760,15 @@ impl Graph {
         let mut seen_pairs =
             FxHashSet::with_capacity_and_hasher(estimated_pairs, Default::default());
 
+        // Edge IDs by (source, target), in edge order, so each lookup below is a single probe
+        // rather than a scan of every edge
+        let mut by_pair: FxHashMap<(u64, u64), Vec<u64>> =
+            FxHashMap::with_capacity_and_hasher(m, Default::default());
+        for e in &self.edges {
+            by_pair.entry((e.source, e.target)).or_default().push(e.id);
+        }
+        let ids_from = |s: u64, t: u64| by_pair.get(&(s, t)).map_or(&[][..], Vec::as_slice);
+
         // For each edge, check if reverse edge exists
         for edge in &self.edges {
             let source = edge.source;
@@ -6869,35 +6786,21 @@ impl Graph {
                 (target, source)
             };
 
-            // Skip if we've already processed this pair
-            if seen_pairs.contains(&canonical) {
+            // Skip if we've already processed this pair (a pair with no reverse edge gives
+            // nothing however often it's seen)
+            if !seen_pairs.insert(canonical) {
                 continue;
             }
 
-            // Find all edges from source to target
-            let forward_edges: Vec<u64> = self
-                .edges
-                .iter()
-                .filter(|e| e.source == source && e.target == target)
-                .map(|e| e.id)
-                .collect();
-
-            // Find all edges from target to source (reverse)
-            let reverse_edges: Vec<u64> = self
-                .edges
-                .iter()
-                .filter(|e| e.source == target && e.target == source)
-                .map(|e| e.id)
-                .collect();
+            // All edges from source to target, and from target to source (reverse)
+            let forward_edges = ids_from(source, target);
+            let reverse_edges = ids_from(target, source);
 
             // If both directions exist, they are mutual
             if !forward_edges.is_empty() && !reverse_edges.is_empty() {
-                // Mark this node pair as seen
-                seen_pairs.insert(canonical);
-
                 // Create pairs of mutual edges
-                for &fwd_id in &forward_edges {
-                    for &rev_id in &reverse_edges {
+                for &fwd_id in forward_edges {
+                    for &rev_id in reverse_edges {
                         let pair = if fwd_id < rev_id {
                             (fwd_id, rev_id)
                         } else {
@@ -8609,22 +8512,38 @@ impl Graph {
                 )));
             }
         }
-        let (source_id, target_id) = (&source, &target);
+        if source == target {
+            return Ok(vec![vec![source]]);
+        }
+        let neighbors = |node: u64| {
+            self.adjacency_list
+                .get(&node)
+                .map_or(&[][..], Vec::as_slice)
+        };
+        // A path of n nodes may be extended only if it has fewer than `cutoff` edges
+        let open = |path: &[u64]| cutoff.is_none_or(|max_edges| path.len() <= max_edges);
 
-        // Initialize visited set and result container
-        let mut visited = FxHashSet::default();
+        // DFS with backtracking. The current path and, for each node on it, the neighbors not
+        // yet tried live on the heap, so a path of millions of nodes can't overflow the stack.
         let mut paths = Vec::new();
-        let mut current_path = Vec::new();
-
-        // Start DFS
-        self.dfs_simple_paths(
-            *source_id,
-            *target_id,
-            &mut visited,
-            &mut current_path,
-            &mut paths,
-            cutoff,
-        );
+        let mut path = vec![source];
+        let mut visited = FxHashSet::from_iter([source]);
+        let mut pending: Vec<&[u64]> = vec![if open(&path) { neighbors(source) } else { &[] }];
+        while let Some(rest) = pending.last_mut() {
+            let Some((&next, tail)) = rest.split_first() else {
+                // Backtrack: remove the last node from the path and the visited set
+                pending.pop();
+                visited.remove(&path.pop().unwrap());
+                continue;
+            };
+            *rest = tail;
+            if next == target {
+                paths.push([&path[..], &[next]].concat());
+            } else if visited.insert(next) {
+                path.push(next);
+                pending.push(if open(&path) { neighbors(next) } else { &[] });
+            }
+        }
 
         Ok(paths)
     }
@@ -8864,6 +8783,7 @@ impl Graph {
             node_creation_order: Vec::new(),
             edge_creation_order: Vec::new(),
             edge_index: std::sync::OnceLock::new(),
+            edge_scans: std::sync::atomic::AtomicU32::new(0),
         }
     }
 
@@ -9026,6 +8946,64 @@ impl Graph {
         Ok(())
     }
 
+    /// Remove the edges with these IDs in one O(V + E) pass, leaving the graph as calling
+    /// `remove_edge_rust()` on each in turn would: every adjacency entry joining an edge's ends
+    /// goes, parallel edges' included (IDs that aren't edges are ignored)
+    pub(crate) fn remove_edges_rust(&mut self, ids: &FxHashSet<u64>) {
+        if ids.is_empty() {
+            return;
+        }
+        let mut dropped: FxHashMap<u64, FxHashSet<u64>> = FxHashMap::default();
+        let directed = self.directed;
+        let deleted_edge_ids = &mut self.deleted_edge_ids;
+        self.edges.retain(|e| {
+            if !ids.contains(&e.id) {
+                return true;
+            }
+            dropped.entry(e.source).or_default().insert(e.target);
+            if !directed {
+                dropped.entry(e.target).or_default().insert(e.source);
+            }
+            deleted_edge_ids.insert(e.id);
+            false
+        });
+        for (node_id, gone) in dropped {
+            if let Some(neighbors) = self.adjacency_list.get_mut(&node_id) {
+                neighbors.retain(|n| !gone.contains(n));
+            }
+        }
+        self.invalidate_edge_index();
+    }
+
+    /// Remove these nodes and their edges in one O(V + E) pass, leaving the graph as calling
+    /// `remove_node_rust()` on each in turn would (IDs that aren't nodes are ignored)
+    pub(crate) fn remove_nodes_rust(&mut self, ids: &FxHashSet<u64>) {
+        if ids.is_empty() {
+            return;
+        }
+        let deleted_edge_ids = &mut self.deleted_edge_ids;
+        self.edges.retain(|e| {
+            let incident = ids.contains(&e.source) || ids.contains(&e.target);
+            if incident {
+                deleted_edge_ids.insert(e.id);
+            }
+            !incident
+        });
+        for node_id in ids {
+            if let Some(node) = self.nodes.remove(node_id) {
+                if let Some(label) = &node.label {
+                    self.node_labels.remove(label);
+                }
+                self.adjacency_list.remove(node_id);
+                self.deleted_node_ids.insert(*node_id);
+            }
+        }
+        for neighbors in self.adjacency_list.values_mut() {
+            neighbors.retain(|n| !ids.contains(n));
+        }
+        self.invalidate_edge_index();
+    }
+
     /// Get degree of a node (public method for Rust code)
     pub fn degree_rust(&self, node_id: u64) -> usize {
         self.adjacency_list
@@ -9067,51 +9045,6 @@ impl Graph {
         } else {
             false
         }
-    }
-
-    /// Helper for all_simple_paths: DFS with backtracking
-    fn dfs_simple_paths(
-        &self,
-        current: u64,
-        target: u64,
-        visited: &mut FxHashSet<u64>,
-        current_path: &mut Vec<u64>,
-        paths: &mut Vec<Vec<u64>>,
-        cutoff: Option<usize>,
-    ) {
-        // Add current node to path and mark as visited
-        visited.insert(current);
-        current_path.push(current);
-
-        // Check if we've reached the target
-        if current == target {
-            paths.push(current_path.clone());
-        } else {
-            // Check cutoff (cutoff is number of edges, path length is nodes)
-            let can_continue = cutoff.is_none_or(|max_edges| current_path.len() <= max_edges);
-
-            if can_continue {
-                // Explore neighbors
-                if let Some(neighbors) = self.adjacency_list.get(&current) {
-                    for &neighbor in neighbors {
-                        if !visited.contains(&neighbor) {
-                            self.dfs_simple_paths(
-                                neighbor,
-                                target,
-                                visited,
-                                current_path,
-                                paths,
-                                cutoff,
-                            );
-                        }
-                    }
-                }
-            }
-        }
-
-        // Backtrack: remove current node from path and visited set
-        current_path.pop();
-        visited.remove(&current);
     }
 
     /// Generate all k-combinations of elements
@@ -9365,18 +9298,71 @@ impl Graph {
         Some(v)
     }
 
-    /// Helper: BFS to find augmenting path in residual graph (for min cut)
+    /// Each node's residual neighbors for a max-flow on `capacity`: the other end of every
+    /// capacity entry, either way round, since pushing flow along (a, b) opens (b, a)
+    fn residual_neighbors(capacity: &FxHashMap<(u64, u64), usize>) -> FxHashMap<u64, Vec<u64>> {
+        let mut nbrs: FxHashMap<u64, Vec<u64>> = FxHashMap::default();
+        for &(a, b) in capacity.keys() {
+            nbrs.entry(a).or_default().push(b);
+            nbrs.entry(b).or_default().push(a);
+        }
+        for list in nbrs.values_mut() {
+            list.sort_unstable();
+            list.dedup();
+        }
+        nbrs
+    }
+
+    /// Edmonds-Karp max flow from `source` to `sink` on `residual`, which starts as the
+    /// capacities and ends as the residual capacities. Returns the flow value and each node's
+    /// residual neighbors. The value, and the nodes `source` can still reach afterwards, are
+    /// the same whichever augmenting paths are taken.
+    fn saturate(
+        source: u64,
+        sink: u64,
+        residual: &mut FxHashMap<(u64, u64), usize>,
+    ) -> (usize, FxHashMap<u64, Vec<u64>>) {
+        let nbrs = Self::residual_neighbors(residual);
+        let mut max_flow = 0;
+        loop {
+            // Find augmenting path using BFS
+            let path = Self::bfs_augmenting_path(source, sink, residual, &nbrs);
+            if path.is_empty() {
+                break; // No more augmenting paths
+            }
+
+            // Find minimum capacity along the path
+            let mut path_flow = usize::MAX;
+            for i in 0..path.len() - 1 {
+                let edge_key = (path[i], path[i + 1]);
+                let cap = residual.get(&edge_key).copied().unwrap_or(0);
+                path_flow = path_flow.min(cap);
+            }
+
+            // Update residual capacities (decrease forward, increase backward for reversal)
+            for i in 0..path.len() - 1 {
+                let forward_key = (path[i], path[i + 1]);
+                let backward_key = (path[i + 1], path[i]);
+                *residual.entry(forward_key).or_insert(0) -= path_flow;
+                *residual.entry(backward_key).or_insert(0) += path_flow;
+            }
+
+            max_flow += path_flow;
+        }
+        (max_flow, nbrs)
+    }
+
+    /// Shortest augmenting path from `source` to `sink` (BFS over the residual neighbors with
+    /// capacity left), or an empty path when there is none
     fn bfs_augmenting_path(
-        &self,
         source: u64,
         sink: u64,
         residual: &FxHashMap<(u64, u64), usize>,
+        nbrs: &FxHashMap<u64, Vec<u64>>,
     ) -> Vec<u64> {
-        let n = self.num_nodes();
-        let mut visited = FxHashSet::with_capacity_and_hasher(n, Default::default());
-        let mut parent: FxHashMap<u64, u64> =
-            FxHashMap::with_capacity_and_hasher(n, Default::default());
-        let mut queue = std::collections::VecDeque::with_capacity(n);
+        let mut visited = FxHashSet::default();
+        let mut parent: FxHashMap<u64, u64> = FxHashMap::default();
+        let mut queue = std::collections::VecDeque::new();
 
         visited.insert(source);
         queue.push_back(source);
@@ -9397,12 +9383,9 @@ impl Graph {
             }
 
             // Explore neighbors with residual capacity > 0
-            for &other_node in self.nodes.keys() {
-                let edge_key = (current, other_node);
-                let capacity = residual.get(&edge_key).copied().unwrap_or(0);
-
-                if capacity > 0 && !visited.contains(&other_node) {
-                    visited.insert(other_node);
+            for &other_node in nbrs.get(&current).map_or(&[][..], Vec::as_slice) {
+                let capacity = residual.get(&(current, other_node)).copied().unwrap_or(0);
+                if capacity > 0 && visited.insert(other_node) {
                     parent.insert(other_node, current);
                     queue.push_back(other_node);
                 }
@@ -9412,57 +9395,25 @@ impl Graph {
         Vec::new() // No path found
     }
 
-    /// BFS for finding augmenting paths in transformed graph (for node connectivity)
-    /// Similar to bfs_augmenting_path but works with transformed node IDs
-    fn bfs_augmenting_path_custom(
-        &self,
+    /// The nodes `source` reaches over residual capacity left after `saturate()`
+    fn residual_reachable(
         source: u64,
-        sink: u64,
         residual: &FxHashMap<(u64, u64), usize>,
-    ) -> Vec<u64> {
-        let n = self.num_nodes();
-        let capacity = n * 2; // Transformed graph has split nodes
-        let mut visited = FxHashSet::with_capacity_and_hasher(capacity, Default::default());
-        let mut parent: FxHashMap<u64, u64> =
-            FxHashMap::with_capacity_and_hasher(capacity, Default::default());
-        let mut queue = std::collections::VecDeque::with_capacity(capacity);
-
-        visited.insert(source);
+        nbrs: &FxHashMap<u64, Vec<u64>>,
+    ) -> FxHashSet<u64> {
+        let mut reachable = FxHashSet::default();
+        let mut queue = std::collections::VecDeque::new();
         queue.push_back(source);
-
+        reachable.insert(source);
         while let Some(current) = queue.pop_front() {
-            if current == sink {
-                // Reconstruct path
-                let mut path = vec![current];
-                let mut node = current;
-
-                while let Some(&p) = parent.get(&node) {
-                    path.push(p);
-                    node = p;
-                }
-
-                path.reverse();
-                return path;
-            }
-
-            // Explore all possible outgoing edges with residual capacity > 0
-            // Check all possible transformed nodes
-            for (&from, &to, &_cap) in residual.iter().filter_map(|(k, v)| {
-                if k.0 == current && *v > 0 {
-                    Some((&k.0, &k.1, v))
-                } else {
-                    None
-                }
-            }) {
-                if !visited.contains(&to) {
-                    visited.insert(to);
-                    parent.insert(to, from);
-                    queue.push_back(to);
+            for &other_node in nbrs.get(&current).map_or(&[][..], Vec::as_slice) {
+                let cap = residual.get(&(current, other_node)).copied().unwrap_or(0);
+                if cap > 0 && reachable.insert(other_node) {
+                    queue.push_back(other_node);
                 }
             }
         }
-
-        Vec::new() // No path found
+        reachable
     }
 
     /// Helper for cohesive_blocks: the cohesive blocks of a connected subgraph
@@ -9844,10 +9795,11 @@ impl Graph {
         }
 
         // Run max flow to get residual graph
-        let residual = self.compute_residual_after_max_flow(source, target, &capacity);
+        let mut residual = capacity;
+        let (_, nbrs) = Self::saturate(source, target, &mut residual);
 
         // Find min-cut: nodes reachable from source in residual graph
-        let reachable_from_source = self.find_reachable_in_residual(source, &residual);
+        let reachable_from_source = Self::residual_reachable(source, &residual, &nbrs);
 
         // Min-cut nodes are those where v_in is reachable but v_out is not
         let mut cut_nodes = Vec::new();
@@ -9875,132 +9827,7 @@ impl Graph {
         capacity: &FxHashMap<(u64, u64), usize>,
     ) -> usize {
         let mut residual = capacity.clone();
-        let mut max_flow = 0;
-
-        loop {
-            let path = self.bfs_in_capacity_graph(source, sink, &residual);
-            if path.is_empty() {
-                break;
-            }
-
-            // Find bottleneck capacity
-            let mut flow = usize::MAX;
-            for i in 0..(path.len() - 1) {
-                let edge = (path[i], path[i + 1]);
-                flow = flow.min(*residual.get(&edge).unwrap_or(&0));
-            }
-
-            // Update residual graph
-            for i in 0..(path.len() - 1) {
-                let forward = (path[i], path[i + 1]);
-                let backward = (path[i + 1], path[i]);
-
-                *residual.entry(forward).or_insert(0) -= flow;
-                *residual.entry(backward).or_insert(0) += flow;
-            }
-
-            max_flow += flow;
-        }
-
-        max_flow
-    }
-
-    /// BFS to find augmenting path in capacity graph
-    fn bfs_in_capacity_graph(
-        &self,
-        source: u64,
-        sink: u64,
-        residual: &FxHashMap<(u64, u64), usize>,
-    ) -> Vec<u64> {
-        let mut visited = FxHashSet::default();
-        let mut parent: FxHashMap<u64, u64> = FxHashMap::default();
-        let mut queue = std::collections::VecDeque::new();
-
-        visited.insert(source);
-        queue.push_back(source);
-
-        while let Some(current) = queue.pop_front() {
-            if current == sink {
-                let mut path = vec![sink];
-                let mut node = sink;
-
-                while let Some(&p) = parent.get(&node) {
-                    path.push(p);
-                    node = p;
-                }
-
-                path.reverse();
-                return path;
-            }
-
-            // Check all possible edges in residual graph
-            for (&(from, to), &cap) in residual.iter() {
-                if from == current && cap > 0 && !visited.contains(&to) {
-                    visited.insert(to);
-                    parent.insert(to, from);
-                    queue.push_back(to);
-                }
-            }
-        }
-
-        Vec::new()
-    }
-
-    /// Compute residual graph after running max flow
-    fn compute_residual_after_max_flow(
-        &self,
-        source: u64,
-        sink: u64,
-        capacity: &FxHashMap<(u64, u64), usize>,
-    ) -> FxHashMap<(u64, u64), usize> {
-        let mut residual = capacity.clone();
-
-        loop {
-            let path = self.bfs_in_capacity_graph(source, sink, &residual);
-            if path.is_empty() {
-                break;
-            }
-
-            let mut flow = usize::MAX;
-            for i in 0..(path.len() - 1) {
-                let edge = (path[i], path[i + 1]);
-                flow = flow.min(*residual.get(&edge).unwrap_or(&0));
-            }
-
-            for i in 0..(path.len() - 1) {
-                let forward = (path[i], path[i + 1]);
-                let backward = (path[i + 1], path[i]);
-
-                *residual.entry(forward).or_insert(0) -= flow;
-                *residual.entry(backward).or_insert(0) += flow;
-            }
-        }
-
-        residual
-    }
-
-    /// Find all nodes reachable from source in residual graph
-    fn find_reachable_in_residual(
-        &self,
-        source: u64,
-        residual: &FxHashMap<(u64, u64), usize>,
-    ) -> FxHashSet<u64> {
-        let mut reachable = FxHashSet::default();
-        let mut queue = std::collections::VecDeque::new();
-
-        reachable.insert(source);
-        queue.push_back(source);
-
-        while let Some(current) = queue.pop_front() {
-            for (&(from, to), &cap) in residual.iter() {
-                if from == current && cap > 0 && !reachable.contains(&to) {
-                    reachable.insert(to);
-                    queue.push_back(to);
-                }
-            }
-        }
-
-        reachable
+        Self::saturate(source, sink, &mut residual).0
     }
 
     // ===== Walktrap Helper Methods =====
