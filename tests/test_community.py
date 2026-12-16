@@ -415,6 +415,17 @@ class TestMoreCommunityMethods:
         with pytest.raises(ValueError, match="exceed"):
             _two_groups().cmty_fluid(9)
 
+    def test_fluid_on_a_long_path(self):
+        # The fluids spread only a few hops a pass, so after 5 passes most of the path is
+        # unreached and joins the nearest community; each community is then a run of the path
+        n = 2_000
+        g = ec.Graph().add_path_graph(n)
+        fluid = g.cmty_fluid(2, max_iter=5, seed=1, return_dict=True)
+        assert len(fluid) == n
+        along = [fluid[i] for i in sorted(fluid)]
+        assert sorted(set(along)) == [0, 1]
+        assert sum(a != b for a, b in zip(along, along[1:])) == 1
+
     def test_levels(self):
         G = nx.connected_watts_strogatz_graph(300, 6, 0.05, seed=2)
         g = _from_nx(G)
