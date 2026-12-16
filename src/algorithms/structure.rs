@@ -45,23 +45,42 @@ pub fn k_core(graph: &Graph, k: usize) -> PyResult<Graph> {
         }
     }
 
-    // Iteratively remove nodes with degree < k
-    let mut changed = true;
-    while changed {
-        changed = false;
-        let mut nodes_to_remove = Vec::new();
-
-        for &node_id in core_graph.get_nodes().keys() {
-            if core_graph.degree_rust(node_id) < k {
-                nodes_to_remove.push(node_id);
-                changed = true;
-            }
-        }
-
-        for node_id in nodes_to_remove {
-            core_graph.remove_node_rust(node_id)?;
+    // Peel off nodes with degree < k (a degree is the length of the node's adjacency list, so
+    // its out-degree when directed) until none is left. Which order they go in doesn't change
+    // the result, so each removal only updates the degrees of the nodes that list it, and the
+    // nodes are then removed together.
+    let adj = core_graph.get_adjacency_list();
+    let mut degree: FxHashMap<u64, usize> = adj.iter().map(|(&v, nbrs)| (v, nbrs.len())).collect();
+    // node -> the nodes whose adjacency lists hold it, once per entry
+    let mut listed_by: FxHashMap<u64, Vec<u64>> = FxHashMap::default();
+    for (&v, nbrs) in adj {
+        for &u in nbrs {
+            listed_by.entry(u).or_default().push(v);
         }
     }
+    let mut removed: FxHashSet<u64> = FxHashSet::default();
+    let mut queue: Vec<u64> = Vec::new();
+    for &node_id in core_graph.get_nodes().keys() {
+        if degree.get(&node_id).copied().unwrap_or(0) < k {
+            removed.insert(node_id);
+            queue.push(node_id);
+        }
+    }
+    while let Some(node_id) = queue.pop() {
+        for &v in listed_by.get(&node_id).map_or(&[][..], Vec::as_slice) {
+            if removed.contains(&v) {
+                continue;
+            }
+            if let Some(d) = degree.get_mut(&v) {
+                *d -= 1;
+                if *d < k {
+                    removed.insert(v);
+                    queue.push(v);
+                }
+            }
+        }
+    }
+    core_graph.remove_nodes_rust(&removed);
 
     Ok(core_graph)
 }
@@ -160,31 +179,6 @@ pub fn k_crust(graph: &Graph, k: usize) -> PyResult<Graph> {
     Ok(crust_graph)
 }
 
-/// Count triangles containing a specific edge.
-///
-/// # Arguments
-/// * `graph` - The input graph
-/// * `source` - Source node of the edge
-/// * `target` - Target node of the edge
-///
-/// # Returns
-/// Number of triangles containing the edge (source, target)
-fn count_triangles_containing_edge(graph: &Graph, source: u64, target: u64) -> usize {
-    let source_neighbors: FxHashSet<u64> = graph
-        .get_adjacency_list()
-        .get(&source)
-        .map(|v| v.iter().copied().collect())
-        .unwrap_or_default();
-
-    let target_neighbors: FxHashSet<u64> = graph
-        .get_adjacency_list()
-        .get(&target)
-        .map(|v| v.iter().copied().collect())
-        .unwrap_or_default();
-
-    source_neighbors.intersection(&target_neighbors).count()
-}
-
 /// Compute the k-truss of the graph.
 ///
 /// The k-truss is the maximal subgraph where every edge is part of at least (k-2) triangles.
@@ -232,38 +226,87 @@ pub fn k_truss(graph: &Graph, k: usize) -> PyResult<Graph> {
         }
     }
 
-    // Iteratively remove edges with insufficient triangle support
-    let mut changed = true;
-    while changed {
-        changed = false;
-        let mut edges_to_remove = Vec::new();
-
-        for edge in truss_graph.get_edges_internal() {
-            let triangle_count =
-                count_triangles_containing_edge(&truss_graph, edge.source, edge.target);
-
-            if triangle_count < min_triangles {
-                edges_to_remove.push(edge.id);
-                changed = true;
+    // An edge's support is the number of nodes in both its ends' adjacency lists, so parallel
+    // edges (and, undirected, the two ways round) share it and are removed together. Peel off
+    // node pairs with support < k - 2 until none is left: supports only fall, so the order
+    // doesn't change the result, and each removal only updates the pairs at the end whose
+    // list loses the other
+    let directed = truss_graph.is_directed();
+    let key = |s: u64, t: u64| if directed || s <= t { (s, t) } else { (t, s) };
+    let mut nbrs: FxHashMap<u64, FxHashSet<u64>> = truss_graph
+        .get_adjacency_list()
+        .iter()
+        .map(|(&v, list)| (v, list.iter().copied().collect()))
+        .collect();
+    let empty = FxHashSet::default();
+    let mut support: FxHashMap<(u64, u64), usize> = FxHashMap::default();
+    let mut pairs_at: FxHashMap<u64, Vec<(u64, u64)>> = FxHashMap::default();
+    for edge in truss_graph.get_edges_internal() {
+        let pair = key(edge.source, edge.target);
+        if support.contains_key(&pair) {
+            continue;
+        }
+        let a = nbrs.get(&pair.0).unwrap_or(&empty);
+        let b = nbrs.get(&pair.1).unwrap_or(&empty);
+        let (small, large) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+        support.insert(pair, small.iter().filter(|v| large.contains(v)).count());
+        pairs_at.entry(pair.0).or_default().push(pair);
+        if pair.1 != pair.0 {
+            pairs_at.entry(pair.1).or_default().push(pair);
+        }
+    }
+    let mut doomed: FxHashSet<(u64, u64)> = FxHashSet::default();
+    let mut queue: Vec<(u64, u64)> = Vec::new();
+    for (&pair, &count) in &support {
+        if count < min_triangles {
+            doomed.insert(pair);
+            queue.push(pair);
+        }
+    }
+    while let Some((s, t)) = queue.pop() {
+        // (node whose list loses an entry, the entry)
+        let mut drops = vec![(s, t)];
+        if !directed && s != t {
+            drops.push((t, s));
+        }
+        for (node, gone) in drops {
+            for &pair in pairs_at.get(&node).map_or(&[][..], Vec::as_slice) {
+                if doomed.contains(&pair) {
+                    continue;
+                }
+                let other = if pair.0 == node { pair.1 } else { pair.0 };
+                if !nbrs.get(&other).is_some_and(|n| n.contains(&gone)) {
+                    continue;
+                }
+                if let Some(count) = support.get_mut(&pair) {
+                    *count -= 1;
+                    if *count < min_triangles {
+                        doomed.insert(pair);
+                        queue.push(pair);
+                    }
+                }
+            }
+            if let Some(n) = nbrs.get_mut(&node) {
+                n.remove(&gone);
             }
         }
-
-        for edge_id in edges_to_remove {
-            truss_graph.remove_edge_rust(edge_id)?;
-        }
     }
+    let edges_to_remove: FxHashSet<u64> = truss_graph
+        .get_edges_internal()
+        .iter()
+        .filter(|edge| doomed.contains(&key(edge.source, edge.target)))
+        .map(|edge| edge.id)
+        .collect();
+    truss_graph.remove_edges_rust(&edges_to_remove);
 
     // Remove isolated nodes (nodes with no edges)
-    let mut nodes_to_remove = Vec::new();
-    for &node_id in truss_graph.get_nodes().keys() {
-        if truss_graph.degree_rust(node_id) == 0 {
-            nodes_to_remove.push(node_id);
-        }
-    }
-
-    for node_id in nodes_to_remove {
-        truss_graph.remove_node_rust(node_id)?;
-    }
+    let nodes_to_remove: FxHashSet<u64> = truss_graph
+        .get_nodes()
+        .keys()
+        .copied()
+        .filter(|&node_id| truss_graph.degree_rust(node_id) == 0)
+        .collect();
+    truss_graph.remove_nodes_rust(&nodes_to_remove);
 
     Ok(truss_graph)
 }
