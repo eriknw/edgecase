@@ -1579,13 +1579,14 @@ class Graph:
 
     def _path_delta(self, paths: list[list[int]], **kw) -> StepDelta:
         """A StepDelta highlighting every node and edge on the given ID paths."""
-        nodes: list[str] = []
-        edges: list[tuple[str, str]] = []
+        # dicts as ordered sets: each node and edge once, in order of first appearance
+        nodes: dict[str, None] = {}
+        edges: dict[tuple[str, str], None] = {}
         for path in paths:
             labels = [self._node_label(n) for n in path]
-            nodes.extend(lb for lb in labels if lb not in nodes)
-            edges.extend(e for e in zip(labels, labels[1:]) if e not in edges)
-        return StepDelta(nodes_selected=nodes, edges_selected=edges, **kw)
+            nodes.update(dict.fromkeys(labels))
+            edges.update(dict.fromkeys(zip(labels, labels[1:])))
+        return StepDelta(nodes_selected=list(nodes), edges_selected=list(edges), **kw)
 
     def _store_node_result(
         self,
@@ -27273,12 +27274,11 @@ class Graph:
                 delta = StepDelta(node_groups=groups)
                 narration = f"Bipartite: sides of {len(sides[0])} and {len(sides[1])} nodes."
             else:
-                # Some cycle in any cycle basis is odd when the graph isn't bipartite
-                try:
-                    odd = [c for c in self.cycle_basis() if len(c) % 2]
-                except Exception:
-                    odd = []
-                cycle = min(odd, key=len) if odd else []
+                # An odd cycle witnesses it, on undirected graphs (on a directed one the cycle's
+                # edges could point either way)
+                from edgecase._core import odd_cycle
+
+                cycle = [] if self.is_directed() else odd_cycle(self._graph)
                 delta = self._path_delta([cycle + cycle[:1]]) if cycle else StepDelta()
                 narration = "Not bipartite" + (
                     f": odd cycle {'–'.join(self._node_label(n) for n in cycle)}." if cycle else "."
@@ -32338,16 +32338,16 @@ class Graph:
         - `"out"` (default): nodes reached by edges leaving the node (successors), read from the
           adjacency list in edge insertion order. For undirected graphs this already gives every
           neighbor, whichever way round each edge was added.
-        - `"in"`: nodes with an edge pointing into the node (predecessors), found by scanning the
-          edge list. Each predecessor is listed once.
+        - `"in"`: nodes with an edge pointing into the node (predecessors), in the order of their
+          first such edge. Each predecessor is listed once.
         - `"all"`: the `"out"` result followed by any predecessors not already in it.
 
         The `"out"` list has one entry per edge, so a node joined by parallel edges appears more
         than once, and a self-loop lists the node itself (twice in an undirected graph). Wrap the
         result in `set()` if you need distinct neighbors. In undirected graphs all three modes
-        return the same `"out"` list. On directed graphs `"in"` and `"all"` scan every edge, so they
-        are slower than `"out"` on large graphs; `get_predecessors()` and `get_successors()` are
-        dedicated alternatives for directed graphs. The current selection is ignored.
+        return the same `"out"` list. Every mode costs time proportional to the node's degree, not
+        to the size of the graph. `get_predecessors()` and `get_successors()` are dedicated
+        alternatives for directed graphs. The current selection is ignored.
 
         Parameters
         ----------
@@ -32448,11 +32448,12 @@ class Graph:
             neighbors.extend(self._graph.neighbors(node_id))
 
         if mode in ["in", "all"]:
-            # Incoming neighbors; find edges where this node is target
-            for edge_tuple in self._graph.edges():
-                # edge_tuple is (edge_id, source, target)
-                if edge_tuple[2] == node_id and edge_tuple[1] not in neighbors:
-                    neighbors.append(edge_tuple[1])
+            # Incoming neighbors, from the edges stored with this node as target
+            seen = set(neighbors)
+            for _, source in self._graph._incident_edges(node_id, "in"):
+                if source not in seen:
+                    seen.add(source)
+                    neighbors.append(source)
 
         return neighbors
 
@@ -53791,6 +53792,8 @@ class Graph:
         Each pass visits the nodes in random order; a node's score for community `c` is the sum
         of `c`'s density $1 / |c|$ over the node and its neighbors in `c`, and the node switches
         only if its current community is not among the (near-)best. Each pass costs $O(E)$.
+        On long, thin graphs a fluid spreads only a few hops a pass, so nodes that no fluid
+        reaches within `max_iter` passes join the community of the nearest node that one did.
         Follows NetworkX's `asyn_fluidc`; with a different random generator, the communities
         found for a given seed differ from NetworkX's.
 
@@ -61887,7 +61890,10 @@ class Graph:
         Edge direction is ignored when measuring components (they are weakly connected
         components), and degree counts every incident edge. Edge weights are ignored, so
         betweenness counts shortest paths by their number of edges. The graph itself is not
-        modified; removal is simulated on a copy of its structure.
+        modified; removal is simulated on a copy of its structure. The whole curve takes
+        near-linear time: the nodes are added back in reverse removal order, merging components
+        with union-find (as in Newman and Ziff's percolation algorithm), instead of counting
+        the components again after each removal.
 
         Parameters
         ----------
@@ -76717,8 +76723,8 @@ class Graph:
         paths = rust.multi_source_paths(self._graph, source_ids, cutoff)
 
         if self._recording_depth == 0:
-            order = list(dict.fromkeys(source_ids))
-            groups = {self._node_label(t): order.index(p[0]) for t, p in sorted(paths.items())}
+            order = {s: i for i, s in enumerate(dict.fromkeys(source_ids))}
+            groups = {self._node_label(t): order[p[0]] for t, p in sorted(paths.items())}
             tree = [p[-2:] for _, p in sorted(paths.items()) if len(p) >= 2]
             delta = self._path_delta(tree)
             delta.nodes_selected = []  # color nodes by catchment; highlight the tree edges
@@ -81074,10 +81080,10 @@ class Graph:
         - generating node sequences for embedding methods such as DeepWalk or Node2Vec
         - simulating diffusion, browsing, or foraging processes on a network
 
-        Time complexity: `O(steps)` with `O(degree)` neighbor lookups per step for `mode="out"`;
-        `"in"` and `"all"` scan the adjacency of every node at each step, so they cost `O(n)` per
-        step. A weighted walk first gathers every node's weighted neighbors in one pass over the
-        edges, then costs `O(degree)` per step in any mode.
+        Time complexity: `O(steps)` with `O(degree)` neighbor lookups per step for `mode="out"`.
+        `"in"` and `"all"` first gather every node's predecessors in one `O(n + m)` pass, then
+        cost `O(degree)` per step. A weighted walk likewise gathers every node's weighted
+        neighbors in one pass over the edges, then costs `O(degree)` per step in any mode.
 
         Parameters
         ----------
@@ -81284,8 +81290,8 @@ class Graph:
         - highlighting the route a walker took when drawing the graph
         - comparing several walks edge by edge
 
-        Time complexity: `O(steps * m)`, since each step scans the edge list for the edges
-        incident to the current node.
+        Time complexity: `O(m + steps * degree)`: one pass over the edges lists the edges each
+        node can step along, then each step picks from the current node's list.
 
         Parameters
         ----------
@@ -85941,8 +85947,8 @@ class Graph:
         components. Bridges are critical edges that, if removed, would disconnect parts of the
         network.
 
-        Uses Tarjan's algorithm for undirected graphs (`O(V + E)` time complexity) and strongly
-        connected component analysis for directed graphs.
+        Uses Tarjan's algorithm for undirected graphs and strongly connected component analysis
+        for directed graphs, both in `O(V + E)` time.
 
         Returns
         -------
@@ -86093,9 +86099,10 @@ class Graph:
         Technical Notes
         ---------------
         For undirected graphs this runs Tarjan's bridge-finding DFS in $O(V + E)$ and checks
-        whether any bridge was found. For directed graphs each edge is tested separately for a
-        return path, which costs $O(E(V + E))$ in the worst case. Complete graphs and
-        cycles both return `False`; trees return `True`, since every edge of a tree is a bridge.
+        whether any bridge was found. For directed graphs one pass finds the strongly connected
+        components, also in $O(V + E)$: an edge has a return path exactly when both its ends
+        are in the same component. Complete graphs and cycles both return `False`; trees return
+        `True`, since every edge of a tree is a bridge.
 
         See Also
         --------
@@ -86413,15 +86420,19 @@ class Graph:
         if not self.has_node(node_id):
             raise KeyError(f"Node '{node}' does not exist")
 
-        visited = set()
-        queue = [node_id]
-        visited.add(node_id)
+        from collections import deque
+
+        directed = self._graph.is_directed
+        visited = {node_id}
+        queue = deque([node_id])
 
         while queue:
-            current = queue.pop(0)
+            current = queue.popleft()
 
             # Get all neighbors (treating directed as undirected)
-            neighbors = self.get_neighbors(current, mode="all")
+            neighbors = self._graph.neighbors(current)
+            if directed:
+                neighbors += [s for _, s in self._graph._incident_edges(current, "in")]
 
             for neighbor in neighbors:
                 if neighbor not in visited:
@@ -86886,7 +86897,7 @@ class Graph:
         [Connectivity and flows](../user-guide/connectivity.qmd#local-bridges) finds the karate
         club's weak ties, most of which join the two factions.
         """
-        found = rust.local_bridges(self._graph, self._use_weights(weighted))
+        found = rust.local_bridges(self._graph, self._use_weights(weighted), with_span)
         use_hops = not self._use_weights(weighted)
         pairs = [(e, int(span) if use_hops and math.isfinite(span) else span) for e, span in found]
         result = pairs if with_span else [e for e, _ in pairs]
@@ -87967,7 +87978,10 @@ class Graph:
 
         Technical Notes
         ---------------
-        On undirected graphs, the method builds a Gomory-Hu tree with unit edge capacities
+        Three cases take linear time, $O(V + E)$: `k=1` gives the connected components (strongly
+        connected on directed graphs), and `k=2` on an undirected graph gives the connected
+        components left after removing the bridges. Otherwise, on undirected graphs, the method
+        builds a Gomory-Hu tree with unit edge capacities
         (Gusfield's algorithm, $V - 1$ maximum flows with Dinic's algorithm). The local edge
         connectivity of two nodes is the smallest weight on their tree path, so removing the tree
         edges lighter than `k` leaves exactly the components. Directed graphs have no Gomory-Hu
@@ -88070,7 +88084,9 @@ class Graph:
         a single component of its own induced subgraph. Each set then has edge connectivity at
         least `k` (or is a single node), and maximality follows because the components of the
         whole graph contain every k-edge-connected subgraph. Results match NetworkX's
-        `k_edge_subgraphs`.
+        `k_edge_subgraphs`. For `k=1`, and `k=2` on undirected graphs, each component already
+        induces a k-edge-connected subgraph, so no recursion is needed and the method takes
+        $O(V + E)$ time.
 
         See Also
         --------
@@ -89089,20 +89105,24 @@ class Graph:
 
         ![Edge connectivity](../assets/graphs/edge-connectivity.light.svg){.lightbox fig-alt="Two diamonds that share the hub node D. The two accent edges B–D and C–D form a smallest edge cut: removing both disconnects the graph and no single edge does. The card shows that cut and the edge connectivity 2." width="100%"}
 
-        Returns the minimum number of edges whose removal disconnects the graph. For undirected
-        graphs, this is computed as the minimum over strategic pairs of nodes. For directed graphs,
-        respects edge directions.
+        Returns the minimum number of edges whose removal disconnects the graph. For directed
+        graphs, it is the minimum number whose removal leaves some node unable to reach another
+        along edge directions, so a graph that isn't strongly connected has edge connectivity `0`.
+        Self-loops never count.
 
         Edge connectivity provides a measure of graph robustness: higher values indicate more
         redundant paths and better fault tolerance.
 
-        Time complexity: `O(V * E^2)` using max-flow computations.
+        Time complexity: `O(k * V * E)` for edge connectivity `k`. Any smallest cut separates a
+        node with the fewest edges from some other node, so one max-flow runs from it to each
+        other node (each way, on directed graphs), stopping at the smallest cut found so far.
+        Disconnected graphs and undirected graphs with a bridge are recognized in `O(V + E)`.
 
         Returns
         -------
         int
             Minimum number of edges needed to disconnect the graph. Returns `0` if already
-            disconnected or has isolated nodes.
+            disconnected, not strongly connected (directed graphs), or has isolated nodes.
 
         See Also
         --------
@@ -96085,7 +96105,7 @@ class Graph:
         ---------------
         Repeatedly picks the minimum-degree candidate, adds it to the set, and removes it
         and its neighbors from the pool, producing a heuristic approximation in
-        $O(V^2 + VE)$ time. The complement of any maximum independent set is a minimum
+        $O((V + E) \log V)$ time. The complement of any maximum independent set is a minimum
         vertex cover, and both problems are $\mathsf{NP}$-hard: this is a Lovász-flavored
         greedy heuristic rather than an exact solver, and even the best-known
         polynomial-time approximations run within a factor of $O(V / \log^2 V)$ of
