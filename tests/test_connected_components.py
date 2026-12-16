@@ -3,6 +3,7 @@ import time
 
 import edgecase as ec
 import networkx as nx
+import polars as pl
 import pytest
 from edgecase.steps import KIND_QUERY
 
@@ -256,6 +257,16 @@ class TestStronglyConnectedComponents:
         sccs = g.strongly_connected_components()
 
         assert isinstance(sccs[0], set)
+
+    def test_long_cycle(self):
+        """A search hundreds of thousands of nodes deep doesn't overflow the stack."""
+        n = 300_000
+        edges = pl.DataFrame({"from": range(n), "to": [*range(1, n), 0]})
+        g = ec.Graph(directed=True, edges_df=edges)
+        assert [len(c) for c in g.strongly_connected_components()] == [n]
+        assert g.count_strongly_connected_components() == 1
+        g.delete_edge(str(n - 1), "0")
+        assert g.count_strongly_connected_components() == n
 
 
 class TestIsWeaklyConnected:
