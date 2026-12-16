@@ -137,6 +137,11 @@ GROWTH = {
     "k_edge_subgraphs": (sparse, lambda g, n: g.k_edge_subgraphs(2)),
     "k_edge_augmentation": (sparse, lambda g, n: g.k_edge_augmentation(2)),
     "network_robustness": (sparse, lambda g, n: g.network_robustness(return_dict=True)),
+    "minimum_spanning_arborescence": (directed, lambda g, n: g.minimum_spanning_arborescence()),
+    "maximum_branching": (directed, lambda g, n: g.maximum_branching()),
+    # the first tree of the ranked iterators takes one solve, not one per tree edge
+    "iter_spanning_arborescences": (directed, lambda g, n: next(g.iter_spanning_arborescences())),
+    "iter_spanning_trees": (sparse, lambda g, n: next(g.iter_spanning_trees())),
 }
 
 
@@ -334,6 +339,45 @@ def test_k_edge_components_for_small_k_match_networkx(seed):
     expected = sorted(sorted(str(v) for v in c) for c in nx.strongly_connected_components(d))
     for groups in (dg.k_edge_components(1), dg.k_edge_subgraphs(1)):
         assert sorted(sorted(dg.get_label_from_id(v) for v in c) for c in groups) == expected
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_directed_k_edge_components_match_networkx(seed):
+    rng = random.Random(seed)
+    d = nx.gnp_random_graph(rng.randrange(8, 24), rng.uniform(0.1, 0.4), seed, directed=True)
+    d.remove_nodes_from(list(nx.isolates(d)))
+    g = from_pairs([(str(u), str(v)) for u, v in d.edges], directed=True)
+    for k in (2, 3):
+        expected = sorted(sorted(str(v) for v in c) for c in nx.k_edge_components(d, k))
+        got = sorted(sorted(g.get_label_from_id(v) for v in c) for c in g.k_edge_components(k))
+        assert got == expected
+
+
+def test_arborescences_over_many_contractions_match_networkx():
+    # Tied weights on a path with chords: Edmonds' algorithm contracts about 150 cycles, one
+    # after another, each reweighting the in-edges of the ones before
+    n = 400
+    rng = random.Random(3)
+    pairs = {(i, i + 1) for i in range(n - 1)}
+    pairs |= {(rng.randrange(n), rng.randrange(n)) for _ in range(n)}
+    pairs = sorted((s, t) for s, t in pairs if s != t)
+    weights = [1.0 + (s * 31 + t) % 5 for s, t in pairs]
+    d = nx.DiGraph()
+    d.add_weighted_edges_from((s, t, w) for (s, t), w in zip(pairs, weights))
+    g = ec.Graph(
+        directed=True,
+        weighted=True,
+        edges_df=pl.DataFrame(
+            {"from": [s for s, _ in pairs], "to": [t for _, t in pairs], "weight": weights}
+        ),
+    )
+    for ours, theirs in (
+        (g.minimum_spanning_arborescence(), nx.minimum_spanning_arborescence(d)),
+        (g.maximum_spanning_arborescence(), nx.maximum_spanning_arborescence(d)),
+        (g.maximum_branching(), nx.maximum_branching(d)),
+    ):
+        total = sum(g.get_edge(e).weight for e in ours.get_edge_ids(limit=None))
+        assert total == theirs.size(weight="weight")
 
 
 def test_k_edge_components_keep_doubled_edges_together():
