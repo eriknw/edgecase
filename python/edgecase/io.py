@@ -8,13 +8,13 @@ import re
 import uuid
 import warnings
 import xml.etree.ElementTree as ET
+from array import array
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Optional, Sequence, Union
 
 import polars as pl
 
-from edgecase import _core as rust
 from edgecase import cypher_temporal
 from edgecase import vectors as _vectors
 from edgecase.cypher import _TokenParser, cypher_error, labels_of, parse_create
@@ -28,7 +28,7 @@ from edgecase.graph import (
     _report_texts,
     _value_kind,
 )
-from edgecase.steps import KIND_BUILD_EDGES, KIND_BUILD_NODES, StepDelta
+from edgecase.steps import KIND_BUILD_EDGES, KIND_BUILD_NODES, LabelPairs, StepDelta
 from edgecase.vectors import Vector
 
 
@@ -168,50 +168,19 @@ def from_matrix_market(
         else (detected_weighted if detected_weighted is not None else False)
     )
 
-    # Read the file and parse edges
-    edges = []
-    seen_size_line = False
-    with open(filepath, "r", encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-
-            # Skip comments and blank lines
-            if not line or line.startswith("%"):
-                continue
-
-            parts = line.split()
-
-            # Skip the size line (rows cols nonzeros), the first line after the comments; an
-            # integer-valued entry looks the same, so it can't be told apart by its shape
-            if not seen_size_line:
-                seen_size_line = True
-                continue
-
-            # Parse edge data
-            if len(parts) >= 2:
-                # Convert from 1-indexed to 0-indexed
-                source = int(parts[0]) - 1
-                target = int(parts[1]) - 1
-
-                # Get weight if available and requested
-                weight = None
-                if use_weighted and len(parts) >= 3:
-                    weight = float(parts[2])
-
-                edges.append((source, target, weight))
-
-    # Create edges DataFrame
-    edge_data = {"from": [e[0] for e in edges], "to": [e[1] for e in edges]}
-
-    if use_weighted:
-        edge_data["weight"] = [e[2] if e[2] is not None else 1.0 for e in edges]
-
-    edges_df = pl.DataFrame(edge_data)
-
-    # Build and return graph
-    # Note: nodes_df is None, so nodes will be auto-created from edges
-    graph = Graph(
-        directed=use_directed, weighted=use_weighted, edges_df=edges_df, graph_name=graph_name
+    # Read the entries and add them in Rust (a line parsed in Python and an edge added through
+    # a DataFrame used to cost about 4 µs and 400 bytes)
+    graph = Graph(directed=use_directed, weighted=use_weighted, graph_name=graph_name)
+    first = graph._graph.next_node_id
+    labels, sources, targets = graph._graph._add_matrix_market(str(filepath))
+    typecode = "I" if graph._graph.next_node_id <= 2**32 else "Q"
+    pairs = LabelPairs(labels, array(typecode, sources), array(typecode, targets), first)
+    code = _code("from_matrix_market", filepath)
+    graph._record_step(
+        KIND_BUILD_NODES,
+        "from_matrix_market",
+        code,
+        delta=StepDelta(nodes_added=labels, edges_added=pairs),
     )
 
     return graph
@@ -308,27 +277,23 @@ def _build_graph(
         resolved = by_key
 
     graph = Graph(directed=directed, weighted=weighted, graph_name=graph_name)
-    add_node = graph._graph.add_node
-    ids = [
-        add_node(
-            rust.Node(id=key if keys_are_ids else 0, label=label, attributes=_clean(node_attrs))
-        )
-        for key, label, node_attrs in zip(keys, resolved, attrs)
-    ]
-    add_edge = graph._graph.add_edge
-    pairs = []
-    for i, (source, target, weight, edge_attrs) in enumerate(edges):
-        s, t = index[source], index[target]
-        add_edge(
-            rust.Edge(
-                id=0 if edge_ids is None else edge_ids[i],
-                source=ids[s],
-                target=ids[t],
-                weight=weight if weighted else None,
-                attributes=_clean(edge_attrs),
-            )
-        )
-        pairs.append((resolved[s], resolved[t]))
+    first = graph._graph.next_node_id
+    graph._graph.add_nodes_from(
+        resolved, [_clean(node_attrs) for node_attrs in attrs], keys if keys_are_ids else None
+    )
+    ids = keys if keys_are_ids else range(first, first + len(keys))
+    # The step log reads each edge's labels from the positions of its ends among the nodes
+    typecode = "I" if len(keys) <= 2**32 else "Q"
+    sources = array(typecode, [index[source] for source, _, _, _ in edges])
+    targets = array(typecode, [index[target] for _, target, _, _ in edges])
+    graph._graph.add_edges_from(
+        [ids[s] for s in sources],
+        [ids[t] for t in targets],
+        [weight for _, _, weight, _ in edges] if weighted else None,
+        [_clean(edge_attrs) for _, _, _, edge_attrs in edges],
+        edge_ids,
+    )
+    pairs = LabelPairs(resolved, sources, targets)
 
     method = code.split("(", 1)[0]
     graph._record_step(
