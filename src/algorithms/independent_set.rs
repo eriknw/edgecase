@@ -13,6 +13,7 @@ use rand::seq::SliceRandom;
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::collections::BTreeSet;
 
 /// Neighbors of every node with edge direction ignored (in- and out-neighbors), deduplicated
 /// and without self-loops.
@@ -220,34 +221,31 @@ pub fn maximum_independent_set(graph: &Graph) -> PyResult<Vec<u64>> {
 
     let adj = undirected_neighbors(graph);
 
-    // Track which nodes are still available
-    let mut available: FxHashSet<u64> = all_nodes.iter().copied().collect();
+    // Available nodes keyed by (effective degree, ID), so the first is the one to pick: the
+    // fewest neighbors still available, the smallest ID on a tie
+    let mut degree: FxHashMap<u64, usize> = adj.iter().map(|(&v, n)| (v, n.len())).collect();
+    let mut available: BTreeSet<(usize, u64)> = degree.iter().map(|(&v, &d)| (d, v)).collect();
     let mut independent_set: Vec<u64> = Vec::new();
 
-    while !available.is_empty() {
-        // Find node with minimum degree among available nodes
-        let mut min_deg = usize::MAX;
-        let mut min_node = 0u64;
-
-        for &node in &all_nodes {
-            if available.contains(&node) {
-                // Recalculate effective degree (neighbors still available)
-                let effective_deg = adj[&node].iter().filter(|n| available.contains(n)).count();
-
-                if effective_deg < min_deg || (effective_deg == min_deg && node < min_node) {
-                    min_deg = effective_deg;
-                    min_node = node;
-                }
-            }
-        }
-
+    while let Some((_, min_node)) = available.pop_first() {
         // Add minimum degree node to independent set
         independent_set.push(min_node);
-        available.remove(&min_node);
+        degree.remove(&min_node);
 
-        // Remove all neighbors from available set, whichever way the edge points
+        // Remove all neighbors from available set, whichever way the edge points, and lower
+        // the effective degree of their own neighbors
         for neighbor in &adj[&min_node] {
-            available.remove(neighbor);
+            let Some(d) = degree.remove(neighbor) else {
+                continue;
+            };
+            available.remove(&(d, *neighbor));
+            for other in &adj[neighbor] {
+                if let Some(d) = degree.get_mut(other) {
+                    available.remove(&(*d, *other));
+                    *d -= 1;
+                    available.insert((*d, *other));
+                }
+            }
         }
     }
 
