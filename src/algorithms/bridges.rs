@@ -5,7 +5,7 @@
 
 use crate::graph::Graph;
 use pyo3::prelude::*;
-use rustc_hash::FxHashSet;
+use rustc_hash::FxHashMap;
 
 /// Find all bridges (cut edges) in the graph.
 ///
@@ -53,7 +53,7 @@ pub fn has_bridges(graph: &Graph) -> PyResult<bool> {
 /// edge-based block decomposition. Working on edges (not node pairs) means a doubled edge is
 /// never a bridge, since removing one copy leaves the other; self-loops are never bridges.
 /// Returns edge IDs sorted ascending.
-fn find_bridges_undirected(graph: &Graph) -> PyResult<Vec<u64>> {
+pub(crate) fn find_bridges_undirected(graph: &Graph) -> PyResult<Vec<u64>> {
     let blocks = crate::algorithms::structure_basics::biconnected_components(graph)?;
     let mut bridges: Vec<u64> = blocks
         .into_iter()
@@ -66,72 +66,26 @@ fn find_bridges_undirected(graph: &Graph) -> PyResult<Vec<u64>> {
 
 /// Find bridges in directed graph.
 ///
-/// For directed graphs, an edge is a bridge if removing it increases
-/// the number of strongly connected components.
+/// For directed graphs, an edge u -> v is a bridge if it lies on no cycle, i.e. there is no path
+/// from v back to u. Such a path can never use u -> v itself (it would have to reach u first),
+/// so this is exactly the edges whose ends lie in different strongly connected components; a
+/// self-loop is a cycle on its own and never a bridge. One SCC pass makes this O(V + E).
+/// Returns edge IDs in edge order.
 fn find_bridges_directed(graph: &Graph) -> PyResult<Vec<u64>> {
-    // For directed graphs, we use a simplified heuristic:
-    // An edge is NOT a bridge if BOTH:
-    // 1. There's an alternate path from source to target without this edge
-    // 2. There's a path from target back to source (forming a cycle)
-
-    let mut bridges = Vec::new();
-
-    for edge in graph.get_edges_internal() {
-        // Check if this edge is part of a strongly connected cycle
-        // If so, it's not a bridge
-        let in_cycle = is_edge_in_cycle(graph, edge.source, edge.target, edge.id)?;
-
-        if !in_cycle {
-            bridges.push(edge.id);
+    let components = crate::algorithms::connectivity::strongly_connected_components(graph)
+        .map_err(pyo3::exceptions::PyValueError::new_err)?;
+    let mut component_of: FxHashMap<u64, usize> = FxHashMap::default();
+    for (i, component) in components.iter().enumerate() {
+        for &node in component {
+            component_of.insert(node, i);
         }
     }
-
-    Ok(bridges)
-}
-
-/// Check if an edge is part of a cycle.
-///
-/// An edge (u -> v) is part of a cycle if:
-/// - There's a path from v back to u (without using this edge)
-fn is_edge_in_cycle(graph: &Graph, source: u64, target: u64, edge_id: u64) -> PyResult<bool> {
-    // Check if there's a path from target back to source without using this edge
-    can_reach_without_edge(graph, target, source, edge_id)
-}
-
-/// Check if target is reachable from source without using a specific edge.
-fn can_reach_without_edge(
-    graph: &Graph,
-    source: u64,
-    target: u64,
-    excluded_edge: u64,
-) -> PyResult<bool> {
-    let mut visited = FxHashSet::default();
-    let mut queue = vec![source];
-    visited.insert(source);
-
-    while let Some(current) = queue.pop() {
-        if current == target {
-            return Ok(true);
-        }
-
-        let neighbors = graph.neighbors(current)?;
-        for neighbor in neighbors {
-            if !visited.contains(&neighbor) {
-                // Check if this edge is the excluded one
-                let is_excluded = graph
-                    .get_edges_internal()
-                    .iter()
-                    .any(|e| e.id == excluded_edge && e.source == current && e.target == neighbor);
-
-                if !is_excluded {
-                    visited.insert(neighbor);
-                    queue.push(neighbor);
-                }
-            }
-        }
-    }
-
-    Ok(false)
+    Ok(graph
+        .get_edges_internal()
+        .iter()
+        .filter(|edge| component_of.get(&edge.source) != component_of.get(&edge.target))
+        .map(|edge| edge.id)
+        .collect())
 }
 
 #[cfg(test)]
