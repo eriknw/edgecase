@@ -4,7 +4,7 @@ use crate::algorithms::sparse_eigen::CsrMatrix;
 use crate::utils::Seed;
 use nalgebra as na;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList, PySet, PyTuple};
+use pyo3::types::{PyBytes, PyDict, PyList, PySet, PyTuple};
 use rand::seq::SliceRandom;
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
@@ -592,6 +592,46 @@ impl Graph {
         }
         self.edges.push(edge);
     }
+
+    /// Store a node that has been checked (its label and ID are free), giving it the next ID if
+    /// its ID is 0, and return its ID
+    fn insert_node(&mut self, mut node: Node) -> u64 {
+        if node.id == 0 {
+            node.id = self.next_node_id;
+        }
+        let node_id = node.id;
+        self.next_node_id = self.next_node_id.max(node_id + 1);
+        if let Some(ref label) = node.label {
+            self.node_labels.insert(label.clone(), node_id);
+        }
+        self.node_creation_order.push(node_id);
+        self.nodes.insert(node_id, node);
+        self.adjacency_list.entry(node_id).or_default();
+        node_id
+    }
+
+    /// Store an edge that has been checked (both ends exist, its weight isn't NaN), giving it
+    /// the next ID if its ID is 0, and return its ID. Parallel edges are allowed.
+    fn insert_edge(&mut self, mut edge: Edge) -> u64 {
+        if edge.id == 0 {
+            edge.id = self.next_edge_id;
+        }
+        let edge_id = edge.id;
+        self.next_edge_id = self.next_edge_id.max(edge_id + 1);
+        self.adjacency_list
+            .entry(edge.source)
+            .or_default()
+            .push(edge.target);
+        if !self.directed {
+            self.adjacency_list
+                .entry(edge.target)
+                .or_default()
+                .push(edge.source);
+        }
+        self.edge_creation_order.push(edge_id);
+        self.push_edge(edge);
+        edge_id
+    }
 }
 
 // SAFETY: Graph uses Send + Sync types (FxHashMap, Vec, primitives, OnceLock)
@@ -624,7 +664,7 @@ impl Graph {
     }
 
     /// Add a node to the graph
-    fn add_node(&mut self, mut node: Node) -> PyResult<u64> {
+    fn add_node(&mut self, node: Node) -> PyResult<u64> {
         // IDs and labels are unique: check both before changing anything (an existing ID used to
         // overwrite that node, and a repeated label left the earlier node unreachable by label)
         if node.id != 0 && self.nodes.contains_key(&node.id) {
@@ -641,35 +681,71 @@ impl Graph {
                 )));
             }
         }
+        Ok(self.insert_node(node))
+    }
 
-        // Auto-assign node ID if it's 0 (default/unset)
-        let node_id = if node.id == 0 {
-            let new_id = self.next_node_id;
-            self.next_node_id += 1;
-            node.id = new_id;
-            new_id
-        } else {
-            // If user provided an ID, make sure next_node_id is beyond it
-            if node.id >= self.next_node_id {
-                self.next_node_id = node.id + 1;
-            }
-            node.id
-        };
-
-        // Add to label index if label exists
-        if let Some(ref label) = node.label {
-            self.node_labels.insert(label.clone(), node_id);
+    /// Add many nodes at once, in order, with each node's attributes (or `None`) and ID (0 for
+    /// the next free one) if given. Nothing is added if a label or ID is already taken, by the
+    /// graph or earlier in the batch.
+    #[pyo3(signature = (labels, attributes=None, ids=None))]
+    fn add_nodes_from(
+        &mut self,
+        labels: Vec<Option<String>>,
+        attributes: Option<Vec<Option<Py<PyDict>>>>,
+        ids: Option<Vec<u64>>,
+    ) -> PyResult<()> {
+        let n = labels.len();
+        if attributes.as_ref().is_some_and(|a| a.len() != n)
+            || ids.as_ref().is_some_and(|i| i.len() != n)
+        {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "labels, attributes and ids must have the same length",
+            ));
         }
+        let mut batch_labels: FxHashSet<&str> = FxHashSet::default();
+        for label in labels.iter().flatten() {
+            if self.node_labels.contains_key(label.as_str()) || !batch_labels.insert(label) {
+                return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                    "Node with label '{}' already exists",
+                    label
+                )));
+            }
+        }
+        if let Some(ids) = &ids {
+            // The IDs the nodes would get one at a time, so an assigned ID can't collide with
+            // one given later in the batch
+            let mut next = self.next_node_id;
+            let mut batch_ids: FxHashSet<u64> = FxHashSet::default();
+            for &id in ids {
+                let id = if id == 0 { next } else { id };
+                next = next.max(id + 1);
+                if self.nodes.contains_key(&id) || !batch_ids.insert(id) {
+                    return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                        "Node with ID {} already exists",
+                        id
+                    )));
+                }
+            }
+        }
+        drop(batch_labels);
 
-        self.node_creation_order.push(node_id);
-        self.nodes.insert(node_id, node);
-        self.adjacency_list.entry(node_id).or_default();
-
-        Ok(node_id)
+        self.nodes.reserve(n);
+        self.node_labels.reserve(n);
+        self.adjacency_list.reserve(n);
+        self.node_creation_order.reserve(n);
+        let mut attributes = attributes.map(|a| a.into_iter());
+        for (i, label) in labels.into_iter().enumerate() {
+            self.insert_node(Node {
+                id: ids.as_ref().map_or(0, |ids| ids[i]),
+                label,
+                attributes: attributes.as_mut().and_then(|a| a.next().flatten()),
+            });
+        }
+        Ok(())
     }
 
     /// Add an edge to the graph
-    fn add_edge(&mut self, mut edge: Edge) -> PyResult<u64> {
+    fn add_edge(&mut self, edge: Edge) -> PyResult<u64> {
         check_edge_weight(edge.weight)?;
         // Ensure nodes exist
         if !self.nodes.contains_key(&edge.source) {
@@ -684,39 +760,167 @@ impl Graph {
                 edge.target
             )));
         }
+        Ok(self.insert_edge(edge))
+    }
 
-        // Auto-assign edge ID if it's 0 (default/unset)
-        if edge.id == 0 {
-            edge.id = self.next_edge_id;
-            self.next_edge_id += 1;
-        } else {
-            // If user provided an ID, make sure next_edge_id is beyond it
-            if edge.id >= self.next_edge_id {
-                self.next_edge_id = edge.id + 1;
+    /// Add many edges at once, in order: edge i joins the nodes with IDs `sources[i]` and
+    /// `targets[i]`, with `weights[i]`, `attributes[i]` and `ids[i]` (0 for the next free ID) if
+    /// given. Nothing is added if an end doesn't exist or a weight is NaN.
+    #[pyo3(signature = (sources, targets, weights=None, attributes=None, ids=None))]
+    fn add_edges_from(
+        &mut self,
+        sources: Vec<u64>,
+        targets: Vec<u64>,
+        weights: Option<Vec<Option<f64>>>,
+        attributes: Option<Vec<Option<Py<PyDict>>>>,
+        ids: Option<Vec<u64>>,
+    ) -> PyResult<()> {
+        let m = sources.len();
+        if targets.len() != m
+            || weights.as_ref().is_some_and(|w| w.len() != m)
+            || attributes.as_ref().is_some_and(|a| a.len() != m)
+            || ids.as_ref().is_some_and(|i| i.len() != m)
+        {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "sources, targets, weights, attributes and ids must have the same length",
+            ));
+        }
+        for (&source, &target) in sources.iter().zip(&targets) {
+            if !self.nodes.contains_key(&source) {
+                return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                    "Source node {} does not exist",
+                    source
+                )));
+            }
+            if !self.nodes.contains_key(&target) {
+                return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                    "Target node {} does not exist",
+                    target
+                )));
             }
         }
-
-        // Add to adjacency list (multi-edges allowed)
-        self.adjacency_list
-            .entry(edge.source)
-            .or_default()
-            .push(edge.target);
-
-        if !self.directed {
-            self.adjacency_list
-                .entry(edge.target)
-                .or_default()
-                .push(edge.source);
+        for &weight in weights.iter().flatten() {
+            check_edge_weight(weight)?;
         }
 
-        // Track creation order
-        self.edge_creation_order.push(edge.id);
+        self.edges.reserve(m);
+        self.edge_creation_order.reserve(m);
+        let mut weights = weights.map(|w| w.into_iter());
+        let mut attributes = attributes.map(|a| a.into_iter());
+        for i in 0..m {
+            self.insert_edge(Edge {
+                id: ids.as_ref().map_or(0, |ids| ids[i]),
+                source: sources[i],
+                target: targets[i],
+                weight: weights.as_mut().and_then(|w| w.next().flatten()),
+                attributes: attributes.as_mut().and_then(|a| a.next().flatten()),
+            });
+        }
+        Ok(())
+    }
 
-        // Store the edge ID before moving the edge
-        let edge_id = edge.id;
+    /// Add the entries of the Matrix Market coordinate file at `path` as edges, with their
+    /// values as the weights if the graph is weighted, making a node for each row and column
+    /// number used, in ascending order and labeled with the number (counted from 0). Returns the
+    /// labels of the new nodes and, for the step log, the IDs of every edge's source and target,
+    /// as native-endian 32-bit integers (64-bit if the IDs reach 2^32).
+    #[pyo3(name = "_add_matrix_market")]
+    fn add_matrix_market(
+        &mut self,
+        py: Python,
+        path: &str,
+    ) -> PyResult<(Vec<String>, Py<PyBytes>, Py<PyBytes>)> {
+        let entries = crate::matrix_market::read_entries(path, self.weighted)?;
+        for &value in entries.values.iter().flatten() {
+            check_edge_weight(Some(value))?;
+        }
+        let ends = || entries.rows.iter().chain(&entries.cols).copied();
+        let m = entries.rows.len();
 
-        self.push_edge(edge);
-        Ok(edge_id) // Return the edge ID
+        // Number the nodes: through a table over the range of numbers used when that is no
+        // more than twice the entries, otherwise by searching the sorted numbers
+        let first = self.next_node_id;
+        let (low, high) = ends().fold((i64::MAX, i64::MIN), |(l, h), v| (l.min(v), h.max(v)));
+        let span = (high as i128 - low as i128 + 1).max(0) as u128;
+        let mut labels = Vec::new();
+        let mut table: Vec<u64> = Vec::new();
+        let mut sorted: Vec<i64> = Vec::new();
+        if span <= 2 * m as u128 + 1024 {
+            table = vec![0; span as usize];
+            for v in ends() {
+                table[(v - low) as usize] = 1;
+            }
+            let mut id = first;
+            for (offset, slot) in table.iter_mut().enumerate() {
+                if *slot != 0 {
+                    *slot = id;
+                    id += 1;
+                    labels.push((low + offset as i64).to_string());
+                }
+            }
+        } else {
+            sorted = ends().collect();
+            sorted.sort_unstable();
+            sorted.dedup();
+            labels = sorted.iter().map(|v| v.to_string()).collect();
+        }
+        let id_of = |v: i64| -> u64 {
+            if table.is_empty() {
+                first + sorted.binary_search(&v).unwrap_or_default() as u64
+            } else {
+                table[(v - low) as usize]
+            }
+        };
+
+        if let Some(label) = labels
+            .iter()
+            .find(|l| self.node_labels.contains_key(l.as_str()))
+        {
+            return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                "Node with label '{}' already exists",
+                label
+            )));
+        }
+        self.nodes.reserve(labels.len());
+        self.node_labels.reserve(labels.len());
+        self.adjacency_list.reserve(labels.len());
+        self.node_creation_order.reserve(labels.len());
+        for label in &labels {
+            self.insert_node(Node {
+                id: 0,
+                label: Some(label.clone()),
+                attributes: None,
+            });
+        }
+
+        let wide = self.next_node_id > 1 << 32;
+        let width = if wide { 8 } else { 4 };
+        let mut sources = Vec::with_capacity(m * width);
+        let mut targets = Vec::with_capacity(m * width);
+        self.edges.reserve(m);
+        self.edge_creation_order.reserve(m);
+        for i in 0..m {
+            let (source, target) = (id_of(entries.rows[i]), id_of(entries.cols[i]));
+            for (id, bytes) in [(source, &mut sources), (target, &mut targets)] {
+                if wide {
+                    bytes.extend_from_slice(&id.to_ne_bytes());
+                } else {
+                    bytes.extend_from_slice(&(id as u32).to_ne_bytes());
+                }
+            }
+            self.insert_edge(Edge {
+                id: 0,
+                source,
+                target,
+                weight: entries.values.as_ref().map(|values| values[i]),
+                attributes: None,
+            });
+        }
+        Ok((
+            labels,
+            PyBytes::new(py, &sources).unbind(),
+            PyBytes::new(py, &targets).unbind(),
+        ))
     }
 
     /// Get the number of nodes
