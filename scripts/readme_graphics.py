@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Draw the README figures into `assets/readme/`, each as a light and a dark SVG.
 
-The network pictures come straight from `Graph.plot()`, with seeds picked so that each layout
-fills its canvas. The robustness and benchmark charts are drawn here in the colors of the doc
-diagrams (`scripts/doc_graphics/core.py`); the benchmark chart reads the timings that
-`scripts/readme_benchmarks.py` writes to `assets/readme/benchmarks.json`.
+The hero is four graphs that draw themselves as the code under them types in, animated with
+CSS alone (see `hero()`). The other network pictures come straight from `Graph.plot()`, with
+seeds picked so that each layout fills its canvas. The robustness and benchmark charts are
+drawn here in the colors of the doc diagrams (`scripts/doc_graphics/core.py`); the benchmark
+chart reads the timings that `scripts/readme_benchmarks.py` writes to
+`assets/readme/benchmarks.json`.
 
 Usage:
     python scripts/readme_graphics.py
@@ -15,6 +17,7 @@ from __future__ import annotations
 import json
 import math
 import re
+from html import escape
 from pathlib import Path
 
 import edgecase as ec
@@ -61,20 +64,6 @@ def plot_pair(name: str, graph: ec.Graph, width: int, height: int, **kwargs) -> 
 
 
 def network_pictures() -> None:
-    # Les Misérables: Leiden communities, nodes sized by betweenness
-    mis = ec.les_miserables().cmty_leiden().betweenness_centrality()
-    plot_pair(
-        "hero",
-        mis,
-        880,
-        530,
-        color_by="cmty_leiden",
-        size_by="betweenness_centrality",
-        palette="Set2",
-        show_labels=False,
-        seed=6,
-    )
-
     # The tour: the karate club's communities, nodes sized by PageRank
     karate = ec.karate_club().cmty_louvain().pagerank()
     plot_pair(
@@ -329,8 +318,535 @@ def benchmark_chart() -> None:
         write("benchmarks", theme, "\n".join(parts) + "\n")
 
 
+# --- the hero --------------------------------------------------------------
+
+# A card for each of four graphs, over a code card whose lines type themselves in, one after
+# another, each graph drawing itself as its line finishes and showing its result (in color,
+# size, a path or a coloring) as the line's comment types in. Then a beat runs through the four
+# lines and their cards in turn, forever, while a pulse runs along the path and the Medici
+# breathe. A README image can't run a script, but it does play the CSS animations in its own
+# <style>, so that's all the hero uses, with system fonts since it can't load any. Every
+# element's own style is its place in the still picture, which the animations only lead up
+# to, so with reduced motion (or wherever nothing animates) the hero is complete as it stands.
+
+HERO_THEMES = {
+    "light": dict(
+        THEMES["light"],
+        panel="#ffffff",
+        card="#f6f8fa",
+        border="#d0d7de",
+        muted="#59636e",
+        # Six community colors, apart under each kind of color blindness (checked in OKLab)
+        cmty=("#c2410c", "#0e7490", "#ca8a04", "#0ea5e9", "#3730a3", "#8b5cf6"),
+    ),
+    "dark": dict(
+        THEMES["dark"],
+        panel="#0d1117",
+        card="#161b22",
+        border="#30363d",
+        muted="#8b949e",
+        cmty=("#f97316", "#22d3ee", "#fcd34d", "#2563eb", "#a16207", "#a78bfa"),
+    ),
+}
+
+HERO_CSS = f"""
+text {{ font-family: {FONT_SANS}; }}
+.mono {{ font-family: {FONT_MONO}; }}
+.draw {{ stroke-dasharray: 1 2; animation: draw var(--d, 0.3s) ease-out var(--t, 0s) both; }}
+@keyframes draw {{ from {{ stroke-dashoffset: 1.01; }} to {{ stroke-dashoffset: 0; }} }}
+.fade {{ animation: fade 0.6s ease-out var(--t, 0s) both; }}
+@keyframes fade {{ from {{ opacity: 0; }} }}
+.rise {{ animation: rise 0.7s cubic-bezier(0.2, 0.8, 0.2, 1) var(--t, 0s) both; }}
+@keyframes rise {{ from {{ opacity: 0; transform: translateY(8px); }} }}
+.pop {{ transform-box: fill-box; transform-origin: center;
+  animation: pop 0.45s cubic-bezier(0.3, 1.6, 0.5, 1) var(--t, 0s) both; }}
+@keyframes pop {{ from {{ transform: scale(0); }} }}
+.cover {{ transform-box: fill-box; transform-origin: right; transform: scaleX(0); }}
+@keyframes cover {{ from {{ transform: scaleX(1); }} }}
+.caret {{ opacity: 0; }}
+.beat {{ opacity: 0; animation: beat {{beat}}s ease-in-out var(--t) infinite; }}
+.halo {{ opacity: 0; transform-box: fill-box; transform-origin: center;
+  animation: halo 2.4s ease-out var(--t) infinite; }}
+@keyframes halo {{ from {{ opacity: 0.8; transform: scale(1); }}
+  to {{ opacity: 0; transform: scale(2.2); }} }}
+.pulse {{ opacity: 0; stroke-dasharray: 0.07 3; animation: pulse 3s linear var(--t) infinite; }}
+"""
+HERO_STILL = "@media (prefers-reduced-motion: reduce) { * { animation: none !important; } }\n"
+
+TYPE_EVERY = 0.014  # seconds a character
+CHAR = 0.6  # a monospace character's advance, in ems (each line's textLength holds it to this)
+BEAT = 2.5  # seconds the beat stays on each line
+
+
+def num(v: float) -> str:
+    return f"{v:.1f}".rstrip("0").rstrip(".")
+
+
+def keyframes(name: str, cycle: float, stops: list[tuple[float, str]]) -> str:
+    """A @keyframes rule from (seconds into the cycle, declarations) pairs."""
+    body = " ".join(f"{100 * s / cycle:.2f}% {{ {css} }}" for s, css in stops)
+    return f"@keyframes {name} {{ {body} }}\n"
+
+
+def edge_list(g: ec.Graph) -> list[tuple[int, int]]:
+    return [(e.source, e.target) for e in map(g.get_edge, g.get_edge_ids(limit=None))]
+
+
+def hops(edges: list[tuple[int, int]], root: int) -> dict[int, int]:
+    """Each node's distance from `root`, in edges."""
+    nbrs: dict[int, list[int]] = {}
+    for u, v in edges:
+        nbrs.setdefault(u, []).append(v)
+        nbrs.setdefault(v, []).append(u)
+    depth, frontier = {root: 0}, [root]
+    while frontier:
+        nxt = []
+        for u in frontier:
+            for v in nbrs[u]:
+                if v not in depth:
+                    depth[v] = depth[u] + 1
+                    nxt.append(v)
+        frontier = nxt
+    return depth
+
+
+def fit(pos: dict, box: tuple[float, float, float, float]) -> dict:
+    """Scale and center positions into the box (x, y, width, height), keeping their shape."""
+    x0, y0, w, h = box
+    xs, ys = [p[0] for p in pos.values()], [p[1] for p in pos.values()]
+    s = min(w / (max(xs) - min(xs)), h / (max(ys) - min(ys)))
+    dx = x0 + (w - s * (max(xs) - min(xs))) / 2 - s * min(xs)
+    dy = y0 + (h - s * (max(ys) - min(ys))) / 2 - s * min(ys)
+    return {k: (dx + s * x, dy + s * y) for k, (x, y) in pos.items()}
+
+
+class Scene:
+    """A graph that draws itself out from a root: each edge strokes in from its nearer end as
+    the search reaches it, and each node pops up as its first edge arrives."""
+
+    def __init__(self, pos, edges, root, start, length=1.1):
+        self.pos, self.edges = pos, edges
+        self.depth = hops(edges, root)
+        self.step = length / max(self.depth.values())
+        self.start = start
+
+    def at(self, node: int) -> float:
+        return self.start + self.step * self.depth[node]
+
+    def edge_paths(self, stroke: str, width: float = 1, opacity: float = 1) -> list[str]:
+        out = []
+        for u, v in self.edges:
+            if self.depth[u] > self.depth[v]:
+                u, v = v, u
+            (x1, y1), (x2, y2) = self.pos[u], self.pos[v]
+            out.append(
+                f'<path class="draw" pathLength="1" d="M{num(x1)},{num(y1)}L{num(x2)},{num(y2)}" '
+                f'style="--t:{self.at(u):.2f}s;--d:{self.step:.2f}s"/>'
+            )
+        return [
+            f'<g fill="none" stroke="{stroke}" stroke-width="{width}" '
+            f'stroke-opacity="{opacity}" stroke-linecap="round">',
+            *out,
+            "</g>",
+        ]
+
+    def dots(self, r, fill, nodes=None, when=None, cls="pop") -> list[str]:
+        """Circles at the nodes, popping up as they're reached (or at `when(node)`)."""
+        out = []
+        for n in nodes if nodes is not None else self.pos:
+            x, y = self.pos[n]
+            radius = r(n) if callable(r) else r
+            color = fill(n) if callable(fill) else fill
+            at = when(n) if when else self.at(n)
+            out.append(
+                f'<circle class="{cls}" cx="{num(x)}" cy="{num(y)}" r="{num(radius)}" '
+                f'fill="{color}" style="--t:{at:.2f}s"/>'
+            )
+        return out
+
+
+def inset(box: tuple[float, float, float, float], by: float) -> tuple[float, float, float, float]:
+    x, y, w, h = box
+    return x + by, y + by, w - 2 * by, h - 2 * by
+
+
+def label(t, scene, node, text, radius, box, taken, fill, at, extra="") -> str:
+    """A node's name, put wherever around it it overlaps the fewest nodes, edges and earlier
+    labels (`taken`, which it joins) while staying in the box."""
+    x, y = scene.pos[node]
+    w, h = 5.6 * len(text), 10
+    x0, y0, bw, bh = box
+
+    def cost(cx, cy):
+        left, top = cx - w / 2, cy - h / 2
+        out = max(0, x0 - left) + max(0, left + w - x0 - bw) + max(0, y0 - top)
+        out += max(0, top + h - y0 - bh)
+        for n, (nx, ny) in scene.pos.items():
+            gx = max(left - nx, 0, nx - left - w)
+            gy = max(top - ny, 0, ny - top - h)
+            out += 4 * max(0, radius(n) + 2 - math.hypot(gx, gy))
+        for u, v in scene.edges:
+            (ax, ay), (bx, by) = scene.pos[u], scene.pos[v]
+            out += 0.3 * sum(
+                left <= ax + (bx - ax) * f <= left + w and top <= ay + (by - ay) * f <= top + h
+                for f in (0.2, 0.35, 0.5, 0.65, 0.8)
+            )
+        for ox, oy, ow in taken:
+            out += 50 * (abs(cx - ox) < (w + ow) / 2 and abs(cy - oy) < h)
+        return out
+
+    r = radius(node) + 3
+    spots = []
+    for k in range(8):
+        a = math.pi * k / 4
+        dx, dy = math.cos(a), math.sin(a)
+        spots.append((x + dx * (r + w / 2 * abs(dx)), y + dy * (r + h / 2 * abs(dy))))
+    cx, cy = min(spots, key=lambda c: cost(*c))
+    taken.append((cx, cy, w))
+    return (
+        f'<text class="fade" x="{num(cx)}" y="{num(cy + 3.5)}" font-size="10"{extra} '
+        f'fill="{fill}" text-anchor="middle" stroke="{t["card"]}" stroke-width="3" '
+        f'paint-order="stroke" style="--t:{at:.2f}s">{escape(text)}</text>'
+    )
+
+
+PY_TOKENS = re.compile(
+    r"(?P<kw>\b(?:import|as)\b)|(?P<str>\"[^\"]*\")|(?P<num>\b\d+(?:\.\d+)?\b)"
+    r"|(?P<call>\b\w+(?=\())|(?P<punct>[().,=])|(?P<text>\w+|\s+|.)"
+)
+
+
+def highlight(t: dict, line: str) -> str:
+    """A line of Python as tspans, lightly highlighted."""
+    if line.startswith("#"):
+        return escape(line)
+    colors = {
+        "kw": t["accent"],
+        "str": t["g2"],
+        "num": t["g2"],
+        "call": t["g3"],
+        "punct": t["muted"],
+    }
+    out = []
+    for m in PY_TOKENS.finditer(line):
+        kind, text = m.lastgroup, escape(m.group())
+        out.append(f'<tspan fill="{colors[kind]}">{text}</tspan>' if kind in colors else text)
+    return "".join(out)
+
+
+def typed(t, x, y, size, line, start, fill, name, extra="") -> tuple[list[str], str]:
+    """A line of code that types itself in from `start`, behind a cover the card's color that
+    shrinks away a character at a time, with a caret keeping pace. Returns the elements and
+    the caret's keyframes (named `name`)."""
+    n = len(line)
+    width = n * CHAR * size
+    dur = n * TYPE_EVERY
+    body = [
+        f'<text class="mono" x="{num(x)}" y="{num(y)}" font-size="{size}" fill="{fill}" '
+        f'textLength="{num(width)}" lengthAdjust="spacing" xml:space="preserve"{extra}>'
+        f"{highlight(t, line)}</text>",
+        f'<rect class="cover" x="{num(x - 1)}" y="{num(y - size)}" width="{num(width + 2)}" '
+        f'height="{num(size * 1.45)}" fill="{t["card"]}" '
+        f'style="animation: cover {dur:.2f}s steps({n}) {start:.2f}s both"/>',
+        f'<rect class="caret" x="{num(x)}" y="{num(y - size * 0.85)}" width="1.6" '
+        f'height="{num(size * 1.1)}" fill="{t["accent"]}" '
+        f'style="animation: {name} {dur + 0.25:.2f}s steps({n}) {start:.2f}s forwards"/>',
+    ]
+    hold = 100 * dur / (dur + 0.25)
+    css = (
+        f"@keyframes {name} {{ 0% {{ opacity: 1; transform: translateX(0); }} "
+        f"{hold:.1f}% {{ opacity: 1; transform: translateX({num(width)}px); }} "
+        f"100% {{ opacity: 0; transform: translateX({num(width)}px); }} }}\n"
+    )
+    return body, css
+
+
+def hero() -> None:
+    W, H = 960, 480
+    pad, gap = 24, 16
+    card_w, card_h = (W - 2 * pad - 3 * gap) / 4, 252
+    code_y = pad + card_h + gap
+    code_h = H - pad - code_y
+    size = 13  # the code's font size
+    line_h = 22
+
+    mis = ec.les_miserables().cmty_leiden()
+    flo = ec.florentine_families().betweenness_centrality()
+    rgg = ec.Graph().add_random_geometric_graph(60, 0.2, seed=3).shortest_path(44, 45)
+    lat = ec.Graph().add_triangular_lattice_graph(6, 10)
+    colors = lat.greedy_color(strategy="dsatur")
+
+    cmty = mis.get_node_attrs("cmty_leiden")
+    sizes = sorted(set(cmty.values()), key=lambda c: -list(cmty.values()).count(c))
+    rank = {c: k for k, c in enumerate(sizes)}  # the largest community takes the first color
+    bc = flo.get_node_attrs("betweenness_centrality")
+    medici = max(bc, key=bc.get)
+    order = rgg.get_node_attrs("shortest_path_order")
+    path = sorted((k for k in order if order[k] is not None), key=order.get)
+
+    lines = [
+        ("ec.les_miserables().cmty_leiden()", f"# {len(sizes)} communities"),
+        (
+            "ec.florentine_families().betweenness_centrality()",
+            f"# {flo.get_label_from_id(medici)}: {bc[medici]:.3f}",
+        ),
+        (
+            "ec.Graph().add_random_geometric_graph(60, 0.2, seed=3).shortest_path(44, 45)",
+            f"# {len(path) - 1} hops",
+        ),
+        (
+            'ec.Graph().add_triangular_lattice_graph(6, 10).greedy_color(strategy="dsatur")',
+            f"# {len(set(colors.values()))} colors",
+        ),
+    ]
+    captions = [
+        ("Les Misérables", "Leiden communities"),
+        ("Florentine families", "betweenness centrality"),
+        ("Random geometric graph", "a shortest path"),
+        ("Triangular lattice", "greedy coloring"),
+    ]
+
+    # When each line starts and stops typing, and when its graph is drawn and its result shown
+    start = [0.9]
+    for code, _ in lines:
+        start.append(start[-1] + len(code) * TYPE_EVERY + 0.55)
+    typed_end = [s + len(code) * TYPE_EVERY for s, (code, _) in zip(start, lines)]
+    built = [e + 0.1 for e in typed_end]  # each graph starts drawing as its line is typed
+    shown = [b + 1.25 for b in built]  # and shows its result once it's drawn
+    beat_at = shown[-1] + 1.6
+    beat_cycle = BEAT * len(lines)
+
+    for theme, t in HERO_THEMES.items():
+        edge_ink = mix(t["ink"], t["card"], 0.72)
+        node_ink = mix(t["ink"], t["card"], 0.5)
+        chip = mix(t["ink"], t["card"], 0.86)
+        css = HERO_CSS.replace("{beat}", num(beat_cycle))
+        css += keyframes(
+            "beat",
+            beat_cycle,
+            [
+                (0, "opacity: 0"),
+                (0.35, "opacity: 1"),
+                (BEAT - 0.25, "opacity: 1"),
+                (BEAT + 0.1, "opacity: 0"),
+                (beat_cycle, "opacity: 0"),
+            ],
+        )
+        css += keyframes(
+            "pulse",
+            3,
+            [
+                (0, "opacity: 1; stroke-dashoffset: 0.07"),
+                (2, "opacity: 1; stroke-dashoffset: -1"),
+                (2.01, "opacity: 0; stroke-dashoffset: -1"),
+                (3, "opacity: 0"),
+            ],
+        )
+        body = []
+
+        boxes = []
+        for k in range(4):
+            x = pad + k * (card_w + gap)
+            boxes.append((x + 14, pad + 14, card_w - 28, card_h - 74))
+            body.append(
+                f'<g class="rise" style="--t:{0.1 + 0.08 * k:.2f}s">'
+                f'<rect x="{num(x)}" y="{pad}" width="{num(card_w)}" height="{card_h}" rx="10" '
+                f'fill="{t["card"]}" stroke="{t["border"]}"/>'
+            )
+            name, what = captions[k]
+            cy = pad + card_h - 30
+            body.append(
+                f'<rect x="{num(x + 14)}" y="{cy - 8}" width="16" height="16" rx="4" '
+                f'fill="{chip}"/>'
+                f'<text x="{num(x + 22)}" y="{cy + 3.8}" font-size="10.5" font-weight="700" '
+                f'fill="{t["muted"]}" text-anchor="middle">{k + 1}</text>'
+                f'<rect class="beat" x="{num(x + 14)}" y="{cy - 8}" width="16" height="16" rx="4" '
+                f'fill="{t["accent"]}" style="--t:{beat_at + k * BEAT:.2f}s"/>'
+                f'<text class="beat" x="{num(x + 22)}" y="{cy + 3.8}" font-size="10.5" '
+                f'font-weight="700" fill="{t["card"]}" text-anchor="middle" '
+                f'style="--t:{beat_at + k * BEAT:.2f}s">{k + 1}</text>'
+                f'<text x="{num(x + 38)}" y="{cy - 2}" font-size="12.5" font-weight="600" '
+                f'fill="{t["ink"]}">{escape(name)}</text>'
+                f'<text x="{num(x + 38)}" y="{cy + 13}" font-size="11.5" '
+                f'fill="{t["muted"]}">{escape(what)}</text>'
+            )
+            body.append(
+                f'<rect class="beat" x="{num(x)}" y="{pad}" width="{num(card_w)}" '
+                f'height="{card_h}" rx="10" fill="none" stroke="{t["accent"]}" stroke-width="1.5" '
+                f'style="--t:{beat_at + k * BEAT:.2f}s"/></g>'
+            )
+
+        # 1. Les Misérables, its nodes taking their communities' colors
+        pos = fit(mis.layout_force(seed=7, return_dict=True), inset(boxes[0], 3))
+        valjean = mis.get_id_from_label("Valjean")
+        s = Scene(pos, edge_list(mis), valjean, built[0])
+        color = {n: t["cmty"][rank[c]] for n, c in cmty.items()}
+        body += s.edge_paths(edge_ink, 0.8)
+        for c in sizes:
+            inside = [(u, v) for u, v in s.edges if cmty[u] == cmty[v] == c]
+            body.append(
+                f'<g class="fade" stroke="{t["cmty"][rank[c]]}" stroke-width="0.9" '
+                f'stroke-opacity="0.6" style="--t:{shown[0] + 0.12 * rank[c]:.2f}s">'
+                + "".join(
+                    f'<path d="M{num(pos[u][0])},{num(pos[u][1])}L{num(pos[v][0])},'
+                    f'{num(pos[v][1])}"/>'
+                    for u, v in inside
+                )
+                + "</g>"
+            )
+        body += s.dots(3.1, node_ink)
+        body += s.dots(3.1, color.get, when=lambda n: shown[0] + 0.12 * rank[cmty[n]])
+
+        # 2. The Florentine families, sized by betweenness
+        pos = fit(flo.layout_kamada_kawai(return_dict=True), inset(boxes[1], 12))
+        s = Scene(pos, edge_list(flo), medici, built[1], length=0.9)
+        radius = {n: 3.2 + 15 * math.sqrt(b) for n, b in bc.items()}
+        body += s.edge_paths(edge_ink, 1.2)
+        body += s.dots(3.2, node_ink)
+        mx, my = pos[medici]
+        body.append(
+            f'<circle class="halo" cx="{num(mx)}" cy="{num(my)}" r="{num(radius[medici])}" '
+            f'fill="none" stroke="{t["g2"]}" stroke-width="1.5" style="--t:{beat_at:.2f}s"/>'
+        )
+        body += s.dots(
+            radius.get,
+            t["g2"],
+            nodes=sorted(bc, key=bc.get),
+            when=lambda n: shown[1] + 0.25 * (1 - bc[n] / bc[medici]),
+        )
+        taken: list = []
+        for n in sorted(bc, key=bc.get)[-3:][::-1]:
+            name = flo.get_label_from_id(n)
+            body.append(label(t, s, n, name, radius.get, boxes[1], taken, t["ink"], shown[1] + 0.3))
+
+        # 3. A random geometric graph (its labels are its nodes' positions) and a path across
+        raw = {
+            n: tuple(float(v) for v in rgg.get_label_from_id(n).strip("[]").split(","))
+            for n in rgg.get_node_ids(limit=None)
+        }
+        pos = fit({n: (x, 1 - y) for n, (x, y) in raw.items()}, inset(boxes[2], 10))
+        s = Scene(pos, edge_list(rgg), path[0], built[2])
+        body += s.edge_paths(edge_ink, 0.9)
+        body += s.dots(2.4, node_ink)
+        route = "M" + "L".join(f"{num(pos[n][0])},{num(pos[n][1])}" for n in path)
+        body.append(
+            f'<path class="draw" pathLength="1" d="{route}" fill="none" stroke="{t["accent"]}" '
+            f'stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" '
+            f'style="--t:{shown[2]:.2f}s;--d:0.7s"/>'
+        )
+        body += s.dots(
+            3.4,
+            t["accent"],
+            nodes=path,
+            when=lambda n: shown[2] + 0.7 * path.index(n) / (len(path) - 1),
+        )
+        body.append(
+            f'<path class="pulse" pathLength="1" d="{route}" fill="none" '
+            f'stroke="{mix(t["accent"], "#ffffff", 0.6)}" stroke-width="5" stroke-linecap="round" '
+            f'style="--t:{beat_at:.2f}s"/>'
+        )
+        taken = []
+        for n in (path[0], path[-1]):
+            body.append(
+                label(
+                    t,
+                    s,
+                    n,
+                    str(n),
+                    lambda _: 3.4,
+                    boxes[2],
+                    taken,
+                    t["accent"],
+                    shown[2] + 0.5,
+                    ' font-weight="600"',
+                )
+            )
+
+        # 4. A triangular lattice (its labels are its nodes' rows and columns), colored
+        grid = {}
+        for n in lat.get_node_ids(limit=None):
+            i, j = (int(v) for v in lat.get_label_from_id(n).strip("()").split(","))
+            grid[n] = (j + 0.5 * (i % 2), i * math.sqrt(3) / 2)
+        pos = fit(grid, inset(boxes[3], 5))
+        corner = min(grid, key=lambda n: grid[n][0] + grid[n][1])
+        s = Scene(pos, edge_list(lat), corner, built[3])
+        hues = (t["accent"], t["g2"], t["g3"])
+        left, right = min(p[0] for p in pos.values()), max(p[0] for p in pos.values())
+        body += s.edge_paths(edge_ink, 1.1)
+        body += s.dots(4.2, node_ink)
+        body += s.dots(
+            4.2,
+            lambda n: hues[colors[n]],
+            when=lambda n: shown[3] + 0.6 * (pos[n][0] - left) / (right - left),
+        )
+
+        # The code
+        cx = pad
+        body.append(
+            f'<g class="rise" style="--t:0.4s"><rect x="{cx}" y="{num(code_y)}" '
+            f'width="{W - 2 * pad}" height="{num(code_h)}" rx="10" fill="{t["card"]}" '
+            f'stroke="{t["border"]}"/></g>'
+        )
+        x0 = cx + 52
+        y = code_y + 30
+        comment_x = x0 + (max(len(code) for code, _ in lines) + 3) * CHAR * size
+        els, caret_css = typed(t, x0, y, size, "import edgecase as ec", 0.5, t["ink"], "caret0")
+        body += els
+        css += caret_css
+        for k, (code, note) in enumerate(lines):
+            y = code_y + 30 + (k + 2) * line_h
+            body.append(
+                f'<rect class="beat" x="{cx + 1}" y="{num(y - 15)}" width="{W - 2 * pad - 2}" '
+                f'height="{line_h}" fill="{t["accent"]}" fill-opacity="0.09" '
+                f'style="--t:{beat_at + k * BEAT:.2f}s"/>'
+                f'<g class="fade" style="--t:{start[k]:.2f}s">'
+                f'<rect x="{cx + 18}" y="{num(y - 12)}" width="16" height="16" rx="4" '
+                f'fill="{chip}"/>'
+                f'<text x="{cx + 26}" y="{num(y - 0.2)}" font-size="10.5" font-weight="700" '
+                f'fill="{t["muted"]}" text-anchor="middle">{k + 1}</text></g>'
+                f'<rect class="beat" x="{cx + 18}" y="{num(y - 12)}" width="16" height="16" '
+                f'rx="4" fill="{t["accent"]}" style="--t:{beat_at + k * BEAT:.2f}s"/>'
+                f'<text class="beat" x="{cx + 26}" y="{num(y - 0.2)}" font-size="10.5" '
+                f'font-weight="700" fill="{t["card"]}" text-anchor="middle" '
+                f'style="--t:{beat_at + k * BEAT:.2f}s">{k + 1}</text>'
+            )
+            els, caret_css = typed(t, x0, y, size, code, start[k], t["ink"], f"caret{k + 1}")
+            body += els
+            css += caret_css
+            els, caret_css = typed(
+                t,
+                comment_x,
+                y,
+                size,
+                note,
+                shown[k] + 0.35,
+                t["muted"],
+                f"note{k + 1}",
+                ' font-style="italic"',
+            )
+            body += els
+            css += caret_css
+
+        title = (
+            "Four graphs drawing themselves as the EdgeCase code under them types in: "
+            "Les Misérables colored by its six Leiden communities, the Florentine families sized "
+            "by betweenness centrality with the Medici largest, a shortest path of nine hops "
+            "across a random geometric graph, and a triangular lattice in three greedy colors."
+        )
+        svg = (
+            f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" '
+            f'viewBox="0 0 {W} {H}" role="img" aria-label="{escape(title)}">\n'
+            f"<title>{escape(title)}</title>\n"
+            f"<style>{css}{HERO_STILL}</style>\n"
+            f'<rect x="0.5" y="0.5" width="{W - 1}" height="{H - 1}" rx="14" '
+            f'fill="{t["panel"]}" stroke="{t["border"]}"/>\n' + "\n".join(body) + "\n</svg>\n"
+        )
+        write("hero", theme, svg)
+
+
 def main() -> int:
     OUT.mkdir(parents=True, exist_ok=True)
+    hero()
     network_pictures()
     robustness_chart()
     benchmark_chart()
