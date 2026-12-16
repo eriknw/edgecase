@@ -634,7 +634,7 @@ pub fn vector_knn_pairs(
                     .map(move |(j, s)| (i.min(j), i.max(j), s))
             })
             .collect();
-        pairs.sort_unstable_by(|x, y| (x.0, x.1).cmp(&(y.0, y.1)));
+        pairs.sort_unstable_by_key(|x| (x.0, x.1));
         pairs.dedup_by(|x, y| x.0 == y.0 && x.1 == y.1);
         pairs
     }))
@@ -673,7 +673,7 @@ pub fn similar_vector_pairs(
                     })
             })
             .collect();
-        pairs.sort_unstable_by(|x, y| (x.0, x.1).cmp(&(y.0, y.1)));
+        pairs.sort_unstable_by_key(|x| (x.0, x.1));
         pairs
     }))
 }
