@@ -1,11 +1,9 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/rich-iannone/edgecase/main/assets/readme/hero.dark.svg">
-    <img src="https://raw.githubusercontent.com/rich-iannone/edgecase/main/assets/readme/hero.light.svg" width="100%" alt="The Les Misérables character network drawn by EdgeCase: 77 characters in six colored Leiden communities, with each node sized by its betweenness centrality. Valjean is the largest node, at the center of the network.">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/rich-iannone/edgecase/main/assets/logo.dark.svg">
+    <img src="https://raw.githubusercontent.com/rich-iannone/edgecase/main/assets/logo.light.svg" width="406" alt="EdgeCase">
   </picture>
 </p>
-
-<h1 align="center">EdgeCase</h1>
 
 <p align="center">
   <strong>Fast, friendly graph analysis for Python.</strong><br>
@@ -19,7 +17,12 @@
   <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT license">
 </p>
 
-<p align="center"><sub>Above: <code>ec.les_miserables().cmty_leiden().betweenness_centrality().plot(color_by="cmty_leiden", size_by="betweenness_centrality", palette="Set2")</code></sub></p>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/rich-iannone/edgecase/main/assets/readme/hero.dark.svg">
+    <img src="https://raw.githubusercontent.com/rich-iannone/edgecase/main/assets/readme/hero.light.svg" width="100%" alt="Four graphs, each drawn as the line of EdgeCase code under it types in. Les Misérables (ec.les_miserables().cmty_leiden()) is colored by its six Leiden communities. The Florentine families (ec.florentine_families().betweenness_centrality()) are sized by betweenness centrality, the Medici largest at 0.522. A random geometric graph (ec.Graph().add_random_geometric_graph(60, 0.2, seed=3).shortest_path(44, 45)) has a nine-hop shortest path drawn across it. A triangular lattice (ec.Graph().add_triangular_lattice_graph(6, 10).greedy_color(strategy=&quot;dsatur&quot;)) is filled in with three greedy colors.">
+  </picture>
+</p>
 
 ---
 
