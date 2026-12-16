@@ -1669,7 +1669,8 @@ def web_google() -> Graph:
 
     Examples
     --------
-    The examples aren't run here, as the graph is downloaded. Reading it takes about 20 seconds:
+    The examples aren't run here, as the graph is downloaded. Reading it takes about a second and
+    under 1 GB of memory:
 
     ```python
     import edgecase as ec
@@ -1732,7 +1733,7 @@ def soc_livejournal() -> Graph:
 
     The graph isn't bundled with the package. The first call downloads it and caches it in
     `~/.cache/edgecase/datasets/`, and later calls read it from there (see `load_dataset()`).
-    Loading it takes several minutes and more than 38 GB of memory.
+    Loading it takes about 10 seconds and 8 GB of memory.
 
     Returns
     -------
