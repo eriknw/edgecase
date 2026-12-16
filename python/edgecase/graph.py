@@ -58228,8 +58228,9 @@ class Graph:
 
         Technical Notes
         ---------------
-        Repeated contraction costs $O(k \cdot E)$ for $k$ nodes: each merge scans the
-        current edge list, and after each merge the graph is one node smaller. The head of
+        The merge takes one pass over the nodes and edges, $O(V + E)$ however many nodes are
+        merged, and gives the graph that merging them into the first one at a time with
+        `contract_nodes()` would. The nodes left keep their creation order. The head of
         the list is the surviving node, inheriting every edge that touched any member of
         the batch; the remaining nodes disappear along with their labels and attributes, while
         the survivor keeps its own. This is the natural
