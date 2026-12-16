@@ -1273,6 +1273,51 @@ class TestParquet:
         again = ec.from_parquet(tmp / "n2.parquet", tmp / "e2.parquet")
         assert nodes_of(again) == nodes_of(h)
 
+    def test_awkward_columns(self, tmp):
+        def read(nodes, edges):
+            for table, name in ((nodes, "n.parquet"), (edges, "e.parquet")):
+                if table is not None:
+                    table.write_parquet(tmp / name)
+            return ec.from_parquet(
+                None if nodes is None else tmp / "n.parquet",
+                None if edges is None else tmp / "e.parquet",
+            )
+
+        # list keys are matched as tuples, and kept as they were in `file_id`
+        h = read(
+            pl.DataFrame({"id": [[1, 2], [3]], "label": ["a", "b"]}),
+            pl.DataFrame({"source": [[1, 2]], "target": [[3]]}),
+        )
+        assert nodes_of(h) == [("a", {"file_id": [1, 2]}), ("b", {"file_id": [3]})]
+        assert pairs(h) == [("a", "b")]
+        h = read(None, pl.DataFrame({"source": [[1, 2]], "target": [[3]]}))
+        assert pairs(h) == [("(1, 2)", "(3,)")]
+
+        # labels used twice give way to the keys, the labels going to `name` (or `file_label`,
+        # if there's a `name` column)
+        edges = pl.DataFrame({"source": [1, 2], "target": [3, 3]})
+        with pytest.warns(UserWarning, match="more than one node"):
+            h = read(pl.DataFrame({"id": [1, 2, 3], "label": ["a", "a", "b"]}), edges)
+        assert nodes_of(h) == [("1", {"name": "a"}), ("2", {"name": "a"}), ("3", {"name": "b"})]
+        assert pairs(h) == [("1", "3"), ("2", "3")]
+        nodes = pl.DataFrame({"id": [1, 2, 3], "label": ["a", "a", "b"], "name": ["x", None, "z"]})
+        with pytest.warns(UserWarning, match="more than one node"):
+            h = read(nodes, edges)
+        assert nodes_of(h) == [
+            ("1", {"name": "x", "file_label": "a"}),
+            ("2", {"file_label": "a"}),
+            ("3", {"name": "z", "file_label": "b"}),
+        ]
+
+        # a numeric `weight` column makes the graph weighted unless it's empty
+        weights = {"source": ["a", "b"], "target": ["b", "c"]}
+        h = read(None, pl.DataFrame({**weights, "weight": [None, 2]}))
+        assert h.is_weighted() and [w for _, _, w, _ in edges_of(h)] == [None, 2.0]
+        h = read(None, pl.DataFrame({**weights, "weight": [None, None]}).cast({"weight": float}))
+        assert not h.is_weighted()
+        h = read(None, pl.DataFrame({**weights, "weight": ["heavy", None]}))
+        assert not h.is_weighted() and edges_of(h)[0][3] == {"weight": "heavy"}
+
     def test_reads_the_data_frames(self, tmp):
         g = rich_graph()
         g.get_node_df().write_parquet(tmp / "n.parquet")
