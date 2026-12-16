@@ -900,23 +900,23 @@ pub fn edge_subgraph(graph: &Graph, edges: Vec<u64>) -> PyResult<Graph> {
     // Collect all nodes that are endpoints of the selected edges
     let mut node_ids: FxHashSet<u64> = FxHashSet::default();
 
-    // Validate edges and collect endpoint nodes
+    // Validate edges and collect endpoint nodes, with the ends of the selected edges found in
+    // one pass over the edge list
+    let ends: FxHashMap<u64, (u64, u64)> = graph
+        .get_edges_internal()
+        .iter()
+        .filter(|edge| edge_set.contains(&edge.id))
+        .map(|edge| (edge.id, (edge.source, edge.target)))
+        .collect();
     for &edge_id in &edges {
-        let mut found = false;
-        for edge in graph.get_edges_internal() {
-            if edge.id == edge_id {
-                node_ids.insert(edge.source);
-                node_ids.insert(edge.target);
-                found = true;
-                break;
-            }
-        }
-        if !found {
+        let Some(&(source, target)) = ends.get(&edge_id) else {
             return Err(pyo3::exceptions::PyValueError::new_err(format!(
                 "Edge with ID {} not found in graph",
                 edge_id
             )));
-        }
+        };
+        node_ids.insert(source);
+        node_ids.insert(target);
     }
 
     // Create new graph with same directedness and weightedness
