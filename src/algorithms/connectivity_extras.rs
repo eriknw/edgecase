@@ -392,6 +392,66 @@ fn directed_components_at(nodes: &[usize], arcs: &[(usize, usize)], k: i64) -> V
     out
 }
 
+/// The classes in linear time where they have a direct form: the strongly connected
+/// components for `k` = 1 on a directed graph, and on an undirected one the connected
+/// components, after removing the bridges for `k` = 2. Each class induces a subgraph that is
+/// itself k-edge-connected, so these are also the k-edge-connected subgraphs. `None` otherwise.
+fn linear_classes(
+    graph: &Graph,
+    idx: &FxHashMap<u64, usize>,
+    k: i64,
+) -> PyResult<Option<Vec<Vec<usize>>>> {
+    let mut out: Vec<Vec<usize>> = if graph.is_directed() {
+        if k != 1 {
+            return Ok(None);
+        }
+        crate::algorithms::connectivity::strongly_connected_components(graph)
+            .map_err(pyo3::exceptions::PyValueError::new_err)?
+            .into_iter()
+            .map(|c| c.iter().filter_map(|id| idx.get(id).copied()).collect())
+            .collect()
+    } else {
+        if k > 2 {
+            return Ok(None);
+        }
+        let bridges: FxHashSet<u64> = if k == 2 {
+            crate::algorithms::bridges::find_bridges_undirected(graph)?
+                .into_iter()
+                .collect()
+        } else {
+            FxHashSet::default()
+        };
+        let mut root: Vec<usize> = (0..idx.len()).collect();
+        fn find(root: &mut [usize], mut x: usize) -> usize {
+            while root[x] != x {
+                root[x] = root[root[x]];
+                x = root[x];
+            }
+            x
+        }
+        for e in graph.get_edges_internal() {
+            if bridges.contains(&e.id) {
+                continue;
+            }
+            if let (Some(&a), Some(&b)) = (idx.get(&e.source), idx.get(&e.target)) {
+                let (ra, rb) = (find(&mut root, a), find(&mut root, b));
+                root[ra] = rb;
+            }
+        }
+        let mut groups: FxHashMap<usize, Vec<usize>> = FxHashMap::default();
+        for v in 0..idx.len() {
+            let r = find(&mut root, v);
+            groups.entry(r).or_default().push(v);
+        }
+        groups.into_values().collect()
+    };
+    for g in out.iter_mut() {
+        g.sort_unstable();
+    }
+    out.sort();
+    Ok(Some(out))
+}
+
 /// Splits a node set into its k-edge-connected classes.
 type Splitter = Box<dyn Fn(&[usize]) -> Vec<Vec<usize>>>;
 
@@ -404,6 +464,15 @@ pub fn k_edge_components(graph: &Graph, k: i64, subgraphs: bool) -> PyResult<Vec
         return value_err("k must be at least 1");
     }
     let (ids, idx) = sorted_ids(graph);
+    let to_ids = |groups: Vec<Vec<usize>>| -> Vec<Vec<u64>> {
+        groups
+            .into_iter()
+            .map(|g| g.into_iter().map(|v| ids[v]).collect())
+            .collect()
+    };
+    if let Some(classes) = linear_classes(graph, &idx, k)? {
+        return Ok(to_ids(classes));
+    }
     let all: Vec<usize> = (0..ids.len()).collect();
     let split: Splitter = if graph.is_directed() {
         let arcs = arc_list(graph, &idx);
@@ -427,10 +496,7 @@ pub fn k_edge_components(graph: &Graph, k: i64, subgraphs: bool) -> PyResult<Vec
         }
         result.sort();
     }
-    Ok(result
-        .into_iter()
-        .map(|g| g.into_iter().map(|v| ids[v]).collect())
-        .collect())
+    Ok(to_ids(result))
 }
 
 /// Distinct arcs between different nodes (both orientations if undirected).
