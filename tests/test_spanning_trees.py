@@ -240,6 +240,34 @@ class TestSteinerTree:
         with pytest.raises(ValueError, match="not connected|no path"):
             g.steiner_tree(["A", "C"])
 
+    def test_negative_cycles_raise(self):
+        """A negative cycle used to lower the shortest-path distances forever, with memory
+        growing until the process was killed."""
+        cycle = [("A", "B", 1.0), ("B", "C", -1.0), ("C", "B", -1.0), ("C", "D", 1.0)]
+        d = Graph.from_edges(cycle, directed=True)
+        loop = Graph.from_edges([("A", "B", 1.0), ("B", "B", -1.0)], directed=True)
+        u = Graph.from_edges([("A", "B", 1.0), ("B", "C", -1.0), ("C", "D", 1.0)])
+        calls = [
+            lambda: d.steiner_tree(["A", "D"]),
+            lambda: d.steiner_tree(["A", "C", "D"]),
+            lambda: d.directed_steiner_tree("A", ["C", "D"]),
+            lambda: d.prize_collecting_steiner_tree({"A": 5.0, "D": 5.0}),
+            lambda: loop.steiner_tree(["A", "B"]),
+            # on an undirected graph, a negative edge is a negative cycle by itself
+            lambda: u.steiner_tree(["A", "C", "D"]),
+            lambda: u.prize_collecting_steiner_tree({"A": 5.0, "D": 5.0}),
+        ]
+        for call in calls:
+            with pytest.raises(ValueError, match="negative cycle"):
+                call()
+        # Negative edges without a negative cycle still work
+        dag = Graph.from_edges(
+            [("A", "B", 1.0), ("B", "C", -1.0), ("A", "C", 2.0), ("C", "D", 1.0)], directed=True
+        )
+        tree = dag.steiner_tree(["A", "C", "D"])
+        assert sorted(tree.get_edges_str_repr(use_labels=True)) == ["A->B", "B->C", "C->D"]
+        assert dag.directed_steiner_tree("A", ["C", "D"]).get_edge_df()["weight"].sum() == 1
+
     def test_steiner_tree_unweighted_graph(self):
         """Test Steiner tree on unweighted graph (uses weight=1.0)."""
         g = Graph()
