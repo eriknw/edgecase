@@ -16,6 +16,8 @@ from edgecase.cypher_temporal import Duration
 UTC = dt.timezone.utc
 STOCKHOLM = zoneinfo.ZoneInfo("Europe/Stockholm")
 PLUS_ONE = dt.timezone(dt.timedelta(hours=1))
+# Python's own words for 30 February, which Python 3.14 changed
+FEB_30 = r"(day is out of range for month|day 30 must be in range 1\.\.28 for month 2 in year 2015)"
 
 GRAPH = """
 CREATE (:Person {name: 'Ann', born: date('1990-05-01'), seen: datetime('2020-01-01T10:00:00+01:00'),
@@ -119,11 +121,12 @@ def test_text(g, expr, expected):
 @pytest.mark.parametrize("expr, message", [
     ("date('07/21/2015')", r"date\(\) can't read '07/21/2015'; it takes ISO 8601 text, such as "
                            r"'2015-07-21' \(line 1, column 39\)"),
-    ("date('2015-02-30')", r"date\(\) can't read '2015-02-30' \(can't make the date: day is out "
-                           r"of range for month\)"),
+    ("date('2015-02-30')", r"date\(\) can't read '2015-02-30' \(can't make the date: " + FEB_30
+                           + r"\)"),
     ("datetime('2015-07-21 21:40')", r"datetime\(\) can't read '2015-07-21 21:40' \(a T joins "
                                      r"the date and the time, not a space\)"),
-    ("localtime('25:00')", r"localtime\(\) can't read '25:00' \(hour must be in 0\.\.23\)"),
+    ("localtime('25:00')", r"localtime\(\) can't read '25:00' \(hour must be in 0\.\.23(, not "
+                           r"25)?\)"),
     ("time('10:00[Nowhere/Zone]')", r"time\(\) doesn't know the time zone 'Nowhere/Zone'"),
     ("time('10:00+18:00')", r"time\(\) can't take the offset '\+18:00', which is 18 hours"),
     ("duration('PT')", r"duration\(\) can't read 'PT'; it takes ISO 8601 text, such as "
@@ -183,8 +186,7 @@ def test_maps(g, expr, expected):
                            r"quarter, month, week, dayOfQuarter, day, ordinalDay, dayOfWeek, "
                            r"date, timezone"),
     ("date({month: 7})", r"date\(\) needs a year, to go with the month"),
-    ("date({year: 2015, month: 2, day: 30})", r"date\(\) can't make the date: day is out of "
-                                              r"range for month"),
+    ("date({year: 2015, month: 2, day: 30})", r"date\(\) can't make the date: " + FEB_30),
     ("date({year: 2015, ordinalDay: 400})", r"date\(\) can't make the date: 2015 has no day "
                                             r"400"),
     ("date({year: 2015, quarter: 5})", r"date\(\) needs a quarter from 1 to 4, not 5"),

@@ -637,7 +637,7 @@ def test_evaluate_then_replay(records, provider, capsys):
     agent.main(["evaluate", *anthropic_args(provider), "--workers", "3"])
     out = capsys.readouterr().out
     assert "Recorded" in out and "Wrote" in out
-    results = json.loads(agent.RESULTS.read_text())
+    results = json.loads(agent.RESULTS.read_text(encoding="utf-8"))
     assert results["run"]["provider"] == provider and "started" in results["run"]
     assert results["graph"]["nodes"] == 7 and results["graph"]["reports"] > 0
     rows = {r["id"]: r for r in results["questions"]}
@@ -658,7 +658,7 @@ def test_evaluate_then_replay(records, provider, capsys):
     assert [c["tool"] for c in rows["q01"]["modes"]["agent"]["calls"]] == ["find_nodes", "retrieve"]
     assert rows["q01"]["modes"]["agent"]["turns"] == 3
 
-    report = agent.REPORT.read_text()
+    report = agent.REPORT.read_text(encoding="utf-8")
     assert report.startswith("# Answering questions about A Christmas Carol\n")
     assert "| No context | – | 0 (0%) | 4 (100%) | 0 (0%) | – | – |" in report
     assert "| Agent, with the MCP tools | 3 (75%) | 3 (75%) | 1 (25%) | 0 (0%) |" in report
@@ -668,14 +668,14 @@ def test_evaluate_then_replay(records, provider, capsys):
     # Every request is recorded, so the evaluation runs again with no model, the same
     api = records[provider]
     sent = len(api.bodies)
-    replies = agent.REPLIES.read_text()
+    replies = agent.REPLIES.read_text(encoding="utf-8")
     agent.REPORT.unlink()
     agent.main(["evaluate"])
-    assert agent.REPORT.read_text() == report
-    assert len(api.bodies) == sent and agent.REPLIES.read_text() == replies
+    assert agent.REPORT.read_text(encoding="utf-8") == report
+    assert len(api.bodies) == sent and agent.REPLIES.read_text(encoding="utf-8") == replies
     # And with the model again, nothing is sent
     agent.main(["evaluate", *anthropic_args(provider), "--workers", "3"])
-    assert len(api.bodies) == sent and agent.REPORT.read_text() == report
+    assert len(api.bodies) == sent and agent.REPORT.read_text(encoding="utf-8") == report
 
 
 def test_evaluate_refuses_other_settings(records):
@@ -688,19 +688,19 @@ def test_evaluate_refuses_other_settings(records):
 
 def test_evaluate_with_a_limit_then_without_a_model(records, capsys):
     agent.main(["evaluate", *anthropic_args(), "--limit", "2"])
-    assert len(json.loads(agent.RESULTS.read_text())["questions"]) == 2
-    report = agent.REPORT.read_text()
+    assert len(json.loads(agent.RESULTS.read_text(encoding="utf-8"))["questions"]) == 2
+    report = agent.REPORT.read_text(encoding="utf-8")
     with pytest.raises(SystemExit, match=r"\d+ requests aren't recorded"):
         agent.main(["evaluate"])
-    assert agent.REPORT.read_text() == report
+    assert agent.REPORT.read_text(encoding="utf-8") == report
     agent.main(["evaluate", "--limit", "2"])
-    assert agent.REPORT.read_text() == report
+    assert agent.REPORT.read_text(encoding="utf-8") == report
 
 
 def test_evaluate_without_the_reports(records):
     agent.main(["evaluate", *anthropic_args(), "--limit", "1"])
     kept = [r for r in carol.read_jsonl(agent.REPLIES) if r["what"] != "report"]
-    agent.REPLIES.write_text("".join(json.dumps(r) + "\n" for r in kept))
+    agent.REPLIES.write_text("".join(json.dumps(r) + "\n" for r in kept), encoding="utf-8")
     with pytest.raises(SystemExit, match="community reports aren't all recorded"):
         agent.main(["evaluate", "--limit", "1"])
 
@@ -744,13 +744,13 @@ def test_ask(records, capsys):
     assert not agent.REPLIES.exists()
     # With the reports recorded, it has them, and --verbose shows what the tools return
     agent.main(["evaluate", *anthropic_args(), "--limit", "1"])
-    replies = agent.REPLIES.read_text()
+    replies = agent.REPLIES.read_text(encoding="utf-8")
     capsys.readouterr()
     agent.main(["ask", QUESTIONS[0]["question"], *anthropic_args(), "--verbose"])
     out = capsys.readouterr().out
     assert out.startswith('-> find_nodes {"text": "Scrooge"}\n   {"nodes": ')
     assert "-----Entities-----" in out
-    assert agent.REPLIES.read_text() == replies
+    assert agent.REPLIES.read_text(encoding="utf-8") == replies
 
 
 def test_check_settings_in_another_file(tmp_path):

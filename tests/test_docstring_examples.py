@@ -252,6 +252,7 @@ def test_all_docstring_examples():
     skipped = 0
     shared_ns: dict = {}  # namespace shared within a (filepath, context) group
     current_group: tuple = ()
+    group_skip = ""  # why the group's examples are skipped, once one is for a missing package
     # The event loop shared within a group too, as a notebook's is
     loop = asyncio.new_event_loop()
 
@@ -265,14 +266,20 @@ def test_all_docstring_examples():
             if group_key != current_group:
                 shared_ns = _make_namespace()
                 current_group = group_key
+                group_skip = ""
                 loop.close()
                 loop = asyncio.new_event_loop()
 
             remote = _remote_dataset(context)
             if remote:
                 success, error = True, f"{remote} is downloaded"
+            elif group_skip:
+                # The later blocks build on the one that couldn't import its package
+                success, error = True, group_skip
             else:
                 success, error = execute_code_example(code, context, namespace=shared_ns, loop=loop)
+                if success and error:
+                    group_skip = error
 
             if success and error:
                 print(f"- SKIPPED ({error})")
