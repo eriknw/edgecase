@@ -10,6 +10,7 @@ import warnings
 import xml.etree.ElementTree as ET
 from array import array
 from collections.abc import Mapping
+from itertools import chain
 from pathlib import Path
 from typing import Any, Optional, Sequence, Union
 
@@ -239,61 +240,100 @@ def _build_graph(
     The nodes are numbered in order unless `keys_are_ids`, when the keys (all positive integers)
     are the node IDs. `edge_ids`, if given, are the IDs of the edges.
     """
-    index: dict[Any, int] = {}
-    keys: list = []
-    labels: list[Optional[str]] = []
-    attrs: list[dict] = []
-    for key, label, node_attrs in nodes:
-        if key in index:
-            raise ValueError(f"Node id {key!r} appears more than once in the file")
-        index[key] = len(keys)
-        keys.append(key)
-        labels.append(None if label is None else str(label))
-        attrs.append(node_attrs)
-    for source, target, _, _ in edges:
-        for key in (source, target):
-            if key not in index:
-                index[key] = len(keys)
-                keys.append(key)
-                labels.append(None)
-                attrs.append({})
+    keys, labels, node_attrs = (list(c) for c in zip(*nodes)) if nodes else ([], [], [])
+    sources, targets, weights, edge_attrs = (
+        (list(c) for c in zip(*edges)) if edges else ([], [], [], [])
+    )
+    return _build_columns(
+        keys,
+        labels,
+        [_clean(attrs) for attrs in node_attrs],
+        sources,
+        targets,
+        weights,
+        [_clean(attrs) for attrs in edge_attrs],
+        directed,
+        weighted,
+        graph_name,
+        code,
+        keys_are_ids,
+        edge_ids,
+    )
 
-    resolved = [str(key) if label is None else label for key, label in zip(keys, labels)]
+
+def _build_columns(
+    keys: list,
+    labels: Optional[list],
+    node_attrs: Optional[list[Optional[dict]]],
+    sources: list,
+    targets: list,
+    weights: Optional[list[Optional[float]]],
+    edge_attrs: Optional[list[Optional[dict]]],
+    directed: bool,
+    weighted: bool,
+    graph_name: Optional[str],
+    code: str,
+    keys_are_ids: bool = False,
+    edge_ids: Optional[list[int]] = None,
+) -> Graph:
+    """`_build_graph()` from columns: the nodes' keys, labels and attributes, and the edges'
+    source and target keys, weights and attributes. Each attribute is a dict without `None`
+    values or `None`, and `labels`, `node_attrs`, `weights` or `edge_attrs` can be `None` for
+    none at all."""
+    keys = list(keys)
+    index = dict(zip(keys, range(len(keys))))
+    if len(index) < len(keys):
+        seen: set = set()
+        dupe = next(key for key in keys if key in seen or seen.add(key))
+        raise ValueError(f"Node id {dupe!r} appears more than once in the file")
+    given = len(keys)
+    for key in chain.from_iterable(zip(sources, targets)):
+        if key not in index:
+            index[key] = len(keys)
+            keys.append(key)
+
+    if labels is None:
+        resolved = [str(key) for key in keys]
+    else:
+        resolved = [str(key) if label is None else str(label) for key, label in zip(keys, labels)]
+        resolved += [str(key) for key in keys[given:]]
     if len(set(resolved)) < len(resolved):
-        seen: set[str] = set()
+        seen = set()
         dupe = next(label for label in resolved if label in seen or seen.add(label))
         by_key = [str(key) for key in keys]
         if len(set(by_key)) < len(by_key):
             raise ValueError(f"Node label {dupe!r} is used by more than one node")
-        attr = "file_label" if any("name" in a for a in attrs) else "name"
+        named = node_attrs is not None and any(a is not None and "name" in a for a in node_attrs)
+        attr = "file_label" if named else "name"
         warnings.warn(
             f"Node label {dupe!r} is used by more than one node, so the file's node ids are used "
             f"as labels instead; the labels from the file are kept in the {attr!r} attribute",
             stacklevel=3,
         )
-        for node_attrs, label in zip(attrs, labels):
+        node_attrs = [None] * given if node_attrs is None else list(node_attrs)
+        for i, label in enumerate(labels):
             if label is not None:
-                node_attrs[attr] = label
+                node_attrs[i] = {**(node_attrs[i] or {}), attr: str(label)}
         resolved = by_key
+    if node_attrs is not None:
+        node_attrs = node_attrs + [None] * (len(keys) - given)
 
     graph = Graph(directed=directed, weighted=weighted, graph_name=graph_name)
     first = graph._graph.next_node_id
-    graph._graph.add_nodes_from(
-        resolved, [_clean(node_attrs) for node_attrs in attrs], keys if keys_are_ids else None
-    )
+    graph._graph.add_nodes_from(resolved, node_attrs, keys if keys_are_ids else None)
     ids = keys if keys_are_ids else range(first, first + len(keys))
     # The step log reads each edge's labels from the positions of its ends among the nodes
     typecode = "I" if len(keys) <= 2**32 else "Q"
-    sources = array(typecode, [index[source] for source, _, _, _ in edges])
-    targets = array(typecode, [index[target] for _, target, _, _ in edges])
+    source_at = array(typecode, map(index.__getitem__, sources))
+    target_at = array(typecode, map(index.__getitem__, targets))
     graph._graph.add_edges_from(
-        [ids[s] for s in sources],
-        [ids[t] for t in targets],
-        [weight for _, _, weight, _ in edges] if weighted else None,
-        [_clean(edge_attrs) for _, _, _, edge_attrs in edges],
+        [ids[s] for s in source_at],
+        [ids[t] for t in target_at],
+        weights if weighted else None,
+        edge_attrs,
         edge_ids,
     )
-    pairs = LabelPairs(resolved, sources, targets)
+    pairs = LabelPairs(resolved, source_at, target_at)
 
     method = code.split("(", 1)[0]
     graph._record_step(
@@ -2814,68 +2854,115 @@ def _from_tables(
     JSON, `node_vectors` and `edge_vectors` those written from vectors (besides the columns of
     32-bit float arrays, which are read as vectors anyway), and `weighted=None` is weighted when
     the edges have a numeric `weight` column."""
-    nodes = []
+    # Column by column, as a loop over the rows cost about 3 µs and 500 bytes an edge
+    keys, labels, node_attrs = [], None, None
+    keys_are_ids = True
     # The `id` values, in a `file_id` attribute, if they turn out not to be the IDs
-    node_keys = None
+    node_file_ids = None
     if node_table is not None:
         table = node_table
         if "id" not in table.columns and "label" not in table.columns:
             raise ValueError("A node table needs an 'id' or a 'label' column")
         key_column = "id" if "id" in table.columns else "label"
+        if table[key_column].null_count():
+            raise ValueError(f"Every node needs a {key_column!r} value")
         has_layout = "layout_x" in table.columns and "layout_y" in table.columns
         columns = _table_columns(table, node_json, node_vectors)
-        keys = columns.pop("id", None)
+        ids = columns.pop("id", None)
         labels = columns.pop("label", None)
         layout = [columns.pop(name, None) for name in _LAYOUT_COLUMNS]
-        if keys is None:
-            keys = labels
-        elif labels is not None and _FILE_ID not in columns:
-            node_keys = keys
-        for i in range(table.height):
-            if keys[i] is None:
-                raise ValueError(f"Every node needs a {key_column!r} value")
-            attrs = {name: values[i] for name, values in columns.items()}
-            if has_layout and layout[0][i] is not None and layout[1][i] is not None:
-                z = layout[2][i] if layout[2] is not None else None
-                attrs["pos"] = [layout[0][i], layout[1][i]] + ([] if z is None else [z])
-            label = None if labels is None or labels[i] is None else str(labels[i])
-            nodes.append((_hashable(keys[i]), label, attrs))
+        keys = _key_column(table[key_column], labels if ids is None else ids)
+        if ids is not None and labels is not None and _FILE_ID not in columns:
+            node_file_ids = ids
+        keys_are_ids = _positive_ints(table[key_column])
+        node_attrs = _row_attrs(columns)
+        if has_layout:
+            node_attrs = node_attrs or [None] * table.height
+            z = layout[2] or [None] * table.height
+            for i, (x, y) in enumerate(zip(layout[0], layout[1])):
+                if x is not None and y is not None:
+                    pos = [x, y] + ([] if z[i] is None else [z[i]])
+                    node_attrs[i] = {**(node_attrs[i] or {}), "pos": pos}
 
-    edges = []
+    sources, targets, weights, edge_attrs = [], [], None, None
     edge_ids = None
     if edge_table is not None:
         table = edge_table
         if "source" not in table.columns or "target" not in table.columns:
             raise ValueError("An edge table needs 'source' and 'target' columns")
+        if table["source"].null_count() or table["target"].null_count():
+            raise ValueError("Every edge needs a 'source' and a 'target'")
         columns = _table_columns(table, edge_json, edge_vectors)
-        sources, targets = columns.pop("source"), columns.pop("target")
+        sources = _key_column(table["source"], columns.pop("source"))
+        targets = _key_column(table["target"], columns.pop("target"))
+        keys_are_ids = (
+            keys_are_ids and _positive_ints(table["source"]) and _positive_ints(table["target"])
+        )
         ids = columns.pop("id", None)
-        weights = None
         if "weight" in columns and table.schema["weight"].is_numeric():
-            weights = columns.pop("weight")
-        for i in range(table.height):
-            if sources[i] is None or targets[i] is None:
-                raise ValueError("Every edge needs a 'source' and a 'target'")
-            weight = None if weights is None or weights[i] is None else float(weights[i])
-            attrs = {name: values[i] for name, values in columns.items()}
-            edges.append((_hashable(sources[i]), _hashable(targets[i]), weight, attrs))
-        if ids is not None and len(set(ids)) == len(ids) and all(map(_positive_int, ids)):
+            columns.pop("weight")
+            weights = table["weight"].cast(pl.Float64).to_list()
+        edge_attrs = _row_attrs(columns)
+        if ids is not None and table["id"].n_unique() == table.height and _positive_ints(
+            table["id"]
+        ):
             edge_ids = ids
         elif ids is not None and _FILE_ID not in columns:
-            for (_, _, _, attrs), value in zip(edges, ids):
-                if value is not None:
-                    attrs[_FILE_ID] = value
+            edge_attrs = _with_file_ids(edge_attrs or [None] * table.height, ids)
 
     if weighted is None:
-        weighted = any(weight is not None for _, _, weight, _ in edges)
+        weighted = weights is not None and edge_table["weight"].null_count() < len(weights)
 
-    keys_are_ids = all(_positive_int(key) for key, _, _ in nodes) and all(
-        _positive_int(source) and _positive_int(target) for source, target, _, _ in edges
+    if node_file_ids is not None and not keys_are_ids:
+        node_attrs = _with_file_ids(node_attrs or [None] * len(node_file_ids), node_file_ids)
+    return _build_columns(
+        keys,
+        labels,
+        node_attrs,
+        sources,
+        targets,
+        weights,
+        edge_attrs,
+        directed,
+        weighted,
+        graph_name,
+        code,
+        keys_are_ids,
+        edge_ids,
     )
-    if node_keys is not None and not keys_are_ids:
-        for (_, _, attrs), value in zip(nodes, node_keys):
-            attrs[_FILE_ID] = value
-    return _build_graph(nodes, edges, directed, weighted, graph_name, code, keys_are_ids, edge_ids)
+
+
+def _key_column(column: pl.Series, values: list) -> list:
+    """The values of a column of node keys, those of lists made tuples (see `_hashable()`)."""
+    if column.dtype.is_nested():
+        return [_hashable(value) for value in values]
+    return values
+
+
+def _positive_ints(column: pl.Series) -> bool:
+    """Whether a column's values are all positive integers, which can be node or edge IDs."""
+    if not column.dtype.is_integer() or column.null_count():
+        return False
+    return column.len() == 0 or column.min() >= 1
+
+
+def _row_attrs(columns: dict[str, list]) -> Optional[list[Optional[dict]]]:
+    """Each row's attributes from attribute columns, without `None` values (`None` for a row
+    with none), or `None` when there are no columns."""
+    if not columns:
+        return None
+    names = list(columns)
+    return [
+        {name: value for name, value in zip(names, row) if value is not None} or None
+        for row in zip(*columns.values())
+    ]
+
+
+def _with_file_ids(attrs: list[Optional[dict]], values: list) -> list[Optional[dict]]:
+    """Row attributes with each row's value from `values`, if not `None`, as its `file_id`."""
+    return [
+        a if value is None else {**(a or {}), _FILE_ID: value} for a, value in zip(attrs, values)
+    ]
 
 
 def from_csv(
@@ -3025,10 +3112,6 @@ def _json_value(text: str) -> Any:
         return json.loads(text)
     except ValueError:
         return text
-
-
-def _positive_int(value: Any) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool) and value >= 1
 
 
 # =============================================================================
