@@ -872,6 +872,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
     // Bipartite algorithms
     m.add_function(wrap_pyfunction!(algorithms::bipartite::bipartite_sets, m)?)?;
+    m.add_function(wrap_pyfunction!(algorithms::bipartite::odd_cycle, m)?)?;
     m.add_function(wrap_pyfunction!(
         algorithms::bipartite::bipartite_projection,
         m
