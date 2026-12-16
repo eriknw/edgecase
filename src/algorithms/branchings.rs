@@ -8,6 +8,7 @@
 
 use crate::graph::{Edge, Graph, Node};
 use crate::utils::Seed;
+use itertools::Itertools;
 use nalgebra as na;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
@@ -94,120 +95,192 @@ impl W {
     }
 }
 
-/// Maximum-weight branching (Edmonds 1967, with Karp's 1971 cycle contraction) on nodes
-/// `0..n`. Returns indices into `edges`. Only positive-weight edges can be chosen; ties go
-/// to the earliest edge.
-pub(crate) fn max_branching(n: usize, edges: &[(usize, usize, W)]) -> Vec<usize> {
-    // Heaviest positive in-edge of every node
-    let mut best: Vec<Option<usize>> = vec![None; n];
-    for (i, &(u, v, w)) in edges.iter().enumerate() {
-        if u == v || !w.positive() {
+/// The heaviest positive edge of `list` (edge index and weight), the earliest of equals.
+fn heaviest(list: &[(usize, W)]) -> Option<(usize, W)> {
+    let mut pick: Option<(usize, W)> = None;
+    for &(i, w) in list {
+        if !w.positive() {
             continue;
         }
-        match best[v] {
-            Some(j) if edges[j].2.cmp(&w) != Ordering::Less => {}
-            _ => best[v] = Some(i),
+        match pick {
+            Some((_, b)) if b.cmp(&w) != Ordering::Less => {}
+            _ => pick = Some((i, w)),
         }
     }
+    pick
+}
 
-    // Cycles of the chosen in-edges (each node has at most one, so each is a simple cycle)
-    let mut state = vec![0u8; n]; // 0 new, 1 on the current walk, 2 done
-    let mut cycle_of = vec![usize::MAX; n];
-    let mut cycles: Vec<Vec<usize>> = Vec::new();
-    for start in 0..n {
-        let mut walk = Vec::new();
-        let mut x = start;
-        while state[x] == 0 {
-            state[x] = 1;
-            walk.push(x);
-            match best[x] {
-                Some(e) => x = edges[e].0,
-                None => break,
-            }
-        }
-        if state[x] == 1 && best[x].is_some() && walk.contains(&x) {
-            let pos = walk.iter().position(|&y| y == x).unwrap();
-            let cycle: Vec<usize> = walk[pos..].to_vec();
-            for &y in &cycle {
-                cycle_of[y] = cycles.len();
-            }
-            cycles.push(cycle);
-        }
-        for y in walk {
-            state[y] = 2;
-        }
+/// The root of `x` in a union-find forest kept without path compression, so that unions can
+/// be undone.
+fn root_of(parent: &[usize], mut x: usize) -> usize {
+    while parent[x] != x {
+        x = parent[x];
     }
-    if cycles.is_empty() {
-        return best.into_iter().flatten().collect();
-    }
+    x
+}
 
-    // Contract every cycle into one node
-    let mut comp = vec![usize::MAX; n];
-    let mut m = cycles.len();
-    for (c, cycle) in cycles.iter().enumerate() {
-        for &y in cycle {
-            comp[y] = c;
+/// Maximum-weight branching (Edmonds 1967, with Karp's 1971 cycle contraction) on nodes
+/// `0..n`. Returns indices into `edges`, sorted. Only positive-weight edges can be chosen; ties
+/// go to the earliest edge.
+///
+/// Each round contracts every cycle of the chosen in-edges. A node outside the cycles keeps
+/// its in-edges, their weights and so its choice, so only the contracted nodes are rebuilt
+/// (their members' in-edges merged in edge order and reweighted) and searched from for new
+/// cycles, as every new cycle passes through one. A round costs the in-degree of the cycles
+/// rather than the whole graph, and memory stays linear however many rounds there are (about
+/// n / 3 on sparse random graphs, one cycle each).
+pub(crate) fn max_branching(n: usize, edges: &[(usize, usize, W)]) -> Vec<usize> {
+    // Nodes 0..n, then one per contracted cycle, with their in-edges and chosen in-edge
+    let mut incoming: Vec<Vec<(usize, W)>> = vec![Vec::new(); n];
+    for (i, &(u, v, w)) in edges.iter().enumerate() {
+        if u != v {
+            incoming[v].push((i, w));
         }
     }
-    for x in 0..n {
-        if comp[x] == usize::MAX {
-            comp[x] = m;
-            m += 1;
-        }
-    }
-    let min_edge: Vec<usize> = cycles
-        .iter()
-        .map(|cycle| {
-            let mut pick = best[cycle[0]].unwrap();
-            for &y in &cycle[1..] {
-                let e = best[y].unwrap();
-                if edges[e].2.cmp(&edges[pick].2) == Ordering::Less {
-                    pick = e;
+    let mut best: Vec<Option<(usize, W)>> = incoming.iter().map(|list| heaviest(list)).collect();
+    let mut contracted = vec![false; n];
+    // Per cycle: its members with their chosen edges, its lightest chosen edge, and the set
+    // roots it joined. The sets of original nodes are joined by size, so that undoing the
+    // unions in reverse expands the cycles again.
+    let mut members: Vec<Vec<(usize, usize)>> = Vec::new();
+    let mut min_edge: Vec<usize> = Vec::new();
+    let mut joined: Vec<Vec<usize>> = Vec::new();
+    let mut parent: Vec<usize> = (0..n).collect();
+    let mut size = vec![1usize; n];
+    let mut rep: Vec<usize> = (0..n).collect(); // the set root of each node
+    let mut label: Vec<usize> = (0..n).collect(); // the node of each set root
+
+    // A node is dead once its chosen edges lead back to a node with none: it can't reach a
+    // cycle again, as nothing on that path changes
+    let mut dead = vec![false; n];
+    let mut visit = vec![0usize; n];
+    let mut walks = 0;
+    let mut starts: Vec<usize> = (0..n).collect();
+    loop {
+        // The cycles in the order that a scan from node 0 finds them, with the nodes
+        // contracted last numbered first, as only walks from those can reach a new cycle
+        let first = walks + 1;
+        let mut cycles: Vec<Vec<usize>> = Vec::new();
+        for &start in &starts {
+            walks += 1;
+            let mut walk = Vec::new();
+            let mut x = start;
+            while !dead[x] && visit[x] < first {
+                visit[x] = walks;
+                walk.push(x);
+                match best[x] {
+                    Some((e, _)) => x = label[root_of(&parent, edges[e].0)],
+                    None => break,
                 }
             }
-            pick
-        })
-        .collect();
-    let mut sub_edges = Vec::new();
-    let mut origin = Vec::new();
-    for (i, &(u, v, w)) in edges.iter().enumerate() {
-        let (cu, cv) = (comp[u], comp[v]);
-        if cu == cv {
-            continue;
+            if !dead[x] && visit[x] == walks && best[x].is_some() {
+                if let Some(pos) = walk.iter().position(|&y| y == x) {
+                    cycles.push(walk.split_off(pos));
+                }
+            } else if dead[x] || best[x].is_none() {
+                for y in walk {
+                    dead[y] = true;
+                }
+            }
         }
-        let w2 = match cycle_of[v] {
-            usize::MAX => w,
-            c => w.shift(edges[best[v].unwrap()].2, edges[min_edge[c]].2),
-        };
-        sub_edges.push((cu, cv, w2));
-        origin.push(i);
+        if cycles.is_empty() {
+            break;
+        }
+
+        starts.clear();
+        for cycle in cycles {
+            let ms: Vec<(usize, usize, W)> = cycle
+                .iter()
+                .filter_map(|&y| best[y].map(|(e, w)| (y, e, w)))
+                .collect();
+            let Some(&head) = ms.first() else {
+                continue;
+            };
+            let low = ms[1..].iter().fold(head, |a, &b| {
+                if b.2.cmp(&a.2) == Ordering::Less {
+                    b
+                } else {
+                    a
+                }
+            });
+            let c = best.len();
+            let base = ms
+                .iter()
+                .map(|m| rep[m.0])
+                .max_by_key(|&r| size[r])
+                .unwrap_or(rep[head.0]);
+            let mut roots = Vec::new();
+            for &(y, _, _) in &ms {
+                let r = rep[y];
+                if r != base {
+                    parent[r] = base;
+                    size[base] += size[r];
+                    roots.push(r);
+                }
+                contracted[y] = true;
+            }
+            rep.push(base);
+            label[base] = c;
+
+            // In-edges from outside the cycle, reweighted as Karp's contraction does
+            let mut lists = Vec::with_capacity(ms.len());
+            for &(y, _, w_y) in &ms {
+                let mut list = std::mem::take(&mut incoming[y]);
+                list.retain_mut(|(e, w)| {
+                    let inside = root_of(&parent, edges[*e].0) == base;
+                    if !inside {
+                        *w = w.shift(w_y, low.2);
+                    }
+                    !inside
+                });
+                lists.push(list);
+            }
+            let merged: Vec<(usize, W)> = lists.into_iter().kmerge_by(|a, b| a.0 < b.0).collect();
+            best.push(heaviest(&merged));
+            incoming.push(merged);
+            contracted.push(false);
+            dead.push(false);
+            visit.push(0);
+            members.push(ms.iter().map(|&(y, e, _)| (y, e)).collect());
+            min_edge.push(low.1);
+            joined.push(roots);
+            starts.push(c);
+        }
     }
 
-    let chosen: Vec<usize> = max_branching(m, &sub_edges)
-        .into_iter()
-        .map(|j| origin[j])
+    // Expand the cycles, last first: the member that the chosen edge enters drops its own
+    // chosen edge, and a cycle that nothing enters drops its lightest one
+    let mut entering: Vec<Option<usize>> = best
+        .iter()
+        .zip(&contracted)
+        .map(|(b, &done)| if done { None } else { b.map(|(e, _)| e) })
         .collect();
-    let mut entered: Vec<Option<usize>> = vec![None; cycles.len()];
-    for &e in &chosen {
-        let v = edges[e].1;
-        if cycle_of[v] != usize::MAX {
-            entered[cycle_of[v]] = Some(v);
+    let mut chosen: Vec<usize> = entering.iter().flatten().copied().collect();
+    for c in (n..best.len()).rev() {
+        let k = c - n;
+        for &r in &joined[k] {
+            parent[r] = r;
+        }
+        for &(y, _) in &members[k] {
+            label[rep[y]] = y;
+        }
+        let drop = match entering[c] {
+            Some(e) => {
+                let v = label[root_of(&parent, edges[e].1)];
+                entering[v] = Some(e);
+                best[v].map(|(b, _)| b)
+            }
+            None => Some(min_edge[k]),
+        };
+        for &(y, e) in &members[k] {
+            if Some(e) != drop {
+                entering[y] = Some(e);
+                chosen.push(e);
+            }
         }
     }
-    let mut result = chosen;
-    for (c, cycle) in cycles.iter().enumerate() {
-        let drop = match entered[c] {
-            Some(v) => best[v].unwrap(),
-            None => min_edge[c],
-        };
-        result.extend(
-            cycle
-                .iter()
-                .map(|&y| best[y].unwrap())
-                .filter(|&e| e != drop),
-        );
-    }
-    result
+    chosen.sort_unstable();
+    chosen
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -426,6 +499,7 @@ pub struct ArborescenceIter {
     edge_ids: Vec<u64>,
     heap: BinaryHeap<Pending>,
     seq: u64,
+    last: Option<Pending>,
 }
 
 impl ArborescenceIter {
@@ -471,6 +545,7 @@ impl ArborescenceIter {
             edge_ids,
             heap,
             seq: 0,
+            last: None,
         })
     }
 
@@ -479,12 +554,18 @@ impl ArborescenceIter {
     }
 
     fn __next__(&mut self) -> Option<Vec<u64>> {
+        // The last tree's partition is split only when the next one is asked for (one solve
+        // per tree edge), so the best tree costs a single solve
+        if let Some(entry) = self.last.take() {
+            let (n, edges) = (self.n, &self.edges);
+            split_partition(&mut self.heap, &mut self.seq, &entry, |state| {
+                Self::solve(n, edges, state)
+            });
+        }
         let entry = self.heap.pop()?;
-        let (n, edges) = (self.n, &self.edges);
-        split_partition(&mut self.heap, &mut self.seq, &entry, |state| {
-            Self::solve(n, edges, state)
-        });
-        Some(entry.tree.iter().map(|&i| self.edge_ids[i]).collect())
+        let tree = entry.tree.iter().map(|&i| self.edge_ids[i]).collect();
+        self.last = Some(entry);
+        Some(tree)
     }
 }
 
@@ -594,6 +675,7 @@ pub struct SpanningTreeIter {
     minimum: bool,
     heap: BinaryHeap<Pending>,
     seq: u64,
+    last: Option<Pending>,
 }
 
 impl SpanningTreeIter {
@@ -638,6 +720,7 @@ impl SpanningTreeIter {
             minimum,
             heap,
             seq: 0,
+            last: None,
         })
     }
 
@@ -646,12 +729,17 @@ impl SpanningTreeIter {
     }
 
     fn __next__(&mut self) -> Option<Vec<u64>> {
+        // As for arborescences, the last tree's partition is split only now
+        if let Some(entry) = self.last.take() {
+            let (data, minimum) = (&self.data, self.minimum);
+            split_partition(&mut self.heap, &mut self.seq, &entry, |state| {
+                Self::solve(data, minimum, state)
+            });
+        }
         let entry = self.heap.pop()?;
-        let (data, minimum) = (&self.data, self.minimum);
-        split_partition(&mut self.heap, &mut self.seq, &entry, |state| {
-            Self::solve(data, minimum, state)
-        });
-        Some(entry.tree.iter().map(|&i| self.data.edge_ids[i]).collect())
+        let tree = entry.tree.iter().map(|&i| self.data.edge_ids[i]).collect();
+        self.last = Some(entry);
+        Some(tree)
     }
 }
 
@@ -1341,4 +1429,179 @@ pub fn from_prufer_sequence(sequence: Vec<i64>) -> PyResult<Vec<(usize, usize)>>
     let last: Vec<usize> = (0..n).filter(|&k| degree[k] == 1).collect();
     edges.push((u, last[0]));
     Ok(edges)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The recursive contraction that `max_branching` replaced, which rebuilt the whole graph
+    /// every round
+    fn reference(n: usize, edges: &[(usize, usize, W)]) -> Vec<usize> {
+        // Heaviest positive in-edge of every node
+        let mut best: Vec<Option<usize>> = vec![None; n];
+        for (i, &(u, v, w)) in edges.iter().enumerate() {
+            if u == v || !w.positive() {
+                continue;
+            }
+            match best[v] {
+                Some(j) if edges[j].2.cmp(&w) != Ordering::Less => {}
+                _ => best[v] = Some(i),
+            }
+        }
+
+        // Cycles of the chosen in-edges (each node has at most one, so each is a simple cycle)
+        let mut state = vec![0u8; n]; // 0 new, 1 on the current walk, 2 done
+        let mut cycle_of = vec![usize::MAX; n];
+        let mut cycles: Vec<Vec<usize>> = Vec::new();
+        for start in 0..n {
+            let mut walk = Vec::new();
+            let mut x = start;
+            while state[x] == 0 {
+                state[x] = 1;
+                walk.push(x);
+                match best[x] {
+                    Some(e) => x = edges[e].0,
+                    None => break,
+                }
+            }
+            if state[x] == 1 && best[x].is_some() && walk.contains(&x) {
+                let pos = walk.iter().position(|&y| y == x).unwrap();
+                let cycle: Vec<usize> = walk[pos..].to_vec();
+                for &y in &cycle {
+                    cycle_of[y] = cycles.len();
+                }
+                cycles.push(cycle);
+            }
+            for y in walk {
+                state[y] = 2;
+            }
+        }
+        if cycles.is_empty() {
+            return best.into_iter().flatten().collect();
+        }
+
+        // Contract every cycle into one node
+        let mut comp = vec![usize::MAX; n];
+        let mut m = cycles.len();
+        for (c, cycle) in cycles.iter().enumerate() {
+            for &y in cycle {
+                comp[y] = c;
+            }
+        }
+        for x in 0..n {
+            if comp[x] == usize::MAX {
+                comp[x] = m;
+                m += 1;
+            }
+        }
+        let min_edge: Vec<usize> = cycles
+            .iter()
+            .map(|cycle| {
+                let mut pick = best[cycle[0]].unwrap();
+                for &y in &cycle[1..] {
+                    let e = best[y].unwrap();
+                    if edges[e].2.cmp(&edges[pick].2) == Ordering::Less {
+                        pick = e;
+                    }
+                }
+                pick
+            })
+            .collect();
+        let mut sub_edges = Vec::new();
+        let mut origin = Vec::new();
+        for (i, &(u, v, w)) in edges.iter().enumerate() {
+            let (cu, cv) = (comp[u], comp[v]);
+            if cu == cv {
+                continue;
+            }
+            let w2 = match cycle_of[v] {
+                usize::MAX => w,
+                c => w.shift(edges[best[v].unwrap()].2, edges[min_edge[c]].2),
+            };
+            sub_edges.push((cu, cv, w2));
+            origin.push(i);
+        }
+
+        let chosen: Vec<usize> = reference(m, &sub_edges)
+            .into_iter()
+            .map(|j| origin[j])
+            .collect();
+        let mut entered: Vec<Option<usize>> = vec![None; cycles.len()];
+        for &e in &chosen {
+            let v = edges[e].1;
+            if cycle_of[v] != usize::MAX {
+                entered[cycle_of[v]] = Some(v);
+            }
+        }
+        let mut result = chosen;
+        for (c, cycle) in cycles.iter().enumerate() {
+            let drop = match entered[c] {
+                Some(v) => best[v].unwrap(),
+                None => min_edge[c],
+            };
+            result.extend(
+                cycle
+                    .iter()
+                    .map(|&y| best[y].unwrap())
+                    .filter(|&e| e != drop),
+            );
+        }
+        result
+    }
+
+    #[test]
+    fn max_branching_matches_full_contraction() {
+        let mut rng = ChaCha8Rng::seed_from_u64(7);
+        for round in 0..3000 {
+            let n = rng.gen_range(1..14);
+            let m = rng.gen_range(0..40);
+            let floats = round % 3 == 0;
+            let edges: Vec<(usize, usize, W)> = (0..m)
+                .map(|_| {
+                    let w = if floats {
+                        match rng.gen_range(0..20) {
+                            0 => f64::INFINITY,
+                            1 => f64::NEG_INFINITY,
+                            2 => 1e-17,
+                            _ => rng.gen_range(-3.0..5.0),
+                        }
+                    } else {
+                        rng.gen_range(-2..5) as f64
+                    };
+                    let f = (rng.gen_range(0..6) == 0) as i64;
+                    let k = (round % 2) as i64;
+                    (rng.gen_range(0..n), rng.gen_range(0..n), W { f, k, w })
+                })
+                .collect();
+            let mut expected = reference(n, &edges);
+            expected.sort_unstable();
+            assert_eq!(max_branching(n, &edges), expected, "round {round}");
+        }
+    }
+
+    #[test]
+    fn max_branching_matches_on_long_contractions() {
+        // A path with random chords and tied weights contracts about n / 3 times
+        let mut rng = ChaCha8Rng::seed_from_u64(11);
+        for n in [50, 200, 600] {
+            for sign in [1.0, -1.0] {
+                let mut edges: Vec<(usize, usize, W)> = Vec::new();
+                for i in 0..n {
+                    let (u, v) = if i + 1 < n {
+                        (i, i + 1)
+                    } else {
+                        (rng.gen_range(0..n), rng.gen_range(0..n))
+                    };
+                    for (a, b) in [(u, v), (rng.gen_range(0..n), rng.gen_range(0..n))] {
+                        let w = sign * (1 + (a * 31 + b) % 5) as f64;
+                        edges.push((a, b, W { f: 0, k: 1, w }));
+                    }
+                }
+                let mut expected = reference(n, &edges);
+                expected.sort_unstable();
+                assert_eq!(max_branching(n, &edges), expected, "n {n}");
+            }
+        }
+    }
 }
