@@ -5,6 +5,7 @@ import math
 import unicodedata
 import uuid
 import zoneinfo
+from array import array
 from collections.abc import Iterable, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from typing import Any, Callable, Iterator, Optional, Union
@@ -48,11 +49,16 @@ from edgecase.steps import (
     KIND_SELECT,
     KIND_TRANSFORM,
     KIND_TRAVERSE,
+    LabelPairs,
     Step,
     StepDelta,
     StepList,
     auto_narrate,
 )
+
+# Rows of a DataFrame handed to the Rust core at a time when building a graph from it, which
+# bounds the Python objects alive at once
+_BULK_ROWS = 1 << 18
 
 # ==============================================================================
 # Core Data Structures
@@ -1168,7 +1174,6 @@ class Graph:
     ):
         self._graph = rust.Graph(directed=directed, weighted=weighted)
         self._graph_name = graph_name
-        self._nodes_df_provided = nodes_df is not None
 
         # Track computations and aesthetics for describe()
         self._computations = []  # List of (method_name, params, attr_name) tuples
@@ -1183,39 +1188,17 @@ class Graph:
         self._pending_note: Optional[str] = None
         self._recording_depth: int = 0
 
-        # Initialize from DataFrames if provided
-        has_df = nodes_df is not None or edges_df is not None
-
-        id_to_label_map = {}
-        with self._no_recording():
+        # Initialize from DataFrames if provided, a column at a time (one add_node() and
+        # add_edge() call a row used to cost 3 µs and 460 bytes an edge)
+        if nodes_df is not None or edges_df is not None:
+            id_to_label_map, node_labels = {}, None
             if nodes_df is not None:
-                id_to_label_map = self._init_from_nodes_df(nodes_df)
-
-            if edges_df is not None:
-                self._init_from_edges_df(edges_df, id_to_label_map)
-
-        if has_df:
-            node_labels = []
-            if nodes_df is not None:
-                node_labels = [
-                    str(row["label"]) if "label" in nodes_df.columns else str(row["id"])
-                    for row in nodes_df.iter_rows(named=True)
-                ]
+                id_to_label_map, node_labels = self._init_from_nodes_df(nodes_df)
             edge_pairs = []
             if edges_df is not None:
-                for row in edges_df.iter_rows(named=True):
-                    src = id_to_label_map.get(str(row["from"]), str(row["from"]))
-                    tgt = id_to_label_map.get(str(row["to"]), str(row["to"]))
-                    edge_pairs.append((src, tgt))
-            if not node_labels and edge_pairs:
-                seen = set()
-                for s, t in edge_pairs:
-                    if s not in seen:
-                        node_labels.append(s)
-                        seen.add(s)
-                    if t not in seen:
-                        node_labels.append(t)
-                        seen.add(t)
+                node_labels, edge_pairs = self._init_from_edges_df(
+                    edges_df, id_to_label_map, node_labels
+                )
             n_n = len(node_labels)
             n_e = len(edge_pairs)
             df_args = []
@@ -1255,7 +1238,7 @@ class Graph:
             return getattr(self, name)
         raise AttributeError(f"'Graph' object has no attribute {name!r}")
 
-    def _init_from_nodes_df(self, nodes_df: pl.DataFrame) -> dict[str, str]:
+    def _init_from_nodes_df(self, nodes_df: pl.DataFrame) -> tuple[dict[str, str], list[str]]:
         """
         Initialize nodes from a Polars DataFrame.
 
@@ -1271,8 +1254,9 @@ class Graph:
 
         Returns
         -------
-        dict[str, str]
-            Mapping from id values to label values (for edge resolution)
+        tuple[dict[str, str], list[str]]
+            Mapping from id values to label values (for edge resolution), and the labels of the
+            nodes in the order they were added
         """
         if "id" not in nodes_df.columns:
             raise ValueError("nodes_df must contain an 'id' column")
@@ -1281,41 +1265,47 @@ class Graph:
         attr_cols = [col for col in nodes_df.columns if col != "id"]
         id_to_label = {}
 
-        # Add each node, with columns of 32-bit float arrays as vectors
-        vector_columns = _vectors.frame_vectors(nodes_df)
-        for i, row in enumerate(nodes_df.iter_rows(named=True)):
-            row.update({name: values[i] for name, values in vector_columns.items()})
-            node_id_value = row["id"]
+        # Use the 'label' column as the labels if there is one, otherwise the ids, and track
+        # id -> label for edge resolution
+        if "label" in attr_cols:
+            labels = [str(value) for value in nodes_df["label"].to_list()]
+            id_to_label = dict(zip(map(str, nodes_df["id"].to_list()), labels))
+        else:
+            labels = [str(value) for value in nodes_df["id"].to_list()]
 
-            # Extract label (use 'label' column if present, otherwise use id)
-            if "label" in attr_cols:
-                label = str(row["label"])
-                # Track id -> label mapping for edge resolution
-                id_to_label[str(node_id_value)] = label
+        # Build the attributes ('label' and 'type' are first-class, and the type goes last), with
+        # columns of 32-bit float arrays as vectors
+        names = [col for col in attr_cols if col not in ["label", "type"]]
+        types = nodes_df["type"].to_list() if "type" in attr_cols else None
+        attributes = None
+        if names or types is not None:
+            vectors = _vectors.frame_vectors(nodes_df)
+            columns = [vectors[n] if n in vectors else nodes_df[n].to_list() for n in names]
+            if names:
+                attributes = [dict(zip(names, values)) for values in zip(*columns)]
             else:
-                # Use id as the label
-                label = str(node_id_value)
+                attributes = [{} for _ in range(nodes_df.height)]
+            for attrs, node_type in zip(attributes, types or ()):
+                if node_type is not None:
+                    attrs["type"] = node_type
+            attributes = [attrs or None for attrs in attributes]
 
-            # Extract type if present
-            type_value = row.get("type") if "type" in attr_cols else None
-
-            # Build attributes dict (excluding 'label' and 'type' since they're first-class)
-            attributes = {col: row[col] for col in attr_cols if col not in ["label", "type"]}
-
-            # Add node with first-class parameters
-            self.add_node(label=label, type=type_value, **attributes)
-
-        return id_to_label
+        self._graph.add_nodes_from(labels, attributes)
+        return id_to_label, labels
 
     def _init_from_edges_df(
-        self, edges_df: pl.DataFrame, id_to_label_map: dict[str, str] = None
-    ) -> None:
+        self,
+        edges_df: pl.DataFrame,
+        id_to_label_map: Optional[dict[str, str]] = None,
+        node_labels: Optional[list[str]] = None,
+    ) -> tuple[list[str], LabelPairs]:
         """
         Initialize edges from a Polars DataFrame.
 
-        Automatically creates nodes if they don't exist yet (only if nodes_df was not provided).
-        When nodes_df was provided with id/label columns, edge 'from' and 'to' values are mapped
-        through `id_to_label_map` to find the actual node labels.
+        Automatically creates nodes, in sorted order, if `node_labels` (the labels of the nodes
+        made from a nodes_df, numbered from 1) isn't given. When nodes_df was provided with
+        id/label columns, edge 'from' and 'to' values are mapped through `id_to_label_map` to find
+        the actual node labels.
 
         Parameters
         ----------
@@ -1323,6 +1313,14 @@ class Graph:
             DataFrame with at minimum 'from' and 'to' columns. Other columns become edge attributes.
         id_to_label_map
             Mapping from node ids to labels (from nodes_df processing).
+        node_labels
+            Labels of the nodes from nodes_df processing, in the order they were added.
+
+        Returns
+        -------
+        tuple[list[str], LabelPairs]
+            The labels of every node in the order they were added, and the label pairs of the
+            edges, for the step log
         """
         if "from" not in edges_df.columns or "to" not in edges_df.columns:
             raise ValueError("edges_df must contain 'from' and 'to' columns")
@@ -1330,55 +1328,65 @@ class Graph:
         if id_to_label_map is None:
             id_to_label_map = {}
 
-        # If no nodes_df was provided, auto-create nodes from edges (as labels)
-        if not getattr(self, "_nodes_df_provided", False):
-            # Collect all unique nodes mentioned in edges
-            unique_nodes = set()
-            for row in edges_df.iter_rows(named=True):
-                unique_nodes.add(row["from"])
-                unique_nodes.add(row["to"])
+        ends = [edges_df["from"], edges_df["to"]]
+        for column in ends:
+            if column.null_count():
+                raise ValueError(f"edges_df has missing values in its {column.name!r} column")
+        uniques = [column.unique().to_list() for column in ends]
 
-            # Create nodes with these values as labels
-            for node_value in sorted(unique_nodes):
-                label = str(node_value)
-                self.add_node(label=label)
+        # If no nodes_df was provided, auto-create nodes from edges (as labels); either way the
+        # nodes are numbered from `first`
+        if node_labels is None:
+            first = self._graph.next_node_id
+            node_labels = [str(value) for value in sorted(set(uniques[0]).union(uniques[1]))]
+            self._graph.add_nodes_from(node_labels)
+        else:
+            first = self._graph.next_node_id - len(node_labels)
 
-        # Get attribute columns (everything except 'from', 'to', and 'id')
+        # Map each end to its node ID, through id_to_label if provided (from nodes_df with
+        # separate id/label)
+        ids = []
+        for column, values in zip(ends, uniques):
+            found = []
+            for value in values:
+                key = str(value)
+                label = id_to_label_map.get(key, key)
+                try:
+                    found.append(self._graph.id_from_label(label))
+                except ValueError:
+                    message = f"Node with label '{label}' not found in graph"
+                    raise NodeNotFoundError(message) from None
+            ids.append(column.replace_strict(values, found, return_dtype=pl.UInt64))
+        sources, targets = ids
+
+        # Get attribute columns (everything except 'from', 'to', and 'id'); 'weight' is the weight
+        # only if the graph is weighted, and 'rel' goes last
         attr_cols = [col for col in edges_df.columns if col not in ["from", "to", "id"]]
+        weights = edges_df["weight"] if self.is_weighted() and "weight" in attr_cols else None
+        names = [c for c in attr_cols if c != "rel" and (c != "weight" or weights is None)]
+        names += ["rel"] if "rel" in attr_cols else []
 
-        # Add each edge with its attributes
-        for row in edges_df.iter_rows(named=True):
-            source_id = str(row["from"])
-            target_id = str(row["to"])
-
-            # Map through id_to_label if provided (from nodes_df with separate id/label)
-            source = id_to_label_map.get(source_id, source_id)
-            target = id_to_label_map.get(target_id, target_id)
-
-            # Extract weight, rel, and other attributes
-            weight = None
-            rel_value = None
-            other_attrs = {}
-
-            for col in attr_cols:
-                value = row[col]
-                if value is not None:  # Skip None values
-                    if col == "weight":
-                        if self.is_weighted():
-                            weight = value
-                        else:
-                            # If graph not weighted, treat weight as regular attribute
-                            other_attrs[col] = value
-                    elif col == "rel":
-                        rel_value = value
-                    else:
-                        other_attrs[col] = value
-
-            # Only pass weight parameter if graph is weighted
-            if self.is_weighted():
-                self.add_edge(source, target, weight=weight, rel=rel_value, **other_attrs)
-            else:
-                self.add_edge(source, target, rel=rel_value, **other_attrs)
+        # Add the edges a slice at a time, skipping None attribute values
+        typecode = "I" if self._graph.next_node_id <= 2**32 else "Q"
+        pair_sources, pair_targets = array(typecode), array(typecode)
+        for start in range(0, edges_df.height, _BULK_ROWS):
+            source_ids = sources.slice(start, _BULK_ROWS).to_list()
+            target_ids = targets.slice(start, _BULK_ROWS).to_list()
+            attributes = None
+            if names:
+                rows = edges_df.select(names).slice(start, _BULK_ROWS).iter_rows()
+                attributes = [
+                    {k: v for k, v in zip(names, row) if v is not None} or None for row in rows
+                ]
+            self._graph.add_edges_from(
+                source_ids,
+                target_ids,
+                None if weights is None else weights.slice(start, _BULK_ROWS).to_list(),
+                attributes,
+            )
+            pair_sources.extend(source_ids)
+            pair_targets.extend(target_ids)
+        return node_labels, LabelPairs(node_labels, pair_sources, pair_targets, first)
 
     def __repr__(self) -> str:
         """
