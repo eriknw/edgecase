@@ -87981,13 +87981,15 @@ class Graph:
         Three cases take linear time, $O(V + E)$: `k=1` gives the connected components (strongly
         connected on directed graphs), and `k=2` on an undirected graph gives the connected
         components left after removing the bridges. Otherwise, on undirected graphs, the method
-        builds a Gomory-Hu tree with unit edge capacities
-        (Gusfield's algorithm, $V - 1$ maximum flows with Dinic's algorithm). The local edge
-        connectivity of two nodes is the smallest weight on their tree path, so removing the tree
-        edges lighter than `k` leaves exactly the components. Directed graphs have no Gomory-Hu
-        tree, but the relation "`k` edge-disjoint paths both ways" is still transitive, so each
-        component is found as the nodes mutually k-edge-connected to its first remaining node,
-        two maximum flows per node and component. NetworkX's `k_edge_components` gives the same
+        builds a Gomory-Hu tree with unit edge capacities (Gusfield's algorithm, $V - 1$ maximum
+        flows with Dinic's algorithm). The local edge connectivity of two nodes is the smallest
+        weight on their tree path, so removing the tree edges lighter than `k` leaves exactly
+        the components. Directed graphs have no Gomory-Hu tree, but the relation "`k`
+        edge-disjoint paths both ways" is still transitive, so each component is found as the
+        nodes mutually k-edge-connected to its first remaining node, two maximum flows per node
+        and component. Such paths never leave a strongly connected component, so each one is
+        split on its own, and a node with fewer than `k` edges in or out within it is a
+        component by itself. NetworkX's `k_edge_components` gives the same
         partition, except that it returns nothing for a single-node undirected graph when `k` is
         3 or more.
 
