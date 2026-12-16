@@ -355,38 +355,116 @@ fn arc_list(graph: &Graph, idx: &FxHashMap<u64, usize>) -> Vec<(usize, usize)> {
         .collect()
 }
 
+/// Strongly connected components of nodes `0..n` joined by `arcs` (Kosaraju's algorithm, with
+/// explicit stacks)
+fn index_sccs(n: usize, arcs: &[(usize, usize)]) -> Vec<Vec<usize>> {
+    let (mut fwd, mut back) = (vec![Vec::new(); n], vec![Vec::new(); n]);
+    for &(a, b) in arcs {
+        fwd[a].push(b);
+        back[b].push(a);
+    }
+    let mut finished = Vec::with_capacity(n);
+    let mut seen = vec![false; n];
+    for start in 0..n {
+        if seen[start] {
+            continue;
+        }
+        seen[start] = true;
+        let mut stack = vec![(start, 0usize)];
+        while let Some(top) = stack.last_mut() {
+            let u = top.0;
+            if let Some(&v) = fwd[u].get(top.1) {
+                top.1 += 1;
+                if !seen[v] {
+                    seen[v] = true;
+                    stack.push((v, 0));
+                }
+            } else {
+                finished.push(u);
+                stack.pop();
+            }
+        }
+    }
+    let mut placed = vec![false; n];
+    let mut out = Vec::new();
+    for &start in finished.iter().rev() {
+        if placed[start] {
+            continue;
+        }
+        placed[start] = true;
+        let (mut group, mut stack) = (vec![start], vec![start]);
+        while let Some(u) = stack.pop() {
+            for &v in &back[u] {
+                if !placed[v] {
+                    placed[v] = true;
+                    group.push(v);
+                    stack.push(v);
+                }
+            }
+        }
+        out.push(group);
+    }
+    out
+}
+
 /// Groups of `nodes` with pairwise local edge connectivity at least `k` in both directions,
 /// counting only arcs inside `nodes`. The relation is transitive, so each class is the set of
-/// nodes mutually k-edge-connected to its first member.
+/// nodes mutually k-edge-connected to its first member. Mutually connected nodes share a
+/// strongly connected component, and every path between two nodes of a component stays inside
+/// it, so each component is split on its own; a node with fewer than `k` arcs out of it or into
+/// it (within its component) is a class of its own.
 fn directed_components_at(nodes: &[usize], arcs: &[(usize, usize)], k: i64) -> Vec<Vec<usize>> {
     let pos: FxHashMap<usize, usize> = nodes.iter().enumerate().map(|(i, &v)| (v, i)).collect();
     let local: Vec<(usize, usize)> = arcs
         .iter()
         .filter_map(|(a, b)| Some((*pos.get(a)?, *pos.get(b)?)))
         .collect();
-    let lambda = |s: usize, t: usize| -> i64 {
-        let mut net = Dinic::new(nodes.len());
-        for &(a, b) in &local {
-            net.add(a, b, 1, 0);
+    let mut component = vec![0usize; nodes.len()];
+    let mut place = vec![0usize; nodes.len()];
+    let sccs = index_sccs(nodes.len(), &local);
+    for (c, members) in sccs.iter().enumerate() {
+        for (i, &v) in members.iter().enumerate() {
+            component[v] = c;
+            place[v] = i;
         }
-        net.max_flow(s, t)
-    };
-    let mut remaining: Vec<usize> = (0..nodes.len()).collect();
+    }
+    let mut nets: Vec<Dinic> = sccs.iter().map(|m| Dinic::new(m.len())).collect();
+    let mut arcs_out = vec![0i64; nodes.len()];
+    let mut arcs_in = vec![0i64; nodes.len()];
+    for &(a, b) in &local {
+        if component[a] == component[b] {
+            nets[component[a]].add(place[a], place[b], 1, 0);
+            arcs_out[a] += 1;
+            arcs_in[b] += 1;
+        }
+    }
     let mut out = Vec::new();
-    while let Some(&r) = remaining.first() {
-        let mut class = vec![r];
-        let mut rest = Vec::new();
-        for &v in &remaining[1..] {
-            if lambda(r, v) >= k && lambda(v, r) >= k {
-                class.push(v);
+    for (members, net) in sccs.iter().zip(&nets) {
+        let lambda = |s: usize, t: usize| net.clone().max_flow_up_to(place[s], place[t], k);
+        let mut remaining = Vec::new();
+        for &v in members {
+            if arcs_out[v] < k || arcs_in[v] < k {
+                out.push(vec![nodes[v]]);
             } else {
-                rest.push(v);
+                remaining.push(v);
             }
         }
-        let mut group: Vec<usize> = class.into_iter().map(|i| nodes[i]).collect();
-        group.sort_unstable();
-        out.push(group);
-        remaining = rest;
+        remaining.sort_unstable();
+        while let Some(&r) = remaining.first() {
+            let mut class = vec![r];
+            let mut rest = Vec::new();
+            for &v in &remaining[1..] {
+                if lambda(r, v) >= k && lambda(v, r) >= k {
+                    class.push(v);
+                } else {
+                    rest.push(v);
+                }
+            }
+            let mut group: Vec<usize> = class.into_iter().map(|i| nodes[i]).collect();
+            group.sort_unstable();
+            out.push(group);
+            remaining = rest;
+        }
     }
     out.sort();
     out
