@@ -111,7 +111,6 @@ fn get_edge_weight(graph: &Graph, edge_id: u64, weight_attr: Option<&str>) -> f6
     }
 }
 
-/// Run Dijkstra's algorithm from a source node to find shortest paths.
 /// The lowest-cost edge joining `a` and `b` (either orientation on undirected graphs), with
 /// its cost under `cost`. Ties go to the earliest edge. With parallel edges this picks the
 /// cheapest one; the first one found used to be taken regardless of its weight.
@@ -126,15 +125,21 @@ fn cheapest_edge(graph: &Graph, a: u64, b: u64, cost: impl Fn(u64) -> f64) -> Op
     best
 }
 
-/// Uses the specified weight attribute or default weights.
-fn dijkstra_single_source(
+/// Shortest-path distances and predecessors from `source`, with each edge costing `cost`.
+///
+/// Distances are corrected whenever a shorter path turns up, so negative edges are allowed.
+/// A negative cycle would lower them forever, so once a negative edge has been taken, every
+/// update checks that it doesn't close a loop in the predecessor tree (any loop it closes is
+/// negative), and raises if it does.
+fn shortest_paths_by(
     graph: &Graph,
     source: u64,
-    weight_attr: Option<&str>,
+    cost: impl Fn(u64) -> f64,
 ) -> PyResult<(FxHashMap<u64, f64>, FxHashMap<u64, u64>)> {
     let mut distances: FxHashMap<u64, f64> = FxHashMap::default();
     let mut predecessors: FxHashMap<u64, u64> = FxHashMap::default();
     let mut heap = BinaryHeap::new();
+    let mut negative = false;
 
     distances.insert(source, 0.0);
     heap.push(DijkstraEntry {
@@ -150,14 +155,9 @@ fn dijkstra_single_source(
             }
         }
 
-        // Get neighbors using public API
-        let neighbors = graph.neighbors(node)?;
-
-        for neighbor in neighbors {
+        for neighbor in graph.neighbors(node)? {
             // Cheapest edge between node and neighbor
-            let Some((_, edge_weight)) = cheapest_edge(graph, node, neighbor, |eid| {
-                get_edge_weight(graph, eid, weight_attr)
-            }) else {
+            let Some((_, edge_weight)) = cheapest_edge(graph, node, neighbor, &cost) else {
                 continue;
             };
 
@@ -166,6 +166,13 @@ fn dijkstra_single_source(
             let current_dist = distances.get(&neighbor).copied().unwrap_or(f64::INFINITY);
 
             if new_dist < current_dist {
+                negative |= edge_weight < 0.0;
+                if negative && leads_back(&predecessors, node, neighbor) {
+                    return Err(pyo3::exceptions::PyValueError::new_err(
+                        "the edge weights make a negative cycle (on an undirected graph, any \
+                         negative edge does), so there are no shortest paths",
+                    ));
+                }
                 distances.insert(neighbor, new_dist);
                 predecessors.insert(neighbor, node);
                 heap.push(DijkstraEntry {
@@ -177,6 +184,30 @@ fn dijkstra_single_source(
     }
 
     Ok((distances, predecessors))
+}
+
+/// True when `target` is `node` or one of its ancestors in the predecessor tree.
+fn leads_back(predecessors: &FxHashMap<u64, u64>, mut node: u64, target: u64) -> bool {
+    loop {
+        if node == target {
+            return true;
+        }
+        match predecessors.get(&node) {
+            Some(&up) => node = up,
+            None => return false,
+        }
+    }
+}
+
+/// Shortest paths from `source` under the edge weights (`weight_attr`, or the default weights).
+fn dijkstra_single_source(
+    graph: &Graph,
+    source: u64,
+    weight_attr: Option<&str>,
+) -> PyResult<(FxHashMap<u64, f64>, FxHashMap<u64, u64>)> {
+    shortest_paths_by(graph, source, |eid| {
+        get_edge_weight(graph, eid, weight_attr)
+    })
 }
 
 /// Reconstruct path from source to target using predecessor map
@@ -1073,57 +1104,19 @@ fn improve_arborescence(
     }
 }
 
-/// Dijkstra with edge-cost overrides (used for edge reuse in SPH).
+/// Shortest paths with edge-cost overrides (used for edge reuse in SPH).
 fn dijkstra_with_overrides(
     graph: &Graph,
     source: u64,
     weight_attr: Option<&str>,
     cost_overrides: &FxHashMap<u64, f64>,
 ) -> PyResult<(FxHashMap<u64, f64>, FxHashMap<u64, u64>)> {
-    let mut distances: FxHashMap<u64, f64> = FxHashMap::default();
-    let mut predecessors: FxHashMap<u64, u64> = FxHashMap::default();
-    let mut heap = BinaryHeap::new();
-
-    distances.insert(source, 0.0);
-    heap.push(DijkstraEntry {
-        distance: 0.0,
-        node: source,
-    });
-
-    while let Some(DijkstraEntry { distance, node }) = heap.pop() {
-        if let Some(&best) = distances.get(&node) {
-            if distance > best {
-                continue;
-            }
-        }
-
-        let neighbors = graph.neighbors(node)?;
-
-        for neighbor in neighbors {
-            let Some((_, edge_weight)) = cheapest_edge(graph, node, neighbor, |eid| {
-                cost_overrides
-                    .get(&eid)
-                    .copied()
-                    .unwrap_or_else(|| get_edge_weight(graph, eid, weight_attr))
-            }) else {
-                continue;
-            };
-
-            let new_dist = distance + edge_weight;
-            let current_dist = distances.get(&neighbor).copied().unwrap_or(f64::INFINITY);
-
-            if new_dist < current_dist {
-                distances.insert(neighbor, new_dist);
-                predecessors.insert(neighbor, node);
-                heap.push(DijkstraEntry {
-                    distance: new_dist,
-                    node: neighbor,
-                });
-            }
-        }
-    }
-
-    Ok((distances, predecessors))
+    shortest_paths_by(graph, source, |eid| {
+        cost_overrides
+            .get(&eid)
+            .copied()
+            .unwrap_or_else(|| get_edge_weight(graph, eid, weight_attr))
+    })
 }
 
 #[cfg(test)]
