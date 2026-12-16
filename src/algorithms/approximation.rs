@@ -1106,6 +1106,7 @@ pub fn tree_decomposition(
 // Densest subgraph
 // ---------------------------------------------------------------------------------------------
 
+#[derive(Clone)]
 pub(crate) struct Dinic {
     adj: Vec<Vec<usize>>,
     to: Vec<usize>,
@@ -1129,9 +1130,13 @@ impl Dinic {
         self.cap.push(back);
     }
     pub(crate) fn max_flow(&mut self, s: usize, t: usize) -> i64 {
+        self.max_flow_up_to(s, t, i64::MAX)
+    }
+    /// The max flow from `s` to `t`, or some value of at least `limit` if it's that large
+    pub(crate) fn max_flow_up_to(&mut self, s: usize, t: usize, limit: i64) -> i64 {
         let n = self.adj.len();
         let mut flow = 0;
-        loop {
+        while flow < limit {
             let mut level = vec![usize::MAX; n];
             level[s] = 0;
             let mut q = VecDeque::from([s]);
@@ -1147,7 +1152,7 @@ impl Dinic {
                 return flow;
             }
             let mut it = vec![0usize; n];
-            loop {
+            while flow < limit {
                 let f = self.augment(s, t, &level, &mut it);
                 if f == 0 {
                     break;
@@ -1155,6 +1160,7 @@ impl Dinic {
                 flow += f;
             }
         }
+        flow
     }
     /// Push flow along one s-t path of the level graph, found by a DFS that follows and advances
     /// the current-arc pointers `it`; returns the amount pushed, 0 if there's no such path. The
