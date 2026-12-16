@@ -1,6 +1,7 @@
 //! Bipartite graph algorithms.
 //!
 //! - `bipartite_sets`: Return the two node partitions of a bipartite graph
+//! - `odd_cycle`: An odd cycle, the witness that a graph isn't bipartite
 //! - `bipartite_projection`: Project onto one partition
 //! - `bipartite_degree_centrality`: Degree centrality within a partition
 //! - `bipartite_closeness_centrality`: Closeness centrality for bipartite graphs
@@ -96,6 +97,111 @@ pub fn bipartite_sets(graph: &Graph) -> PyResult<(Vec<u64>, Vec<u64>)> {
     set_1.sort_unstable();
 
     Ok((set_0, set_1))
+}
+
+/// An odd cycle of the graph, as its nodes in order, with edge direction and self-loops
+/// ignored; empty when there's none (the graph is bipartite apart from any self-loops).
+///
+/// Linear time: a 2-coloring in ascending ID order stops at the first edge joining two nodes
+/// of the same color, a BFS over (node, parity) pairs finds the shortest even walk between that
+/// edge's ends, and that walk plus the edge is cut down to a simple odd cycle.
+#[pyfunction]
+#[pyo3(signature = (graph,))]
+pub fn odd_cycle(graph: &Graph) -> Vec<u64> {
+    let mut adj = undirected_adjacency(graph);
+    for (&v, neighbors) in adj.iter_mut() {
+        neighbors.retain(|&w| w != v);
+    }
+    let no_neighbors: Vec<u64> = Vec::new();
+    let neighbors_of = |x: &u64| adj.get(x).unwrap_or(&no_neighbors);
+
+    let mut node_ids = graph.get_node_ids();
+    node_ids.sort_unstable();
+    let mut color: FxHashMap<u64, bool> = FxHashMap::default();
+    let mut conflict = None;
+    'coloring: for &start in &node_ids {
+        if color.contains_key(&start) {
+            continue;
+        }
+        color.insert(start, false);
+        let mut queue = std::collections::VecDeque::from([start]);
+        while let Some(x) = queue.pop_front() {
+            let cx = color[&x];
+            for &y in neighbors_of(&x) {
+                match color.get(&y) {
+                    Some(&cy) if cy == cx => {
+                        conflict = Some((x, y));
+                        break 'coloring;
+                    }
+                    Some(_) => {}
+                    None => {
+                        color.insert(y, !cx);
+                        queue.push_back(y);
+                    }
+                }
+            }
+        }
+    }
+    let Some((u, v)) = conflict else {
+        return Vec::new();
+    };
+
+    // u and v have the same color, so an even walk joins them (through the coloring's tree)
+    let goal = (v, false);
+    let mut parent: FxHashMap<(u64, bool), (u64, bool)> = FxHashMap::default();
+    parent.insert((u, false), (u, false));
+    let mut queue = std::collections::VecDeque::from([(u, false)]);
+    while let Some((x, odd)) = queue.pop_front() {
+        if (x, odd) == goal {
+            break;
+        }
+        for &y in neighbors_of(&x) {
+            if let std::collections::hash_map::Entry::Vacant(slot) = parent.entry((y, !odd)) {
+                slot.insert((x, odd));
+                queue.push_back((y, !odd));
+            }
+        }
+    }
+    let mut walk = vec![v];
+    let mut at = goal;
+    while at != (u, false) {
+        let Some(&prev) = parent.get(&at) else {
+            return Vec::new();
+        };
+        walk.push(prev.0);
+        at = prev;
+    }
+    walk.reverse();
+
+    // The walk u..v and the edge back to u close an odd walk. A node seen again closes a loop of
+    // the nodes since; an odd loop is a cycle, and an even one is dropped (keeping the rest odd)
+    let mut stack: Vec<u64> = Vec::new();
+    let mut position: FxHashMap<u64, usize> = FxHashMap::default();
+    let mut cycle = None;
+    for x in walk {
+        if let Some(&i) = position.get(&x) {
+            if (stack.len() - i) % 2 == 1 {
+                cycle = Some(stack.split_off(i));
+                break;
+            }
+            for w in stack.drain(i + 1..) {
+                position.remove(&w);
+            }
+        } else {
+            position.insert(x, stack.len());
+            stack.push(x);
+        }
+    }
+    let mut cycle = cycle.unwrap_or(stack);
+
+    // From the lowest ID, toward the lower of its two neighbors on the cycle
+    if let Some(lowest) = (0..cycle.len()).min_by_key(|&i| cycle[i]) {
+        cycle.rotate_left(lowest);
+    }
+    if cycle.len() > 2 && cycle[cycle.len() - 1] < cycle[1] {
+        cycle[1..].reverse();
+    }
+    cycle
 }
 
 /// Project a bipartite graph onto one partition.
@@ -501,16 +607,31 @@ pub fn maximal_extendability(graph: &Graph) -> PyResult<usize> {
     let u_side: Vec<usize> = (0..n).filter(|&x| side[x] == 0).collect();
     let v_side: Vec<usize> = (0..n).filter(|&x| side[x] == 1).collect();
     let mut mate = vec![usize::MAX; n];
-    fn augment(x: usize, adj: &[Vec<usize>], mate: &mut [usize], used: &mut [bool]) -> bool {
-        for &y in &adj[x] {
-            if !used[y] {
-                used[y] = true;
-                if mate[y] == usize::MAX || augment(mate[y], adj, mate, used) {
+    // A DFS from `root` over alternating paths, kept on the heap as (node of U, neighbors
+    // tried) so a long path can't overflow the stack. Each frame's last-tried neighbor is matched
+    // to the next frame's node, so on reaching a free node every frame flips its pair.
+    fn augment(root: usize, adj: &[Vec<usize>], mate: &mut [usize], used: &mut [bool]) -> bool {
+        let mut path: Vec<(usize, usize)> = vec![(root, 0)];
+        while let Some(top) = path.last_mut() {
+            let (x, tried) = *top;
+            let Some(&y) = adj[x].get(tried) else {
+                path.pop();
+                continue;
+            };
+            top.1 += 1;
+            if used[y] {
+                continue;
+            }
+            used[y] = true;
+            if mate[y] == usize::MAX {
+                for &(x, tried) in &path {
+                    let y = adj[x][tried - 1];
                     mate[y] = x;
                     mate[x] = y;
-                    return true;
                 }
+                return true;
             }
+            path.push((mate[y], 0));
         }
         false
     }
