@@ -89,32 +89,15 @@ pub fn count_strongly_connected_components(graph: &Graph) -> Result<usize, Strin
     let mut visited: FxHashSet<u64> = FxHashSet::with_capacity_and_hasher(n, Default::default());
     let mut stack: Vec<u64> = Vec::with_capacity(n);
 
-    fn fill_order(
-        node: u64,
-        visited: &mut FxHashSet<u64>,
-        stack: &mut Vec<u64>,
-        adj_list: &FxHashMap<u64, Vec<u64>>,
-    ) {
-        visited.insert(node);
-
-        if let Some(neighbors) = adj_list.get(&node) {
-            for &neighbor in neighbors {
-                if !visited.contains(&neighbor) {
-                    fill_order(neighbor, visited, stack, adj_list);
-                }
-            }
-        }
-
-        stack.push(node);
-    }
-
+    let adj_list = graph.get_adjacency_list();
     for &node_id in &node_ids {
-        if !visited.contains(&node_id) {
-            fill_order(
+        if visited.insert(node_id) {
+            depth_first(
                 node_id,
+                adj_list,
                 &mut visited,
-                &mut stack,
-                graph.get_adjacency_list(),
+                |_| {},
+                |node| stack.push(node),
             );
         }
     }
@@ -131,21 +114,9 @@ pub fn count_strongly_connected_components(graph: &Graph) -> Result<usize, Strin
     visited.clear();
     let mut component_count = 0;
 
-    fn dfs(node: u64, visited: &mut FxHashSet<u64>, adj_list: &FxHashMap<u64, Vec<u64>>) {
-        visited.insert(node);
-
-        if let Some(neighbors) = adj_list.get(&node) {
-            for &neighbor in neighbors {
-                if !visited.contains(&neighbor) {
-                    dfs(neighbor, visited, adj_list);
-                }
-            }
-        }
-    }
-
     while let Some(node) = stack.pop() {
-        if !visited.contains(&node) {
-            dfs(node, &mut visited, &transposed);
+        if visited.insert(node) {
+            depth_first(node, &transposed, &mut visited, |_| {}, |_| {});
             component_count += 1;
         }
     }
@@ -164,6 +135,37 @@ pub fn weakly_connected_components(graph: &Graph) -> Vec<Vec<u64>> {
     let mut components: Vec<Vec<u64>> = Vec::new();
     weak_components(graph, |component| components.push(component));
     components
+}
+
+/// A depth-first search from `start` (already in `visited`) along `adj_list`, calling `enter` on
+/// each node as it's reached and `exit` once all its successors are done, in the order that a
+/// recursive search would. The stack is explicit, as recursion overflows the thread's stack on
+/// long paths (millions of nodes deep in a large social network).
+fn depth_first(
+    start: u64,
+    adj_list: &FxHashMap<u64, Vec<u64>>,
+    visited: &mut FxHashSet<u64>,
+    mut enter: impl FnMut(u64),
+    mut exit: impl FnMut(u64),
+) {
+    let successors = |node: u64| adj_list.get(&node).map_or(&[][..], Vec::as_slice);
+    enter(start);
+    let mut path: Vec<(u64, &[u64])> = vec![(start, successors(start))];
+    while let Some((node, rest)) = path.last_mut() {
+        match rest.split_first() {
+            Some((&next, tail)) => {
+                *rest = tail;
+                if visited.insert(next) {
+                    enter(next);
+                    path.push((next, successors(next)));
+                }
+            }
+            None => {
+                exit(*node);
+                path.pop();
+            }
+        }
+    }
 }
 
 /// Get all strongly connected components as sets of node IDs.
@@ -194,32 +196,15 @@ pub fn strongly_connected_components(graph: &Graph) -> Result<Vec<Vec<u64>>, Str
     let mut visited: FxHashSet<u64> = FxHashSet::with_capacity_and_hasher(n, Default::default());
     let mut stack: Vec<u64> = Vec::with_capacity(n);
 
-    fn fill_order(
-        node: u64,
-        visited: &mut FxHashSet<u64>,
-        stack: &mut Vec<u64>,
-        adj_list: &FxHashMap<u64, Vec<u64>>,
-    ) {
-        visited.insert(node);
-
-        if let Some(neighbors) = adj_list.get(&node) {
-            for &neighbor in neighbors {
-                if !visited.contains(&neighbor) {
-                    fill_order(neighbor, visited, stack, adj_list);
-                }
-            }
-        }
-
-        stack.push(node);
-    }
-
+    let adj_list = graph.get_adjacency_list();
     for &node_id in &node_ids {
-        if !visited.contains(&node_id) {
-            fill_order(
+        if visited.insert(node_id) {
+            depth_first(
                 node_id,
+                adj_list,
                 &mut visited,
-                &mut stack,
-                graph.get_adjacency_list(),
+                |_| {},
+                |node| stack.push(node),
             );
         }
     }
@@ -236,28 +221,16 @@ pub fn strongly_connected_components(graph: &Graph) -> Result<Vec<Vec<u64>>, Str
     visited.clear();
     let mut components: Vec<Vec<u64>> = Vec::new();
 
-    fn dfs_collect(
-        node: u64,
-        visited: &mut FxHashSet<u64>,
-        adj_list: &FxHashMap<u64, Vec<u64>>,
-        component: &mut Vec<u64>,
-    ) {
-        visited.insert(node);
-        component.push(node);
-
-        if let Some(neighbors) = adj_list.get(&node) {
-            for &neighbor in neighbors {
-                if !visited.contains(&neighbor) {
-                    dfs_collect(neighbor, visited, adj_list, component);
-                }
-            }
-        }
-    }
-
     while let Some(node) = stack.pop() {
-        if !visited.contains(&node) {
+        if visited.insert(node) {
             let mut component: Vec<u64> = Vec::new();
-            dfs_collect(node, &mut visited, &transposed, &mut component);
+            depth_first(
+                node,
+                &transposed,
+                &mut visited,
+                |n| component.push(n),
+                |_| {},
+            );
             components.push(component);
         }
     }
@@ -615,39 +588,16 @@ fn find_directed_components_in_subgraph(graph: &Graph, nodes: &[u64]) -> Vec<Vec
     let node_set: FxHashSet<u64> = nodes.iter().copied().collect();
     let adj = graph.get_adjacency_list();
 
-    // Kosaraju's within the subgraph
-    // Step 1: forward DFS to get finish order
-    let mut visited = FxHashSet::default();
-    let mut stack = Vec::new();
-
-    fn fill_order(
-        node: u64,
-        visited: &mut FxHashSet<u64>,
-        stack: &mut Vec<u64>,
-        adj: &FxHashMap<u64, Vec<u64>>,
-        node_set: &FxHashSet<u64>,
-    ) {
-        visited.insert(node);
-        if let Some(neighbors) = adj.get(&node) {
-            for &v in neighbors {
-                if node_set.contains(&v) && !visited.contains(&v) {
-                    fill_order(v, visited, stack, adj, node_set);
-                }
-            }
-        }
-        stack.push(node);
-    }
-
+    // Kosaraju's within the subgraph, along its edges in both directions
+    let mut forward_adj: FxHashMap<u64, Vec<u64>> = FxHashMap::default();
     for &node in nodes {
-        if !visited.contains(&node) {
-            fill_order(node, &mut visited, &mut stack, adj, &node_set);
+        if let Some(neighbors) = adj.get(&node) {
+            let inside = neighbors.iter().copied().filter(|v| node_set.contains(v));
+            forward_adj.insert(node, inside.collect());
         }
     }
-
-    // Step 2: Build reverse adjacency
-    let edges = graph.get_edges_internal();
     let mut reverse_adj: FxHashMap<u64, Vec<u64>> = FxHashMap::default();
-    for edge in edges {
+    for edge in graph.get_edges_internal() {
         if node_set.contains(&edge.source) && node_set.contains(&edge.target) {
             reverse_adj
                 .entry(edge.target)
@@ -656,31 +606,28 @@ fn find_directed_components_in_subgraph(graph: &Graph, nodes: &[u64]) -> Vec<Vec
         }
     }
 
-    // Step 3: DFS on transposed in reverse finish order
-    visited.clear();
-    let mut components = Vec::new();
-
-    fn dfs_collect(
-        node: u64,
-        visited: &mut FxHashSet<u64>,
-        adj: &FxHashMap<u64, Vec<u64>>,
-        component: &mut Vec<u64>,
-    ) {
-        visited.insert(node);
-        component.push(node);
-        if let Some(neighbors) = adj.get(&node) {
-            for &v in neighbors {
-                if !visited.contains(&v) {
-                    dfs_collect(v, visited, adj, component);
-                }
-            }
+    // Step 1: forward DFS to get finish order
+    let mut visited = FxHashSet::default();
+    let mut stack = Vec::new();
+    for &node in nodes {
+        if visited.insert(node) {
+            depth_first(node, &forward_adj, &mut visited, |_| {}, |n| stack.push(n));
         }
     }
 
+    // Step 2: DFS on transposed in reverse finish order
+    visited.clear();
+    let mut components = Vec::new();
     while let Some(node) = stack.pop() {
-        if !visited.contains(&node) {
+        if visited.insert(node) {
             let mut component = Vec::new();
-            dfs_collect(node, &mut visited, &reverse_adj, &mut component);
+            depth_first(
+                node,
+                &reverse_adj,
+                &mut visited,
+                |n| component.push(n),
+                |_| {},
+            );
             components.push(component);
         }
     }
