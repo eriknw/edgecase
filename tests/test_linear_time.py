@@ -142,6 +142,10 @@ GROWTH = {
     # the first tree of the ranked iterators takes one solve, not one per tree edge
     "iter_spanning_arborescences": (directed, lambda g, n: next(g.iter_spanning_arborescences())),
     "iter_spanning_trees": (sparse, lambda g, n: next(g.iter_spanning_trees())),
+    "contract_nodes_multi": (
+        sparse,
+        lambda g, n: g.contract_nodes_multi([str(i) for i in range(0, n, 4)]),
+    ),
 }
 
 
@@ -507,3 +511,44 @@ def test_which_mutual_pairs_each_edge_with_its_reverses(seed):
 def test_random_edge_walk_checks_mode(is_directed, steps):
     with pytest.raises(ValueError, match="Invalid mode"):
         chain(5, directed=is_directed).random_edge_walk("0", steps, mode="sideways")
+
+
+def contracted(g, nodes, self_loops):
+    """The graph, or the error, from merging `nodes` into the first one at a time."""
+    from edgecase._core import contract_nodes
+
+    inner = g._graph
+    try:
+        for node in nodes[1:]:
+            inner = contract_nodes(inner, nodes[0], node, self_loops)
+    except (KeyError, ValueError) as error:
+        return type(error)
+    return ec.Graph._from_rust(inner)
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_contract_nodes_multi_matches_one_at_a_time(seed):
+    rng = random.Random(seed)
+    g = random_multigraph(seed, directed=seed % 2 == 1)
+    for v in g.get_node_ids(limit=None):
+        g.set_node_attrs("x", {v: v * 10})
+    weights = {e: rng.choice([1.0, 2.5]) for e in g.get_edge_ids(limit=None)}
+    g.set_edge_attrs("w", weights)
+    ids = g.get_node_ids(limit=None)
+    for _ in range(4):
+        nodes = rng.sample(ids, rng.randrange(1, len(ids) + 1))
+        if rng.random() < 0.3:
+            nodes.append(rng.choice(nodes))
+        for self_loops in (True, False):
+            expected = contracted(g, nodes, self_loops)
+            if isinstance(expected, type):
+                with pytest.raises(expected):
+                    g.contract_nodes_multi(nodes, self_loops=self_loops)
+                continue
+            h = g.contract_nodes_multi(nodes, self_loops=self_loops)
+            assert h.get_edge_df().rows() == expected.get_edge_df().rows()
+            assert sorted(h.get_node_df().rows()) == sorted(expected.get_node_df().rows())
+            # the nodes left keep their creation order
+            gone = set(nodes[1:])
+            kept = [v for v in g.get_node_creation_order() if v not in gone]
+            assert h.get_node_creation_order() == kept
