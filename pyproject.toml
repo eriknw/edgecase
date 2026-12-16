@@ -31,7 +31,7 @@ classifiers = [
 ]
 
 dependencies = [
-    "polars>=1.2.0",
+    "polars>=1.30.0",
     "great-tables>=0.10.0",
     "anywidget>=0.9.0",
 ]
@@ -48,6 +48,7 @@ test = [
     "numpy>=1.24",
     "scipy>=1.11.0",
     "pandas>=2.0",
+    "pyarrow>=14.0",  # pandas's parquet engine, for the tables GraphRAG writes with pandas
     "ipython>=8.0",
     "graspologic-native>=1.2.1",  # the Leiden that GraphRAG clusters with
     # the apps' frameworks, whose adapters' tests skip a framework that isn't installed; the
