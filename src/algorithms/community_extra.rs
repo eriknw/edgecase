@@ -177,6 +177,17 @@ pub fn fluid_communities(
             break;
         }
     }
+    // Nodes that no fluid reached within `max_iter` passes (on long, thin graphs a fluid spreads
+    // only a few hops a pass) join the community of the nearest node that one did
+    let mut queue: VecDeque<usize> = (0..n).filter(|&v| com[v].is_some()).collect();
+    while let Some(v) = queue.pop_front() {
+        for &(u, _) in &adj.nbrs[v] {
+            if com[u].is_none() {
+                com[u] = com[v];
+                queue.push_back(u);
+            }
+        }
+    }
     // relabel in order of the lowest node ID
     let mut map: FxHashMap<usize, usize> = FxHashMap::default();
     let labels = com
