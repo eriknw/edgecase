@@ -120,10 +120,11 @@ pub fn biconnected_components(graph: &Graph) -> PyResult<Vec<(Vec<u64>, Vec<u64>
 ///
 /// Returns `(edge_id, span)` sorted by edge ID, where span is the shortest-path distance between
 /// the endpoints once that edge is removed (hops, or total weight when `weighted`), or infinity
-/// if the edge is a bridge. Self-loops are never local bridges.
+/// if the edge is a bridge. Self-loops are never local bridges. With `with_span=false` the
+/// spans aren't computed and each is reported as NaN.
 #[pyfunction]
-#[pyo3(signature = (graph, weighted=false))]
-pub fn local_bridges(graph: &Graph, weighted: bool) -> PyResult<Vec<(u64, f64)>> {
+#[pyo3(signature = (graph, weighted=false, with_span=true))]
+pub fn local_bridges(graph: &Graph, weighted: bool, with_span: bool) -> PyResult<Vec<(u64, f64)>> {
     require_undirected(graph, "local_bridges()")?;
     let (ids, idx, adj) = edge_adjacency(graph);
     let n = ids.len();
@@ -159,6 +160,19 @@ pub fn local_bridges(graph: &Graph, weighted: bool) -> PyResult<Vec<(u64, f64)>>
         .map(|e| (e.id, idx[&e.source], idx[&e.target]))
         .collect();
     edges.sort_unstable_by_key(|e| e.0);
+    // A bridge's span is infinite without searching for it (that search would cover the whole
+    // component), so they're found once up front
+    let bridges: FxHashSet<u64> = if with_span {
+        crate::algorithms::bridges::find_bridges_undirected(graph)?
+            .into_iter()
+            .collect()
+    } else {
+        FxHashSet::default()
+    };
+    // One distance buffer for every search, reset through `touched` so a short search stays
+    // cheap
+    let mut dist = vec![f64::INFINITY; n];
+    let mut touched: Vec<usize> = Vec::new();
     for (eid, u, v) in edges {
         let (small, big) = if nbrs[u].len() <= nbrs[v].len() {
             (u, v)
@@ -168,9 +182,21 @@ pub fn local_bridges(graph: &Graph, weighted: bool) -> PyResult<Vec<(u64, f64)>>
         if nbrs[small].iter().any(|w| nbrs[big].contains(w)) {
             continue;
         }
+        if !with_span {
+            out.push((eid, f64::NAN));
+            continue;
+        }
+        if bridges.contains(&eid) {
+            out.push((eid, f64::INFINITY));
+            continue;
+        }
         // Distance u -> v avoiding this one edge
-        let mut dist = vec![f64::INFINITY; n];
+        for &x in &touched {
+            dist[x] = f64::INFINITY;
+        }
+        touched.clear();
         dist[u] = 0.0;
+        touched.push(u);
         let span = if weighted {
             let mut heap = BinaryHeap::new();
             heap.push((std::cmp::Reverse(OrdF64(0.0)), u));
@@ -189,6 +215,9 @@ pub fn local_bridges(graph: &Graph, weighted: bool) -> PyResult<Vec<(u64, f64)>>
                     }
                     let nd = d + weight[&e];
                     if nd < dist[y] {
+                        if dist[y].is_infinite() {
+                            touched.push(y);
+                        }
                         dist[y] = nd;
                         heap.push((std::cmp::Reverse(OrdF64(nd)), y));
                     }
@@ -204,6 +233,7 @@ pub fn local_bridges(graph: &Graph, weighted: bool) -> PyResult<Vec<(u64, f64)>>
                         continue;
                     }
                     dist[y] = dist[x] + 1.0;
+                    touched.push(y);
                     if y == v {
                         found = dist[y];
                         break 'bfs;
