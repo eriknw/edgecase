@@ -12,6 +12,7 @@ import functools
 import itertools
 import random
 import time
+from fractions import Fraction
 
 import networkx as nx
 import polars as pl
@@ -213,6 +214,11 @@ GROWTH = {
     "prize_collecting_steiner_tree (path)": (
         chain,
         lambda g, n: g.prize_collecting_steiner_tree({str(i): 11.0 for i in range(0, n, 10)}),
+    ),
+    # edge counts into the module kept as it grows, the candidates in a heap
+    "expand_seed_set": (
+        sparse,
+        lambda g, n: g.expand_seed_set([str(i) for i in range(5)], max_size=n // 2),
     ),
 }
 
@@ -885,3 +891,49 @@ def test_prize_collecting_steiner_tree_is_a_tree(seed):
     edges = g.prize_collecting_steiner_tree(prizes, return_subgraph=False)
     tree = nx.Graph([(a, b) for a, b, _ in edges])
     assert not edges or (nx.is_tree(tree) and tree.number_of_edges() == len(edges))
+
+
+def rescored_seed_module(neighbors, seeds, max_size, min_score):
+    """`expand_seed_set` by rescoring every candidate at each step, ties to the lowest ID."""
+    module = set(seeds)
+    while len(module) < (max_size if max_size is not None else 3 * len(set(seeds))):
+        links = {}
+        for node in module:
+            for v in neighbors[node]:
+                if v not in module:
+                    links[v] = links.get(v, 0) + 1
+        if not links:
+            break
+        score, node = max(
+            (Fraction(k, len(neighbors[v])) if neighbors[v] else Fraction(0), -v)
+            for v, k in links.items()
+        )
+        if score <= min_score:
+            break
+        module.add(-node)
+    return sorted(module)
+
+
+@pytest.mark.parametrize("seed", range(80))
+def test_expand_seed_set_is_the_rescored_module(seed):
+    # Parallel edges and self-loops count once per edge end, as in the degree
+    rng = random.Random(seed)
+    directed = seed % 4 == 3
+    n = rng.randrange(2, 40)
+    g = ec.Graph(directed=directed)
+    for v in range(n):
+        g.add_node(str(v))
+    for _ in range(rng.randrange(3 * n)):
+        a = rng.randrange(n)
+        g.add_edge(str(a), str(a if rng.random() < 0.05 else rng.randrange(n)))
+    neighbors = {v: [] for v in g.get_node_ids()}
+    for e in g.get_edge_ids(limit=None):
+        a, b = g.get_node_ids_by_edge_id(e)
+        neighbors[a].append(b)
+        if not directed:
+            neighbors[b].append(a)
+    seeds = rng.sample(g.get_node_ids(), rng.randrange(1, min(n, 6) + 1))
+    max_size = rng.choice([None, n, rng.randrange(1, n + 2)])
+    min_score = rng.choice([0.0, 0.25, 0.5, -1.0])
+    module = g.expand_seed_set(seeds, max_size=max_size, min_score=min_score)
+    assert module == rescored_seed_module(neighbors, seeds, max_size, min_score)
