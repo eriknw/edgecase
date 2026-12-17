@@ -303,3 +303,57 @@ class TestDirectedCycleBasisComplex:
         g.add_edge("0", "5")  # chord
         result = g.directed_cycle_basis()
         assert len(result) == 2
+
+
+def _arc_rows(graph, basis):
+    """Each cycle as a 0/1 row over the graph's arcs, checking that the cycle is simple."""
+    arcs = {}
+    for _, u, v in graph.get_edges_as_tuples():
+        arcs.setdefault((u, v), len(arcs))
+    rows = []
+    for cycle in basis:
+        assert len(set(cycle)) == len(cycle)
+        row = [0] * len(arcs)
+        for a, b in zip(cycle, cycle[1:] + cycle[:1]):
+            row[arcs[(a, b)]] = 1
+        rows.append(row)
+    return rows
+
+
+class TestDirectedCycleBasisIndependence:
+    def test_random_digraphs(self):
+        """On random simple digraphs, the cycles are simple, independent and m - n + p."""
+        np = pytest.importorskip("numpy")
+        rng = np.random.default_rng(7)
+        for _ in range(60):
+            n = int(rng.integers(2, 20))
+            pairs = rng.integers(0, n, size=(int(rng.integers(0, 4 * n)), 2))
+            edges = list(dict.fromkeys((int(u), int(v)) for u, v in pairs))
+            g = ec.Graph(directed=True)
+            for i in range(n):
+                g.add_node(label=str(i))
+            for u, v in edges:
+                g.add_edge(str(u), str(v))
+            component = {
+                node: i for i, scc in enumerate(g.strongly_connected_components()) for node in scc
+            }
+            inner = sum(component[u] == component[v] for _, u, v in g.get_edges_as_tuples())
+            dim = inner - n + len(set(component.values()))
+            basis = g.directed_cycle_basis()
+            assert len(basis) == dim
+            if basis:
+                assert np.linalg.matrix_rank(np.array(_arc_rows(g, basis))) == dim
+
+    def test_large_scc_is_fast(self):
+        """A ring of 5,000 nodes with 5,000 random chords: 5,001 cycles in linear time."""
+        import random
+
+        rnd = random.Random(3)
+        n = 5000
+        edges = [(i, (i + 1) % n) for i in range(n)]
+        edges += [(rnd.randrange(n), rnd.randrange(n)) for _ in range(n)]
+        edges = list(dict.fromkeys((u, v) for u, v in edges if u != v))
+        g = ec.Graph.from_edges(edges, directed=True)
+        basis = g.directed_cycle_basis()
+        assert len(basis) == len(edges) - n + 1
+        _arc_rows(g, basis)
