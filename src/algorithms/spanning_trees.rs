@@ -136,16 +136,37 @@ fn shortest_paths_by(
     source: u64,
     cost: impl Fn(u64) -> f64,
 ) -> PyResult<(FxHashMap<u64, f64>, FxHashMap<u64, u64>)> {
+    let (distances, predecessors, _) = nearest_source_paths_by(graph, &[source], cost)?;
+    Ok((distances, predecessors))
+}
+
+/// Shortest-path distances and predecessors from the nearest of `sources`, and that nearest
+/// source for each node reached (ties go to the source that reaches the node first). As in
+/// `shortest_paths_by`, negative edges are allowed and a negative cycle raises.
+#[allow(clippy::type_complexity)]
+fn nearest_source_paths_by(
+    graph: &Graph,
+    sources: &[u64],
+    cost: impl Fn(u64) -> f64,
+) -> PyResult<(
+    FxHashMap<u64, f64>,
+    FxHashMap<u64, u64>,
+    FxHashMap<u64, u64>,
+)> {
     let mut distances: FxHashMap<u64, f64> = FxHashMap::default();
     let mut predecessors: FxHashMap<u64, u64> = FxHashMap::default();
+    let mut origins: FxHashMap<u64, u64> = FxHashMap::default();
     let mut heap = BinaryHeap::new();
     let mut negative = false;
 
-    distances.insert(source, 0.0);
-    heap.push(DijkstraEntry {
-        distance: 0.0,
-        node: source,
-    });
+    for &source in sources {
+        distances.insert(source, 0.0);
+        origins.insert(source, source);
+        heap.push(DijkstraEntry {
+            distance: 0.0,
+            node: source,
+        });
+    }
 
     while let Some(DijkstraEntry { distance, node }) = heap.pop() {
         // Skip if we've found a better path
@@ -168,13 +189,12 @@ fn shortest_paths_by(
             if new_dist < current_dist {
                 negative |= edge_weight < 0.0;
                 if negative && leads_back(&predecessors, node, neighbor) {
-                    return Err(pyo3::exceptions::PyValueError::new_err(
-                        "the edge weights make a negative cycle (on an undirected graph, any \
-                         negative edge does), so there are no shortest paths",
-                    ));
+                    return Err(negative_cycle_error());
                 }
                 distances.insert(neighbor, new_dist);
                 predecessors.insert(neighbor, node);
+                let origin = origins.get(&node).copied().unwrap_or(node);
+                origins.insert(neighbor, origin);
                 heap.push(DijkstraEntry {
                     distance: new_dist,
                     node: neighbor,
@@ -183,7 +203,14 @@ fn shortest_paths_by(
         }
     }
 
-    Ok((distances, predecessors))
+    Ok((distances, predecessors, origins))
+}
+
+fn negative_cycle_error() -> PyErr {
+    pyo3::exceptions::PyValueError::new_err(
+        "the edge weights make a negative cycle (on an undirected graph, any negative edge \
+         does), so there are no shortest paths",
+    )
 }
 
 /// True when `target` is `node` or one of its ancestors in the predecessor tree.
@@ -244,6 +271,10 @@ fn get_label_or_id(graph: &Graph, node_id: u64) -> String {
 /// 2. Build metric closure (complete graph on terminals with shortest path weights)
 /// 3. Find MST of metric closure
 /// 4. Expand MST edges to actual paths in original graph
+///
+/// On undirected graphs, steps 1 to 4 take one shortest-path search from all the terminals
+/// at once instead of one per terminal (Mehlhorn's variant, `voronoi_tree_paths`); then:
+///
 /// 5. Find MST of resulting subgraph to remove redundant edges
 /// 6. On undirected graphs, re-span the tree's nodes with an MST over all the edges between
 ///    them and trim non-terminal leaves, while that makes the tree cheaper
@@ -300,60 +331,13 @@ pub fn steiner_tree(
         return path_to_edge_tuples(graph, &path, weight_attr_ref);
     }
 
-    // Step 1: Compute shortest paths from each terminal to all other nodes
-    let mut terminal_distances: FxHashMap<u64, FxHashMap<u64, f64>> = FxHashMap::default();
-    let mut terminal_predecessors: FxHashMap<u64, FxHashMap<u64, u64>> = FxHashMap::default();
-
-    for &terminal in &terminal_ids {
-        let (distances, predecessors) = dijkstra_single_source(graph, terminal, weight_attr_ref)?;
-        terminal_distances.insert(terminal, distances);
-        terminal_predecessors.insert(terminal, predecessors);
-    }
-
-    // Step 2: Build complete graph on terminals (metric closure)
-    let mut metric_edges: Vec<(f64, u64, u64)> = Vec::new();
-
-    for (i, &t1) in terminal_ids.iter().enumerate() {
-        for &t2 in terminal_ids.iter().skip(i + 1) {
-            if let Some(dist) = terminal_distances.get(&t1).and_then(|d| d.get(&t2)) {
-                metric_edges.push((*dist, t1, t2));
-            } else {
-                return Err(pyo3::exceptions::PyValueError::new_err(
-                    "Terminal nodes are not connected",
-                ));
-            }
-        }
-    }
-
-    // Step 3: Find MST of metric closure using Kruskal's algorithm
-    metric_edges.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(Ordering::Equal));
-
-    let mut uf = UnionFind::new();
-    let mut mst_edges: Vec<(u64, u64)> = Vec::new();
-    let edges_needed = terminal_ids.len() - 1;
-
-    for (_, t1, t2) in metric_edges {
-        if uf.union(t1, t2) {
-            mst_edges.push((t1, t2));
-            if mst_edges.len() == edges_needed {
-                break;
-            }
-        }
-    }
-
-    // Step 4: Expand MST edges to actual paths in original graph
-    let mut steiner_edges: FxHashSet<(u64, u64)> = FxHashSet::default();
-
-    for (t1, t2) in mst_edges {
-        if let Some(predecessors) = terminal_predecessors.get(&t1) {
-            let path = reconstruct_path(predecessors, t1, t2);
-            for window in path.windows(2) {
-                let (a, b) = (window[0], window[1]);
-                let edge = if a < b { (a, b) } else { (b, a) };
-                steiner_edges.insert(edge);
-            }
-        }
-    }
+    // Steps 1 to 4: the node pairs on the shortest paths that a minimum spanning tree of the
+    // metric closure uses
+    let steiner_edges = if graph.is_directed() {
+        closure_tree_paths(graph, &terminal_ids, weight_attr_ref)?
+    } else {
+        voronoi_tree_paths(graph, &terminal_ids, weight_attr_ref)?
+    };
 
     // Step 5: Build subgraph and find its MST to remove redundant edges
     let steiner_nodes: FxHashSet<u64> = steiner_edges
@@ -415,6 +399,147 @@ pub fn steiner_tree(
     Ok(best)
 }
 
+/// The node pairs (lower ID first) on the paths of a minimum spanning tree of the metric
+/// closure of `terminals` (Kou, Markowsky and Berman): one shortest-path search per terminal,
+/// then Kruskal's algorithm on the distances between every pair of terminals, each pair in
+/// the order the terminals were given. Used on directed graphs, where the distance from one
+/// terminal to another needn't be the distance back.
+fn closure_tree_paths(
+    graph: &Graph,
+    terminal_ids: &[u64],
+    weight_attr: Option<&str>,
+) -> PyResult<FxHashSet<(u64, u64)>> {
+    // Step 1: Compute shortest paths from each terminal to all other nodes
+    let mut terminal_distances: FxHashMap<u64, FxHashMap<u64, f64>> = FxHashMap::default();
+    let mut terminal_predecessors: FxHashMap<u64, FxHashMap<u64, u64>> = FxHashMap::default();
+
+    for &terminal in terminal_ids {
+        let (distances, predecessors) = dijkstra_single_source(graph, terminal, weight_attr)?;
+        terminal_distances.insert(terminal, distances);
+        terminal_predecessors.insert(terminal, predecessors);
+    }
+
+    // Step 2: Build complete graph on terminals (metric closure)
+    let mut metric_edges: Vec<(f64, u64, u64)> = Vec::new();
+
+    for (i, &t1) in terminal_ids.iter().enumerate() {
+        for &t2 in terminal_ids.iter().skip(i + 1) {
+            if let Some(dist) = terminal_distances.get(&t1).and_then(|d| d.get(&t2)) {
+                metric_edges.push((*dist, t1, t2));
+            } else {
+                return Err(pyo3::exceptions::PyValueError::new_err(
+                    "Terminal nodes are not connected",
+                ));
+            }
+        }
+    }
+
+    // Step 3: Find MST of metric closure using Kruskal's algorithm
+    metric_edges.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(Ordering::Equal));
+
+    let mut uf = UnionFind::new();
+    let mut mst_edges: Vec<(u64, u64)> = Vec::new();
+    let edges_needed = terminal_ids.len() - 1;
+
+    for (_, t1, t2) in metric_edges {
+        if uf.union(t1, t2) {
+            mst_edges.push((t1, t2));
+            if mst_edges.len() == edges_needed {
+                break;
+            }
+        }
+    }
+
+    // Step 4: Expand MST edges to actual paths in original graph
+    let mut steiner_edges: FxHashSet<(u64, u64)> = FxHashSet::default();
+
+    for (t1, t2) in mst_edges {
+        if let Some(predecessors) = terminal_predecessors.get(&t1) {
+            let path = reconstruct_path(predecessors, t1, t2);
+            add_path_pairs(&mut steiner_edges, &path);
+        }
+    }
+
+    Ok(steiner_edges)
+}
+
+/// The same as `closure_tree_paths`, for undirected graphs, from one search (Mehlhorn's
+/// variant): a shortest-path search from all the terminals at once splits the nodes by their
+/// nearest terminal, and each edge joining two terminals' regions gives a path between them
+/// (through the edge, with its weight plus the distances of its ends). Those paths include a
+/// minimum spanning tree of the metric closure, so Kruskal's algorithm on them takes one, in
+/// O((V + E) log V) time rather than one search per terminal.
+fn voronoi_tree_paths(
+    graph: &Graph,
+    terminal_ids: &[u64],
+    weight_attr: Option<&str>,
+) -> PyResult<FxHashSet<(u64, u64)>> {
+    let mut sources = terminal_ids.to_vec();
+    sources.sort_unstable();
+    sources.dedup();
+    let (distances, predecessors, origins) = nearest_source_paths_by(graph, &sources, |eid| {
+        get_edge_weight(graph, eid, weight_attr)
+    })?;
+
+    // (length, lower terminal, higher terminal, edge ID, end nearer the first, the other end)
+    let mut links: Vec<(f64, u64, u64, u64, u64, u64)> = Vec::new();
+    for (edge_id, a, b) in graph.edges() {
+        let (Some(&from), Some(&to)) = (origins.get(&a), origins.get(&b)) else {
+            continue;
+        };
+        let (Some(&to_a), Some(&to_b)) = (distances.get(&a), distances.get(&b)) else {
+            continue;
+        };
+        if from == to {
+            continue;
+        }
+        let length = to_a + get_edge_weight(graph, edge_id, weight_attr) + to_b;
+        links.push(if from < to {
+            (length, from, to, edge_id, a, b)
+        } else {
+            (length, to, from, edge_id, b, a)
+        });
+    }
+    links.sort_by(|x, y| {
+        x.0.partial_cmp(&y.0)
+            .unwrap_or(Ordering::Equal)
+            .then((x.1, x.2, x.3).cmp(&(y.1, y.2, y.3)))
+    });
+
+    let mut uf = UnionFind::new();
+    let mut joined = 0;
+    let mut steiner_edges: FxHashSet<(u64, u64)> = FxHashSet::default();
+    for (_, from, to, _, a, b) in links {
+        if joined + 1 == sources.len() {
+            break;
+        }
+        if uf.union(from, to) {
+            joined += 1;
+            add_path_pairs(
+                &mut steiner_edges,
+                &reconstruct_path(&predecessors, from, a),
+            );
+            add_path_pairs(&mut steiner_edges, &[a, b]);
+            add_path_pairs(&mut steiner_edges, &reconstruct_path(&predecessors, to, b));
+        }
+    }
+    if joined + 1 < sources.len() {
+        return Err(pyo3::exceptions::PyValueError::new_err(
+            "Terminal nodes are not connected",
+        ));
+    }
+
+    Ok(steiner_edges)
+}
+
+/// Add the consecutive node pairs of `path` to `pairs`, lower ID first
+fn add_path_pairs(pairs: &mut FxHashSet<(u64, u64)>, path: &[u64]) {
+    for window in path.windows(2) {
+        let (a, b) = (window[0], window[1]);
+        pairs.insert(if a < b { (a, b) } else { (b, a) });
+    }
+}
+
 /// A minimum spanning tree of the subgraph of an undirected `graph` induced by `nodes`, using the
 /// cheapest of any parallel edges, as (edge_id, source_id, target_id, weight) tuples
 fn spanning_tree_on(
@@ -453,24 +578,48 @@ fn spanning_tree_on(
     tree
 }
 
-/// Repeatedly remove the edges that lead to a leaf that isn't a terminal
+/// Repeatedly remove the edges that lead to a leaf that isn't a terminal, keeping the order of
+/// the rest. Each removal can only make the node at the other end such a leaf, so a stack of
+/// them does it in one pass.
 fn prune_leaves(
-    mut edges: Vec<(u64, u64, u64, f64)>,
+    edges: Vec<(u64, u64, u64, f64)>,
     terminals: &FxHashSet<u64>,
 ) -> Vec<(u64, u64, u64, f64)> {
-    loop {
-        let mut degree: FxHashMap<u64, usize> = FxHashMap::default();
-        for e in &edges {
-            *degree.entry(e.1).or_default() += 1;
-            *degree.entry(e.2).or_default() += 1;
-        }
-        let is_spare = |n: &u64| degree[n] == 1 && !terminals.contains(n);
-        let before = edges.len();
-        edges.retain(|e| !is_spare(&e.1) && !is_spare(&e.2));
-        if edges.len() == before {
-            return edges;
+    let mut at: FxHashMap<u64, Vec<usize>> = FxHashMap::default();
+    for (i, e) in edges.iter().enumerate() {
+        at.entry(e.1).or_default().push(i);
+        at.entry(e.2).or_default().push(i);
+    }
+    let mut degree: FxHashMap<u64, usize> = at.iter().map(|(&n, ids)| (n, ids.len())).collect();
+    let mut spare: Vec<u64> = degree
+        .iter()
+        .filter(|&(n, &d)| d == 1 && !terminals.contains(n))
+        .map(|(&n, _)| n)
+        .collect();
+    let mut removed = vec![false; edges.len()];
+    while let Some(node) = spare.pop() {
+        let Some(&i) = at
+            .get(&node)
+            .and_then(|ids| ids.iter().find(|&&i| !removed[i]))
+        else {
+            continue;
+        };
+        removed[i] = true;
+        for end in [edges[i].1, edges[i].2] {
+            if let Some(d) = degree.get_mut(&end) {
+                *d -= 1;
+                if *d == 1 && !terminals.contains(&end) {
+                    spare.push(end);
+                }
+            }
         }
     }
+    edges
+        .into_iter()
+        .zip(removed)
+        .filter(|(_, gone)| !gone)
+        .map(|(e, _)| e)
+        .collect()
 }
 
 /// Convert a path (sequence of node IDs) to (edge_id, source, target, weight) tuples, using the
@@ -648,9 +797,14 @@ fn would_create_cycle(edge_indices: &[usize], edges: &[(u64, u64, u64)]) -> bool
 ///
 /// Uses a greedy heuristic:
 /// 1. Start from the highest-prize node.
-/// 2. Repeatedly attach the node with the best prize/cost ratio via its
-///    shortest path to the current tree.
+/// 2. Repeatedly attach the node with the largest prize minus cost (its distance to the
+///    current tree times `edge_penalty`) via its shortest path to the tree. Ties go to the
+///    lower cost, then the lower node ID.
 /// 3. Stop when no remaining node has a positive net benefit.
+///
+/// The distances to the tree are updated as it grows, rather than recomputed from every tree
+/// node: one search, settling nodes nearest first, goes on from where it stopped, and each
+/// step settles only as far as some remaining node could still beat the best one found.
 ///
 /// Returns (edge_id, source_id, target_id, weight) tuples of the result tree.
 #[pyfunction]
@@ -684,9 +838,6 @@ pub fn prize_collecting_steiner_tree(
         .map(|(id, _)| id)
         .unwrap();
 
-    let mut tree_nodes: FxHashSet<u64> = FxHashSet::default();
-    tree_nodes.insert(start_node);
-
     let mut tree_edges: Vec<(u64, u64, u64, f64)> = Vec::new();
     let mut remaining: FxHashSet<u64> = prize_by_id
         .keys()
@@ -694,60 +845,90 @@ pub fn prize_collecting_steiner_tree(
         .copied()
         .collect();
 
-    // Greedy expansion
+    // Greedy expansion. The distances to the tree are kept up to date as it grows, and the
+    // remaining prize nodes wait in a heap by benefit, an entry going stale when its node's
+    // distance falls (a fresher one is pushed) or the node joins.
+    let cost = |eid| get_edge_weight(graph, eid, weight_attr_ref);
+    let mut reach = DistancesToSet::default();
+    let mut prospects: BinaryHeap<Prospect> = BinaryHeap::new();
+    let mut lowered = Vec::new();
+    reach.add(&[start_node], &mut lowered);
+
+    // Distances are settled in increasing order, so with a positive penalty and no negative
+    // edges, a node not yet settled can't beat the best prospect once the largest remaining
+    // prize less the cost of the next distance is below it. Otherwise each step settles all.
+    let bounded = edge_penalty > 0.0 && !graph.edges().iter().any(|&(eid, _, _)| cost(eid) < 0.0);
+    let mut by_prize: Vec<(f64, u64)> = remaining
+        .iter()
+        .filter_map(|&id| prize_by_id.get(&id).map(|&prize| (prize, id)))
+        .filter(|(prize, _)| !prize.is_nan())
+        .collect();
+    by_prize.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+    let mut largest = 0;
+
     loop {
-        if remaining.is_empty() {
-            break;
+        for node in lowered.drain(..) {
+            if !remaining.contains(&node) {
+                continue;
+            }
+            let Some(&distance) = reach.distances.get(&node) else {
+                continue;
+            };
+            let cost = distance * edge_penalty;
+            let benefit = prize_by_id.get(&node).copied().unwrap_or(0.0) - cost;
+            if !benefit.is_nan() {
+                prospects.push(Prospect {
+                    benefit,
+                    cost,
+                    node,
+                    distance,
+                });
+            }
+        }
+        while prospects.peek().is_some_and(|p| {
+            !remaining.contains(&p.node) || reach.distances.get(&p.node) != Some(&p.distance)
+        }) {
+            prospects.pop();
         }
 
-        // Find shortest path from any tree node to any remaining prize node
-        let mut best_target: Option<u64> = None;
-        let mut best_path: Option<Vec<u64>> = None;
-        let mut best_cost: f64 = f64::INFINITY;
-        let mut best_benefit: f64 = f64::NEG_INFINITY;
-
-        for &tree_node in &tree_nodes {
-            let (distances, predecessors) =
-                dijkstra_single_source(graph, tree_node, weight_attr_ref)?;
-
-            for &candidate in &remaining {
-                if let Some(&dist) = distances.get(&candidate) {
-                    let cost = dist * edge_penalty;
-                    let prize = prize_by_id.get(&candidate).copied().unwrap_or(0.0);
-                    let benefit = prize - cost;
-
-                    if benefit > best_benefit || (benefit == best_benefit && cost < best_cost) {
-                        best_benefit = benefit;
-                        best_cost = cost;
-                        best_target = Some(candidate);
-                        best_path = Some(reconstruct_path(&predecessors, tree_node, candidate));
-                    }
+        if let Some(next) = reach.next_distance() {
+            if !bounded {
+                reach.settle_next(graph, cost, &mut lowered)?;
+                continue;
+            }
+            while by_prize
+                .get(largest)
+                .is_some_and(|(_, id)| !remaining.contains(id))
+            {
+                largest += 1;
+            }
+            if let Some(&(prize, _)) = by_prize.get(largest) {
+                // A NaN bound (infinite prize or distance) settles on
+                let bound = prize - next * edge_penalty;
+                if !(bound <= 0.0 || prospects.peek().is_some_and(|p| bound < p.benefit)) {
+                    reach.settle_next(graph, cost, &mut lowered)?;
+                    continue;
                 }
             }
         }
 
-        // Stop if no remaining node has positive benefit
-        if best_benefit <= 0.0 || best_target.is_none() || best_path.is_none() {
+        // The remaining prize node of the largest benefit, then the lowest cost, then the
+        // lowest ID; stop when no remaining node has a positive benefit
+        let Some(best) = prospects.pop().filter(|p| p.benefit > 0.0) else {
             break;
-        }
-
-        let path = best_path.unwrap();
-        let target = best_target.unwrap();
+        };
 
         // Add path edges and intermediate nodes to the tree
+        let path = reach.path_to(best.node);
         for window in path.windows(2) {
             let (a, b) = (window[0], window[1]);
-            tree_nodes.insert(a);
-            tree_nodes.insert(b);
-
-            if let Some((eid, weight)) = cheapest_edge(graph, a, b, |eid| {
-                get_edge_weight(graph, eid, weight_attr_ref)
-            }) {
+            if let Some((eid, weight)) = cheapest_edge(graph, a, b, cost) {
                 tree_edges.push((eid, a, b, weight));
             }
         }
 
-        remaining.remove(&target);
+        remaining.remove(&best.node);
+        reach.add(&path, &mut lowered);
     }
 
     // Deduplicate edges
@@ -762,6 +943,160 @@ pub fn prize_collecting_steiner_tree(
     }
 
     Ok(result)
+}
+
+/// Shortest-path distances and predecessors from a growing set of nodes, settled one node at
+/// a time, nearest first. A node joining the set waits to be settled at distance 0, so the
+/// work it brings is that of the nodes it brings closer. Negative edges are handled as in
+/// `nearest_source_paths_by`: an update that would close a loop in the predecessor forest
+/// means a negative cycle.
+#[derive(Default)]
+struct DistancesToSet {
+    distances: FxHashMap<u64, f64>,
+    predecessors: FxHashMap<u64, u64>,
+    negative: bool,
+    /// Nodes whose distance fell, by that distance; an entry is stale once it falls again
+    waiting: BinaryHeap<NearestFirst>,
+}
+
+impl DistancesToSet {
+    /// Add `nodes` to the set, pushing those whose distance fell onto `lowered`
+    fn add(&mut self, nodes: &[u64], lowered: &mut Vec<u64>) {
+        for &node in nodes {
+            // A negative path from the set can already have brought a node below 0
+            if self.distances.get(&node).is_none_or(|&d| d > 0.0) {
+                self.distances.insert(node, 0.0);
+                self.predecessors.remove(&node);
+                lowered.push(node);
+                self.waiting.push(NearestFirst(0.0, node));
+            }
+        }
+    }
+
+    /// The distance of the next node to settle. A stale entry on top can make it lower than
+    /// that, never higher: with non-negative edges, every distance not yet final is at least
+    /// this.
+    fn next_distance(&self) -> Option<f64> {
+        self.waiting.peek().map(|entry| entry.0)
+    }
+
+    /// Settle the nearest waiting node, pushing the nodes whose distance fell onto `lowered`
+    fn settle_next(
+        &mut self,
+        graph: &Graph,
+        cost: impl Fn(u64) -> f64,
+        lowered: &mut Vec<u64>,
+    ) -> PyResult<()> {
+        let Some(NearestFirst(distance, node)) = self.waiting.pop() else {
+            return Ok(());
+        };
+        if self
+            .distances
+            .get(&node)
+            .is_some_and(|&best| distance > best)
+        {
+            return Ok(());
+        }
+        for neighbor in graph.neighbors(node)? {
+            let Some((_, edge_weight)) = cheapest_edge(graph, node, neighbor, &cost) else {
+                continue;
+            };
+            let new_dist = distance + edge_weight;
+            let current = self.distances.get(&neighbor).copied();
+            if new_dist < current.unwrap_or(f64::INFINITY) {
+                self.negative |= edge_weight < 0.0;
+                if self.negative && leads_back(&self.predecessors, node, neighbor) {
+                    return Err(negative_cycle_error());
+                }
+                self.distances.insert(neighbor, new_dist);
+                self.predecessors.insert(neighbor, node);
+                lowered.push(neighbor);
+                self.waiting.push(NearestFirst(new_dist, neighbor));
+            }
+        }
+        Ok(())
+    }
+
+    /// A shortest path from the set to `node`, starting in the set
+    fn path_to(&self, node: u64) -> Vec<u64> {
+        let mut path = vec![node];
+        let mut current = node;
+        while let Some(&prev) = self.predecessors.get(&current) {
+            if path.len() > self.distances.len() {
+                break;
+            }
+            path.push(prev);
+            current = prev;
+        }
+        path.reverse();
+        path
+    }
+}
+
+/// A `DistancesToSet` heap entry: the smallest distance on top, then the lowest ID
+struct NearestFirst(f64, u64);
+
+impl PartialEq for NearestFirst {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+
+impl Eq for NearestFirst {}
+
+impl Ord for NearestFirst {
+    fn cmp(&self, other: &Self) -> Ordering {
+        other
+            .0
+            .partial_cmp(&self.0)
+            .unwrap_or(Ordering::Equal)
+            .then_with(|| other.1.cmp(&self.1))
+    }
+}
+
+impl PartialOrd for NearestFirst {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// A prize node waiting to join a prize-collecting tree. The heap's top is the largest
+/// benefit, then the lowest cost, then the lowest ID. Benefits are never NaN.
+struct Prospect {
+    benefit: f64,
+    cost: f64,
+    node: u64,
+    /// The node's distance to the tree when the entry was made
+    distance: f64,
+}
+
+impl PartialEq for Prospect {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+
+impl Eq for Prospect {}
+
+impl Ord for Prospect {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.benefit
+            .partial_cmp(&other.benefit)
+            .unwrap_or(Ordering::Equal)
+            .then_with(|| {
+                other
+                    .cost
+                    .partial_cmp(&self.cost)
+                    .unwrap_or(Ordering::Equal)
+            })
+            .then_with(|| other.node.cmp(&self.node))
+    }
+}
+
+impl PartialOrd for Prospect {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 /// Expand a seed set to a connected module using neighborhood scoring.
@@ -1139,5 +1474,54 @@ mod tests {
 
         // Now all in same component
         assert!(!uf.union(1, 4));
+    }
+
+    /// `prune_leaves` the slow way: drop every edge at a spare leaf, until none is left
+    fn prune_leaves_by_rounds(
+        mut edges: Vec<(u64, u64, u64, f64)>,
+        terminals: &FxHashSet<u64>,
+    ) -> Vec<(u64, u64, u64, f64)> {
+        loop {
+            let mut degree: FxHashMap<u64, usize> = FxHashMap::default();
+            for e in &edges {
+                *degree.entry(e.1).or_default() += 1;
+                *degree.entry(e.2).or_default() += 1;
+            }
+            let is_spare = |n: &u64| degree[n] == 1 && !terminals.contains(n);
+            let before = edges.len();
+            edges.retain(|e| !is_spare(&e.1) && !is_spare(&e.2));
+            if edges.len() == before {
+                return edges;
+            }
+        }
+    }
+
+    #[test]
+    fn prune_leaves_matches_rounds() {
+        let mut state = 7u64;
+        let mut rand = |k: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % k
+        };
+        for _ in 0..20_000 {
+            // A random forest, its edges shuffled, with a few terminals
+            let n = 1 + rand(30);
+            let mut edges = Vec::new();
+            for v in 1..n {
+                if rand(8) > 0 {
+                    edges.push((v, v, rand(v), 1.0));
+                }
+            }
+            for i in (1..edges.len()).rev() {
+                edges.swap(i, rand(i as u64 + 1) as usize);
+            }
+            let terminals: FxHashSet<u64> = (0..rand(5)).map(|_| rand(n)).collect();
+            assert_eq!(
+                prune_leaves(edges.clone(), &terminals),
+                prune_leaves_by_rounds(edges, &terminals)
+            );
+        }
     }
 }
