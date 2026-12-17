@@ -228,18 +228,18 @@ def add_johnson_graph(s: Scene) -> None:
 # Edge lists are edgecase's own output for the seed given; nodes sit on the
 # shared 8-node ring in id order.
 
-GNP = {  # g.add_gnp_graph(n=8, p=..., seed=39); each graph contains the previous one
-    "0.1": [(1, 5), (3, 4), (6, 8)],
-    "0.3": [(1, 5), (2, 8), (3, 4), (3, 8), (4, 7), (5, 6), (5, 7), (6, 8)],
-    "0.5": [(1, 5), (1, 7), (2, 4), (2, 6), (2, 8), (3, 4), (3, 8), (4, 5), (4, 7), (4, 8),
-            (5, 6), (5, 7), (6, 7), (6, 8)],
+GNP = {  # g.add_gnp_graph(n=8, p=..., seed=6)
+    "0.1": [(1, 7), (2, 8), (3, 7)],
+    "0.3": [(1, 3), (1, 5), (1, 7), (2, 6), (3, 4), (3, 8), (4, 5), (4, 6)],
+    "0.5": [(1, 2), (1, 3), (1, 4), (1, 7), (2, 3), (2, 5), (2, 6), (2, 7), (4, 5), (4, 6),
+            (4, 7), (5, 7), (7, 8)],
 }
 
 
 @figure("add_gnp_graph", "generators", "G(n, p) random graph",
         "Three random graphs on the same ring of eight nodes for edge probability p=0.1, 0.3, "
         "and 0.5. Each possible edge appears independently, so the drawings gain edges as p grows "
-        "(3, 8, and 14 here) with no pattern to which pairs are joined.")
+        "(3, 8, and 13 here) with no pattern to which pairs are joined.")
 def add_gnp_graph(s: Scene) -> None:
     boxes = multiples(s, tuple(f"g.add_gnp_graph(n=8, p={p})" for p in GNP))
     for i, (box, edges) in enumerate(zip(boxes, GNP.values())):
@@ -263,19 +263,19 @@ def add_gnm_graph(s: Scene) -> None:
         _draw(s, box, _ring_xy(8), edges, prefix=f"m{m}.")
 
 
-PA = {  # g.add_pa_graph(n=8, m=..., seed=2); node 1 is the top-degree hub in all three
-    1: [(1, 2), (1, 3), (1, 4), (1, 5), (1, 6), (1, 8), (2, 7)],
-    2: [(1, 2), (1, 3), (1, 4), (1, 5), (1, 6), (2, 3), (2, 4), (2, 6), (3, 7), (3, 8), (4, 5),
-        (4, 7), (6, 8)],
+PA = {  # g.add_pa_graph(n=8, m=..., seed=218); node 1 is the top-degree hub in all three
+    1: [(1, 2), (1, 3), (1, 4), (1, 5), (1, 7), (4, 6), (6, 8)],
+    2: [(1, 2), (1, 3), (1, 4), (1, 5), (1, 7), (1, 8), (2, 3), (2, 4), (2, 5), (2, 6), (3, 8),
+        (5, 6), (6, 7)],
     3: [(1, 2), (1, 3), (1, 4), (1, 5), (1, 6), (1, 7), (1, 8), (2, 3), (2, 4), (3, 4), (3, 5),
-        (3, 6), (3, 7), (4, 5), (4, 6), (4, 8), (6, 7), (6, 8)],
+        (3, 7), (3, 8), (4, 5), (4, 6), (5, 6), (5, 7), (5, 8)],
 }
 
 
 @figure("add_pa_graph", "generators", "Preferential attachment graph",
         "Three preferential attachment graphs on eight nodes, placed on a ring in arrival order, "
         "for m=1, 2, and 3 edges per new node. The first node, in the accent color, collects the "
-        "most links in every panel (degree 6, 5, and 7), showing how early, well-connected nodes "
+        "most links in every panel (degree 5, 6, and 7), showing how early, well-connected nodes "
         "become hubs.")
 def add_pa_graph(s: Scene) -> None:
     boxes = multiples(s, tuple(f"g.add_pa_graph(n=8, m={m})" for m in PA))
@@ -393,10 +393,10 @@ def configuration_model(s: Scene) -> None:
         _ring_badges(s, pos, f"c{i}.", {str(k): str(d) for k, d in enumerate(seq, 1)})
 
 
-CHUNG_LU = {  # g.expected_degree_graph(weights=..., seed=3)
-    (1, 1, 1, 1, 1, 1): [(1, 3), (1, 5)],
-    (2, 2, 2, 2, 2, 2): [(1, 3), (1, 4), (1, 5), (2, 4), (2, 5), (2, 6), (3, 4)],
-    (4, 2, 2, 1, 1, 1): [(1, 2), (1, 3), (1, 4), (1, 5)],
+CHUNG_LU = {  # g.expected_degree_graph(weights=..., seed=7)
+    (1, 1, 1, 1, 1, 1): [(1, 2), (5, 6)],
+    (2, 2, 2, 2, 2, 2): [(1, 2), (1, 6), (2, 5), (2, 6), (3, 5), (3, 6), (4, 6)],
+    (4, 2, 2, 1, 1, 1): [(1, 2), (1, 3), (1, 4), (1, 5), (3, 5)],
 }
 
 
@@ -412,13 +412,13 @@ def expected_degree_graph(s: Scene) -> None:
         _ring_badges(s, pos, f"w{i}.", {str(k): str(x) for k, x in enumerate(w, 1)})
 
 
-# g.generate_stochastic_block_model(sizes=[4, 4], p_matrix=..., seed=16). Both
+# g.generate_stochastic_block_model(sizes=[4, 4], p_matrix=..., seed=702). Both
 # blocks come out complete in all three panels; only the cross edges change.
 SBM_K4 = [(a, b) for blk in ((1, 2, 3, 4), (5, 6, 7, 8)) for i, a in enumerate(blk) for b in blk[i + 1:]]
 SBM = {
     "0": [],
-    "0.1": [(4, 5), (4, 8)],
-    "0.5": [(1, 7), (2, 6), (2, 7), (2, 8), (3, 6), (4, 5), (4, 8)],
+    "0.1": [(1, 6), (2, 7)],
+    "0.5": [(1, 5), (1, 6), (1, 8), (2, 8), (3, 5), (3, 8), (4, 7)],
 }
 
 
