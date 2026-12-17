@@ -784,7 +784,7 @@ sorted(names(tree.get_node_ids())), tree.get_edge_df()["weight"].sum()
 ```
 
 The tree runs south from Paris through Lyon and Geneva to Milan, and from there through Munich and
-Prague to Vienna and Berlin, using 2540 km of road. That is far less than the 3700 km of the
+Prague to Vienna and Berlin, using 2485 km of road. That is far less than the 3700 km of the
 [minimum spanning tree](../reference/Graph.minimum_spanning_tree.qmd), which must reach every city.
 Both are subgraphs that keep the road network's edge IDs, so `highlight_edges=` can draw each one
 on the map, the Steiner tree on the left and the minimum spanning tree on the right:
