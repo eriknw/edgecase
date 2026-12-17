@@ -69,6 +69,23 @@ class TestChordal:
                 if found:
                     assert t in found
 
+    def test_cliques_of_larger_graphs_match_networkx(self):
+        # forests and triangulated sparse graphs, with many ties between equal search counts
+        for seed in range(30):
+            rnd = random.Random(seed)
+            n = rnd.randint(20, 150)
+            if seed % 2:
+                G = nx.Graph((i, rnd.randrange(i)) for i in range(1, n) if rnd.random() < 0.95)
+                G.add_nodes_from(range(n))
+            else:
+                G = nx.complete_to_chordal_graph(nx.gnp_random_graph(n, 2.5 / n, seed=seed))[0]
+            C = _sorted_graph(G)
+            g = _build(C)
+            assert g.is_chordal()
+            ours = sorted(sorted(_lab(g, v) for v in c) for c in g.chordal_graph_cliques())
+            assert ours == sorted(sorted(c) for c in nx.chordal_graph_cliques(C))
+            assert g.chordal_graph_treewidth() == nx.chordal_graph_treewidth(C)
+
     def test_examples_and_errors(self):
         square = ec.Graph().add_cycle_graph(4)
         assert not square.is_chordal()
