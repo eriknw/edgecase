@@ -345,6 +345,134 @@ fn components_at(nodes: &[usize], adj: &[Vec<usize>], k: i64) -> Vec<Vec<usize>>
     out
 }
 
+/// The 2-edge-connected pieces of the subgraph induced by `nodes` (the connected components
+/// left after removing its bridges), each sorted. Parallel edges are never bridges.
+fn two_edge_pieces(nodes: &[usize], adj: &[Vec<usize>]) -> Vec<Vec<usize>> {
+    let n = nodes.len();
+    let pos: FxHashMap<usize, usize> = nodes.iter().enumerate().map(|(i, &v)| (v, i)).collect();
+    // (neighbor, edge number) at each node, by position in `nodes`
+    let mut incident: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n];
+    let mut count = 0;
+    for (i, &u) in nodes.iter().enumerate() {
+        for &w in &adj[u] {
+            if let Some(&j) = pos.get(&w) {
+                if i < j {
+                    incident[i].push((j, count));
+                    incident[j].push((i, count));
+                    count += 1;
+                }
+            }
+        }
+    }
+    // Tarjan's bridges, with an explicit stack of (node, edge it was reached by, next position)
+    let mut bridge = vec![false; count];
+    let (mut order, mut low) = (vec![usize::MAX; n], vec![0; n]);
+    let mut time = 0;
+    for start in 0..n {
+        if order[start] != usize::MAX {
+            continue;
+        }
+        order[start] = time;
+        low[start] = time;
+        time += 1;
+        let mut stack = vec![(start, usize::MAX, 0usize)];
+        while let Some(top) = stack.last_mut() {
+            let (u, via) = (top.0, top.1);
+            if let Some(&(w, e)) = incident[u].get(top.2) {
+                top.2 += 1;
+                if e == via {
+                    continue;
+                }
+                if order[w] == usize::MAX {
+                    order[w] = time;
+                    low[w] = time;
+                    time += 1;
+                    stack.push((w, e, 0));
+                } else {
+                    low[u] = low[u].min(order[w]);
+                }
+            } else {
+                stack.pop();
+                if let Some(&(p, _, _)) = stack.last() {
+                    low[p] = low[p].min(low[u]);
+                    if low[u] > order[p] {
+                        bridge[via] = true;
+                    }
+                }
+            }
+        }
+    }
+    let mut placed = vec![false; n];
+    let mut out = Vec::new();
+    for start in 0..n {
+        if placed[start] {
+            continue;
+        }
+        placed[start] = true;
+        let (mut piece, mut stack) = (vec![nodes[start]], vec![start]);
+        while let Some(u) = stack.pop() {
+            for &(w, e) in &incident[u] {
+                if !bridge[e] && !placed[w] {
+                    placed[w] = true;
+                    piece.push(nodes[w]);
+                    stack.push(w);
+                }
+            }
+        }
+        piece.sort_unstable();
+        out.push(piece);
+    }
+    out
+}
+
+/// `components_at` for `k` >= 3, on each 2-edge-connected piece of `nodes` separately. A path
+/// between two nodes of a piece never leaves it (it would cross a bridge twice), so connectivity
+/// within a piece is the same as within `nodes`, and nodes of different pieces have at most 1.
+/// A piece that is k-edge-connected as a whole is a single class, found with one
+/// edge-connectivity computation instead of a Gomory-Hu tree. In a piece with fewer than two
+/// nodes of `k` or more edges, every node is a class of its own.
+fn undirected_components_at(nodes: &[usize], adj: &[Vec<usize>], k: i64) -> Vec<Vec<usize>> {
+    let mut out = Vec::new();
+    for piece in two_edge_pieces(nodes, adj) {
+        if piece.len() < 2 {
+            out.push(piece);
+            continue;
+        }
+        let pos: FxHashMap<usize, usize> = piece.iter().enumerate().map(|(i, &v)| (v, i)).collect();
+        let mut edges = Vec::new();
+        for (i, &u) in piece.iter().enumerate() {
+            for &w in &adj[u] {
+                if let Some(&j) = pos.get(&w) {
+                    if i < j {
+                        edges.push((i, j));
+                    }
+                }
+            }
+        }
+        let k_usize = usize::try_from(k).unwrap_or(usize::MAX);
+        let lambda =
+            crate::graph::bridgeless_edge_connectivity(piece.len(), &edges, false, k_usize);
+        if lambda >= k_usize {
+            out.push(piece);
+            continue;
+        }
+        // A node with fewer than `k` edges is a class of its own, and if at most one node is
+        // left, so is that one
+        let mut edges_at = vec![0usize; piece.len()];
+        for &(i, j) in &edges {
+            edges_at[i] += 1;
+            edges_at[j] += 1;
+        }
+        if edges_at.iter().filter(|&&d| d >= k_usize).count() < 2 {
+            out.extend(piece.into_iter().map(|v| vec![v]));
+        } else {
+            out.extend(components_at(&piece, adj, k));
+        }
+    }
+    out.sort();
+    out
+}
+
 /// Directed arcs with multiplicity (parallel arcs repeat), self-loops dropped.
 fn arc_list(graph: &Graph, idx: &FxHashMap<u64, usize>) -> Vec<(usize, usize)> {
     graph
@@ -557,7 +685,7 @@ pub fn k_edge_components(graph: &Graph, k: i64, subgraphs: bool) -> PyResult<Vec
         Box::new(move |nodes: &[usize]| directed_components_at(nodes, &arcs, k))
     } else {
         let adj = multi_adjacency(graph, &idx);
-        Box::new(move |nodes: &[usize]| components_at(nodes, &adj, k))
+        Box::new(move |nodes: &[usize]| undirected_components_at(nodes, &adj, k))
     };
     let mut result = Vec::new();
     if !subgraphs {
