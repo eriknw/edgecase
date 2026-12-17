@@ -5278,10 +5278,10 @@ See `DOC_GRAPHICS_PLAN.md` at the repo root for the design system.
 
 ### `add_gnp_graph()` — G(n, p) random graph
 
-<img src="add-gnp-graph.light.svg" alt="Three random graphs on the same ring of eight nodes for edge probability p=0.1, 0.3, and 0.5. Each possible edge appears independently, so the drawings gain edges as p grows (3, 8, and 14 here) with no pattern to which pairs are joined." width="570">
+<img src="add-gnp-graph.light.svg" alt="Three random graphs on the same ring of eight nodes for edge probability p=0.1, 0.3, and 0.5. Each possible edge appears independently, so the drawings gain edges as p grows (3, 8, and 13 here) with no pattern to which pairs are joined." width="570">
 
 ```markdown
-![G(n, p) random graph](../assets/graphs/add-gnp-graph.light.svg){.lightbox fig-alt="Three random graphs on the same ring of eight nodes for edge probability p=0.1, 0.3, and 0.5. Each possible edge appears independently, so the drawings gain edges as p grows (3, 8, and 14 here) with no pattern to which pairs are joined." width="100%"}
+![G(n, p) random graph](../assets/graphs/add-gnp-graph.light.svg){.lightbox fig-alt="Three random graphs on the same ring of eight nodes for edge probability p=0.1, 0.3, and 0.5. Each possible edge appears independently, so the drawings gain edges as p grows (3, 8, and 13 here) with no pattern to which pairs are joined." width="100%"}
 ```
 
 ### `add_gnr_graph()` — Growing network with redirection
@@ -5446,10 +5446,10 @@ See `DOC_GRAPHICS_PLAN.md` at the repo root for the design system.
 
 ### `add_pa_graph()` — Preferential attachment graph
 
-<img src="add-pa-graph.light.svg" alt="Three preferential attachment graphs on eight nodes, placed on a ring in arrival order, for m=1, 2, and 3 edges per new node. The first node, in the accent color, collects the most links in every panel (degree 6, 5, and 7), showing how early, well-connected nodes become hubs." width="570">
+<img src="add-pa-graph.light.svg" alt="Three preferential attachment graphs on eight nodes, placed on a ring in arrival order, for m=1, 2, and 3 edges per new node. The first node, in the accent color, collects the most links in every panel (degree 5, 6, and 7), showing how early, well-connected nodes become hubs." width="570">
 
 ```markdown
-![Preferential attachment graph](../assets/graphs/add-pa-graph.light.svg){.lightbox fig-alt="Three preferential attachment graphs on eight nodes, placed on a ring in arrival order, for m=1, 2, and 3 edges per new node. The first node, in the accent color, collects the most links in every panel (degree 6, 5, and 7), showing how early, well-connected nodes become hubs." width="100%"}
+![Preferential attachment graph](../assets/graphs/add-pa-graph.light.svg){.lightbox fig-alt="Three preferential attachment graphs on eight nodes, placed on a ring in arrival order, for m=1, 2, and 3 edges per new node. The first node, in the accent color, collects the most links in every panel (degree 5, 6, and 7), showing how early, well-connected nodes become hubs." width="100%"}
 ```
 
 ### `add_paley_graph()` — Paley graph
