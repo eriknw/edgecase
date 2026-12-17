@@ -1752,6 +1752,86 @@ impl Graph {
         Ok(())
     }
 
+    /// Delete these nodes and all their incident edges in one O(V + E) pass, leaving the graph
+    /// as calling `delete_node()` on each in turn would (IDs that aren't nodes are skipped)
+    pub fn delete_nodes(&mut self, node_ids: Vec<u64>) {
+        let mut gone: FxHashSet<u64> = FxHashSet::default();
+        for node_id in node_ids {
+            if let Some(node) = self.nodes.remove(&node_id) {
+                if let Some(ref label) = node.label {
+                    self.node_labels.remove(label);
+                }
+                self.deleted_node_ids.insert(node_id);
+                self.adjacency_list.remove(&node_id);
+                self.selected_nodes.remove(&node_id);
+                gone.insert(node_id);
+            }
+        }
+        if gone.is_empty() {
+            return;
+        }
+        for neighbors in self.adjacency_list.values_mut() {
+            neighbors.retain(|n| !gone.contains(n));
+        }
+        let selected_edges = &mut self.selected_edges;
+        self.edges.retain(|e| {
+            let incident = gone.contains(&e.source) || gone.contains(&e.target);
+            if incident {
+                selected_edges.remove(&e.id);
+            }
+            !incident
+        });
+        self.invalidate_edge_index();
+    }
+
+    /// Delete the edges with these IDs in one O(V + E) pass, leaving the graph as calling
+    /// `delete_edge_by_id()` on each in turn would: each edge takes one adjacency entry from
+    /// each end (IDs that aren't edges are skipped)
+    pub fn delete_edges_by_ids(&mut self, edge_ids: Vec<u64>) {
+        let ids: FxHashSet<u64> = edge_ids.into_iter().collect();
+        if ids.is_empty() {
+            return;
+        }
+        // How many entries for each neighbor to take from each node's adjacency list
+        let mut take: FxHashMap<u64, FxHashMap<u64, usize>> = FxHashMap::default();
+        let directed = self.directed;
+        let selected_edges = &mut self.selected_edges;
+        self.edges.retain(|e| {
+            if !ids.contains(&e.id) {
+                return true;
+            }
+            *take
+                .entry(e.source)
+                .or_default()
+                .entry(e.target)
+                .or_default() += 1;
+            if !directed {
+                *take
+                    .entry(e.target)
+                    .or_default()
+                    .entry(e.source)
+                    .or_default() += 1;
+            }
+            selected_edges.remove(&e.id);
+            false
+        });
+        if take.is_empty() {
+            return;
+        }
+        for (node_id, mut counts) in take {
+            if let Some(neighbors) = self.adjacency_list.get_mut(&node_id) {
+                neighbors.retain(|n| match counts.get_mut(n) {
+                    Some(c) if *c > 0 => {
+                        *c -= 1;
+                        false
+                    }
+                    _ => true,
+                });
+            }
+        }
+        self.invalidate_edge_index();
+    }
+
     /// Set or update an attribute on a node
     pub fn set_node_attr(
         &mut self,
