@@ -5,10 +5,14 @@ The growth tests time each method on a sparse graph and on one eight times large
 method takes about eight times as long on the larger one, and a quadratic one about sixty-four
 times, so a ratio above 24 is taken as quadratic. Each time is the best of three calls, and a
 call that takes under 5 ms on the larger graph passes outright: a quadratic method can't be that
-fast at 16,000 nodes, and at that scale timer noise would dominate the ratio.
+fast at 16,000 nodes, and at that scale timer noise would dominate the ratio. A higher ratio
+only fails once four more rounds of timing both sizes haven't brought it down. The growth tests
+are `serial`, run on their own after the parallel run: beside other tests, the larger graph,
+which no longer fits in the cache, slows down far more than the smaller one.
 """
 
 import functools
+import gc
 import itertools
 import random
 import time
@@ -40,14 +44,25 @@ def chain(n, directed=False, closed=False):
     return ec.Graph(directed=directed, edges_df=edges)
 
 
-def best_time(make, call, n):
-    g = make(n)
-    best = float("inf")
-    for _ in range(3):
-        start = time.perf_counter()
-        call(g, n)
-        best = min(best, time.perf_counter() - start)
+def best_time(g, call, n, best=float("inf")):
+    """The best of `best` and three timed calls, with garbage collection off."""
+    gc.disable()
+    try:
+        for _ in range(3):
+            start = time.perf_counter()
+            call(g, n)
+            best = min(best, time.perf_counter() - start)
+    finally:
+        gc.enable()
     return best
+
+
+def delete_every_other(g, what):
+    """Delete every other node, or every other edge, of `g` through a selection."""
+    if what == "nodes":
+        g.select_nodes_by_id(g.get_node_ids(limit=None)[::2]).delete_nodes_ws()
+    else:
+        g.select_edges_by_id(g.get_edge_ids(limit=None)[::2]).delete_edges_ws()
 
 
 def select_all_then(trav):
@@ -113,6 +128,9 @@ GROWTH = {
         directed,
         lambda g, n: [g.get_neighbors(v, mode="all") for v in g.get_node_ids(limit=None)],
     ),
+    # each call deletes from a fresh copy of the graph
+    "delete_nodes_ws": (sparse, lambda g, n: delete_every_other(sparse(n), "nodes")),
+    "delete_edges_ws": (sparse, lambda g, n: delete_every_other(sparse(n), "edges")),
     "local_bridges_path": (chain, lambda g, n: g.local_bridges()),
     "local_bridges_no_span": (sparse, lambda g, n: g.local_bridges(with_span=False)),
     "k_core": (sparse, lambda g, n: g.k_core(2)),
@@ -199,6 +217,9 @@ GROWTH = {
     "minimum_edge_cover": (sparse, lambda g, n: g.minimum_edge_cover()),
     "maximum_weight_matching": (sparse, lambda g, n: g.maximum_weight_matching()),
     "is_cograph": (sparse, lambda g, n: g.is_cograph()),
+    # maximum cardinality search with the nodes bucketed by count
+    "is_chordal_tree": (chain, lambda g, n: g.is_chordal()),
+    "chordal_graph_cliques_tree": (chain, lambda g, n: g.chordal_graph_cliques()),
     # the VF2++ matching order, kept in ordered sets
     "is_isomorphic": (sparse, lambda g, n: g.is_isomorphic(twin(n))),
     "find_isomorphism": (sparse, lambda g, n: g.find_isomorphism(twin(n))),
@@ -223,15 +244,30 @@ GROWTH = {
 }
 
 
+# Ratios allowed above 24. Putting removed edges back while keeping the graph acyclic takes
+# O(m^1.5) time in all, about 23 times as long on the larger graph.
+LIMITS = {"minimum_feedback_edge_set": 40}
+
+
+@pytest.mark.serial
 @pytest.mark.parametrize("name", list(GROWTH))
 def test_grows_linearly(name):
     make, call = GROWTH[name]
-    large = best_time(make, call, LARGE)
+    limit = LIMITS.get(name, 24)
+    big, little = make(LARGE), make(SMALL)
+    large = best_time(big, call, LARGE)
     if large < 0.005:
         return
-    small = best_time(make, call, SMALL)
+    small = best_time(little, call, SMALL)
+    # Shared CI runners stall now and then for longer than a whole call; a quadratic method is
+    # slow on every round, so the sizes are timed again before a high ratio counts
+    for _ in range(4):
+        if large / max(small, 1e-6) < limit:
+            return
+        large = best_time(big, call, LARGE, large)
+        small = best_time(little, call, SMALL, small)
     ratio = large / max(small, 1e-6)
-    assert ratio < 24, f"{name}: {small:.4f}s at {SMALL}, {large:.4f}s at {LARGE}"
+    assert ratio < limit, f"{name}: {small:.4f}s at {SMALL}, {large:.4f}s at {LARGE}"
 
 
 def random_multigraph(seed, directed, n_max=12):
@@ -605,6 +641,84 @@ def test_local_bridges_spans_and_ids():
 def test_local_bridges_without_spans_lists_the_same_edges(seed):
     g = random_multigraph(seed, directed=False, n_max=20)
     assert g.local_bridges(with_span=False) == [e for e, _ in g.local_bridges()]
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_local_bridge_spans_match_networkx(seed):
+    rng = random.Random(seed)
+    n = rng.randrange(3, 30)
+    pairs = [(rng.randrange(n), rng.randrange(n)) for _ in range(rng.randrange(n, 3 * n))]
+    weights = [rng.random() * 5 for _ in pairs]
+    edges = pl.DataFrame(
+        {"from": [s for s, _ in pairs], "to": [t for _, t in pairs], "weight": weights}
+    )
+    g = ec.Graph(weighted=True, edges_df=edges)
+    h = nx.MultiGraph()
+    h.add_nodes_from(g.get_node_ids(limit=None))
+    for e in g.get_edge_ids(limit=None):
+        h.add_edge(*g.get_node_ids_by_edge_id(e), key=e, weight=g.get_edge(e).weight)
+    simple = nx.Graph(h)
+    for weighted in (False, True):
+        spans = dict(g.local_bridges(weighted=weighted))
+        expected = {}
+        for u, v, e in list(h.edges(keys=True)):
+            if u == v or set(simple[u]) & set(simple[v]) - {u, v}:
+                continue
+            h.remove_edge(u, v, key=e)
+            try:
+                weight = "weight" if weighted else None
+                expected[e] = nx.shortest_path_length(h, u, v, weight=weight)
+            except nx.NetworkXNoPath:
+                expected[e] = float("inf")
+            h.add_edge(u, v, key=e, weight=g.get_edge(e).weight)
+        assert spans.keys() == expected.keys()
+        for e, span in spans.items():
+            assert span == pytest.approx(expected[e], rel=1e-12)
+
+
+def graph_state(g):
+    """Everything a deletion can change, and the IDs the next additions get."""
+    ids = g.get_node_ids(limit=None)
+    neighbors = [[g.get_neighbors(v, mode=m) for m in ("out", "in", "all")] for v in ids]
+    selected = sorted(g.get_selected_node_ids()), sorted(g.get_selected_edge_ids())
+    state = ids, edge_ends(g), neighbors, selected
+    g.add_node("new")
+    if ids:
+        g.add_edge(ids[0], "new")
+    return state, g.get_node_ids(limit=None)[-1:], g.get_edge_ids(limit=None)[-1:]
+
+
+@pytest.mark.parametrize("seed", range(60))
+def test_bulk_deletes_match_one_at_a_time(seed):
+    # parallel edges and self-loops: each edge leaves both of its ends' adjacency lists
+    rng = random.Random(seed)
+    directed = seed % 2 == 0
+    for what in ("nodes", "edges"):
+        bulk, single = random_multigraph(seed, directed), random_multigraph(seed, directed)
+        if what == "nodes":
+            nodes = bulk.get_node_ids(limit=None)
+            nodes = rng.sample(nodes, rng.randrange(len(nodes) + 1))
+            bulk.select_nodes_by_id(nodes).delete_nodes_ws()
+            for v in nodes:
+                single.delete_node(v)
+        else:
+            edges = bulk.get_edge_ids(limit=None)
+            edges = rng.sample(edges, rng.randrange(len(edges) + 1))
+            bulk.select_edges_by_id(edges).delete_edges_ws()
+            for e in edges:
+                single.delete_edge_by_id(e)
+        assert graph_state(bulk) == graph_state(single)
+
+
+def test_edge_deletions_record_the_removed_edges():
+    g = from_pairs([("a", "b"), ("b", "c"), ("c", "c")])
+    ab, bc, cc = g.get_edge_ids()
+    g.delete_edge_by_id(ab)
+    assert g.steps[-1].delta.edges_removed == [("a", "b")]
+    g.select_edges_by_id([bc, cc]).delete_edges_ws()
+    step = g.steps[-1]
+    assert step.method == "delete_edges_ws"
+    assert sorted(step.delta.edges_removed) == [("b", "c"), ("c", "c")]
 
 
 def test_edge_lookups_stay_correct_around_edits():
