@@ -97282,7 +97282,11 @@ class Graph:
         $\mathsf{NP}$-hard even on planar graphs. This implementation uses the
         2-approximation of Kou, Markowsky and Berman (1981), which builds a metric closure of
         the terminals using shortest paths, takes an MST of that closure, expands the tree
-        edges back to their underlying paths and takes an MST of their union, running in
+        edges back to their underlying paths and takes an MST of their union. On undirected
+        graphs it takes Mehlhorn's (1988) shortcut to the same guarantee: one shortest-path
+        search from all the terminals at once gives each node its nearest terminal, and the
+        edges between the terminals' regions give enough of the closure to find its MST, in
+        $O((E + V) \log V)$ time. Directed graphs take one search per terminal, in
         $O(|T| \cdot (E + V) \log V)$ time. On undirected graphs the tree is then improved:
         its nodes are spanned again by an MST over every edge between them, which can use
         edges that lie on none of the shortest paths, and leaves that aren't terminals are
@@ -97503,7 +97507,7 @@ class Graph:
         weight_attr: str | None = None,
         return_subgraph: bool = True,
     ) -> "Graph | list[tuple[int, int, float]]":
-        """
+        r"""
         Find a prize-collecting Steiner tree.
 
         ![Prize-collecting Steiner tree](../assets/graphs/prize-collecting-steiner-tree.light.svg){.lightbox fig-alt="The weighted graph from the steiner_tree figure, with a prize p in a badge on nodes A (1), B (5), C (5), and E (4); edge weights are costs. The tree B–D, D–C, D–E (accent) collects B, C, and E through the prize-less node D, while A is left out and faded because its prize of 1 does not pay for any edge costing 3. The card lists the tree edges and its prize 14 against cost 5." width="100%"}
@@ -97540,6 +97544,18 @@ class Graph:
             If any prize node doesn't exist in the graph, the edge weights make a negative cycle
             (on an undirected graph, any negative edge does), or `weight_attr=` names an attribute
             that an edge lacks or holds as a non-number.
+
+        Technical Notes
+        ---------------
+        Finding the most profitable tree is $\mathsf{NP}$-hard, so this is a greedy heuristic,
+        with no guarantee on how close it comes. The tree starts at the node with the largest
+        prize. Each step then attaches, by a shortest path to the tree, the remaining prize node
+        whose prize most exceeds its cost (`edge_penalty` times its distance to the tree), with
+        ties going to the lower cost and then the lower node ID, and the tree stops growing when
+        no remaining prize exceeds its cost. The distances to the tree are not recomputed at each
+        step: one shortest-path search continues as the tree grows, and with a positive
+        `edge_penalty` and no negative edge weights, each step searches only as far as some
+        remaining node could still beat the best one found.
 
         See Also
         --------
