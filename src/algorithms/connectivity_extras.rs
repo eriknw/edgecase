@@ -267,9 +267,13 @@ pub fn dominators(graph: &Graph, start: u64) -> PyResult<(Vec<(u64, u64)>, Vec<(
 /// and when there is no path, the search that runs out first has explored the smaller side of
 /// the cut, which is the one split off. Tests run on the edges first (each is tested at most
 /// once: a merge or a split removes it), then on the nodes of a part that are joined only
-/// through dummies.
+/// through dummies. Once every part is a single class, the parts and splits form a Gomory-Hu
+/// tree with its edges of `k` or more contracted, so the smallest split is the smallest cut of
+/// the graph, if it is below `k`.
 struct CutTree {
     k: i64,
+    /// The smallest split so far, or `k`
+    smallest: i64,
     /// Endpoints of each edge; arc `2 * e + i` runs from `ends[e][i]` to `ends[e][1 - i]`
     ends: Vec<[usize; 2]>,
     weight: Vec<i64>,
@@ -304,6 +308,7 @@ impl CutTree {
     fn new(n: usize, edges: &[(usize, usize, i64)], k: i64) -> Self {
         let mut tree = CutTree {
             k,
+            smallest: k,
             ends: Vec::new(),
             weight: Vec::new(),
             cap: Vec::new(),
@@ -462,6 +467,7 @@ impl CutTree {
                 Test::Merged
             }
             Some(side) => {
+                self.smallest = self.smallest.min(flow);
                 let p = self.split(&side);
                 Test::Split(side, p)
             }
@@ -513,7 +519,62 @@ impl CutTree {
 
     /// The final node of every node `0..n`, one per class
     fn classes(mut self, n: usize) -> Vec<usize> {
-        for e in 0..self.ends.len() {
+        self.settle();
+        (0..n)
+            .map(|v| {
+                let mut r = v;
+                while self.merged_into[r] != r {
+                    r = self.merged_into[r];
+                }
+                r
+            })
+            .collect()
+    }
+
+    /// The edges in the order a breadth-first search meets them. Tested in this order, each node
+    /// is mostly tested against the class grown around the search's start, whose many arcs
+    /// end the search out of the node soon after it begins.
+    fn edges_by_search(&self) -> Vec<usize> {
+        let n = self.adj.len();
+        let mut listed = vec![false; self.ends.len()];
+        let mut reached = vec![false; n];
+        let mut order = Vec::with_capacity(self.ends.len());
+        let mut queue = Vec::with_capacity(n);
+        for start in 0..n {
+            if reached[start] {
+                continue;
+            }
+            reached[start] = true;
+            queue.clear();
+            queue.push(start);
+            let mut i = 0;
+            while let Some(&v) = queue.get(i) {
+                i += 1;
+                for &a in &self.adj[v] {
+                    if !listed[a / 2] {
+                        listed[a / 2] = true;
+                        order.push(a / 2);
+                    }
+                    let w = self.head(a);
+                    if !reached[w] {
+                        reached[w] = true;
+                        queue.push(w);
+                    }
+                }
+            }
+        }
+        order
+    }
+
+    /// The edge connectivity of the graph, or `k` if it is at least that
+    fn smallest_cut(mut self) -> i64 {
+        self.settle();
+        self.smallest
+    }
+
+    /// Tests pairs until every part is a single class
+    fn settle(&mut self) {
+        for e in self.edges_by_search() {
             let [a, b] = self.ends[e];
             if a != b && self.alive(a) && self.alive(b) {
                 self.test(a, b);
@@ -535,7 +596,7 @@ impl CutTree {
                 }
                 None
             };
-            let (Some(s), Some(t)) = (pick(&self, &mut list), pick(&self, &mut list)) else {
+            let (Some(s), Some(t)) = (pick(self, &mut list), pick(self, &mut list)) else {
                 continue;
             };
             match self.test(s, t) {
@@ -548,15 +609,6 @@ impl CutTree {
             }
             todo.push((p, list));
         }
-        (0..n)
-            .map(|v| {
-                let mut r = v;
-                while self.merged_into[r] != r {
-                    r = self.merged_into[r];
-                }
-                r
-            })
-            .collect()
     }
 }
 
@@ -594,12 +646,17 @@ fn merge_parallel(mut edges: Vec<(usize, usize, i64)>) -> Vec<(usize, usize, i64
 /// are the last two nodes of the ordering if the last one has `k` or more edges. Merging such a
 /// pair leaves every other pair's connectivity at least `k` or below `k` as it was (a cut of fewer
 /// than `k` edges never separates the pair), so the classes are unchanged. Rounds go on until one
-/// merges fewer than an eighth of the nodes. Returns the merged node of each node, numbered from 0, their count and the
-/// merged multigraph.
+/// merges fewer than an eighth of the nodes. Returns the merged node of each node, numbered from
+/// 0, their count and the merged multigraph.
+///
+/// With `lower`, `k` first drops to the fewest edges at any node in each round: those edges cut
+/// off the nodes merged into it, and any smaller cut is still kept. The last node of an ordering
+/// then has at least `k` edges, so every round merges.
 fn merge_k_connected(
     n: usize,
     mut edges: Vec<(usize, usize, i64)>,
-    k: i64,
+    k: &mut i64,
+    lower: bool,
 ) -> (Vec<usize>, usize, Vec<(usize, usize, i64)>) {
     let mut of: Vec<usize> = (0..n).collect();
     let mut count = n;
@@ -609,11 +666,12 @@ fn merge_k_connected(
             adj[a].push((b, c));
             adj[b].push((a, c));
         }
-        let most = adj
-            .iter()
-            .map(|l| l.iter().map(|e| e.1).sum::<i64>())
-            .max()
-            .unwrap_or(0);
+        let edges_at: Vec<i64> = adj.iter().map(|l| l.iter().map(|e| e.1).sum()).collect();
+        if lower {
+            *k = edges_at.iter().copied().fold(*k, i64::min);
+        }
+        let k = *k;
+        let most = edges_at.iter().copied().max().unwrap_or(0);
         // Nodes waiting to be scanned, bucketed by their edges to the scanned ones; an entry is
         // stale once the node is scanned or has moved to a higher bucket
         let mut buckets: Vec<Vec<usize>> = vec![Vec::new(); most as usize + 1];
@@ -691,7 +749,8 @@ fn merge_k_connected(
 /// local edge connectivity is at least `k`: `merge_k_connected`, then a `CutTree` on what's left.
 fn components_at(n: usize, edges: &[(usize, usize)], k: i64) -> Vec<Vec<usize>> {
     let edges = merge_parallel(edges.iter().map(|&(a, b)| (a, b, 1)).collect());
-    let (of, count, merged) = merge_k_connected(n, edges, k);
+    let mut threshold = k;
+    let (of, count, merged) = merge_k_connected(n, edges, &mut threshold, false);
     let class = CutTree::new(count, &merged, k).classes(count);
     let mut groups: FxHashMap<usize, Vec<usize>> = FxHashMap::default();
     for (v, &o) in of.iter().enumerate() {
@@ -700,6 +759,120 @@ fn components_at(n: usize, edges: &[(usize, usize)], k: i64) -> Vec<Vec<usize>> 
     let mut out: Vec<Vec<usize>> = groups.into_values().collect();
     out.sort();
     out
+}
+
+/// The edge connectivity of the connected multigraph on `0..n` (`edges` as `(a, b)`, parallel
+/// edges repeated, self-loops excluded), or `limit` if it is at least that: `merge_k_connected`
+/// with the threshold lowered to the smallest cut seen, then a `CutTree` at that threshold.
+pub(crate) fn multigraph_edge_connectivity(n: usize, edges: &[(usize, usize)], limit: i64) -> i64 {
+    let mut edges = merge_parallel(edges.iter().map(|&(a, b)| (a, b, 1)).collect());
+    let (mut count, mut k) = (n, limit);
+    // Each pass can leave work for the other, so go on while they shrink the multigraph
+    loop {
+        let before = count;
+        (count, edges) = contract_heavy(count, &edges, &mut k);
+        if count < 2 {
+            return k;
+        }
+        let (_, merged, rest) = merge_k_connected(count, edges, &mut k, true);
+        (count, edges) = (merged, rest);
+        if count < 2 {
+            return k;
+        }
+        if before - count < before / 8 {
+            break;
+        }
+    }
+    let mut edges_at = vec![0i64; count];
+    for &(a, b, c) in &edges {
+        edges_at[a] += c;
+        edges_at[b] += c;
+    }
+    k = edges_at.into_iter().fold(k, i64::min);
+    CutTree::new(count, &edges, k).smallest_cut()
+}
+
+/// Contracts the edges of the multigraph on `0..n` that carry at least half the edges at one of
+/// their ends (Padberg and Rinaldi's second test, 1990). If `uv` is such an edge for `u`, moving
+/// `u` to `v`'s side of a cut between them doesn't make the cut larger, unless `u` was alone on
+/// its side, a cut of `u`'s edges. So the smallest cut is the smaller of those edges and the
+/// smallest cut after contracting `uv`. `k` drops to the edges at every node, including the
+/// nodes formed. Returns the count of nodes left and their multigraph.
+fn contract_heavy(
+    n: usize,
+    edges: &[(usize, usize, i64)],
+    k: &mut i64,
+) -> (usize, Vec<(usize, usize, i64)>) {
+    let mut adj: Vec<FxHashMap<usize, i64>> = vec![FxHashMap::default(); n];
+    for &(a, b, c) in edges {
+        *adj[a].entry(b).or_default() += c;
+        *adj[b].entry(a).or_default() += c;
+    }
+    let mut edges_at: Vec<i64> = adj.iter().map(|m| m.values().sum()).collect();
+    *k = edges_at.iter().copied().fold(*k, i64::min);
+    // At least the heaviest edge at each node: it only grows between exact recounts
+    let mut top: Vec<i64> = adj
+        .iter()
+        .map(|m| m.values().copied().max().unwrap_or(0))
+        .collect();
+    let mut root: Vec<usize> = (0..n).collect();
+    let mut pending: Vec<(usize, usize)> = edges.iter().map(|&(a, b, _)| (a, b)).collect();
+    while let Some((a, b)) = pending.pop() {
+        let (a, b) = (find_root(&mut root, a), find_root(&mut root, b));
+        let Some(&w) = adj[a].get(&b) else { continue };
+        if 2 * w < edges_at[a].min(edges_at[b]) {
+            continue;
+        }
+        // Merge the node with fewer neighbors into the other
+        let (keep, gone) = if adj[a].len() >= adj[b].len() {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        adj[keep].remove(&gone);
+        let moved = std::mem::take(&mut adj[gone]);
+        root[gone] = keep;
+        let before = edges_at[keep];
+        edges_at[keep] += edges_at[gone] - 2 * w;
+        // (No edges left means `keep` is the whole graph, which is no cut)
+        if edges_at[keep] > 0 {
+            *k = (*k).min(edges_at[keep]);
+        }
+        for (x, c) in moved {
+            if x == keep {
+                continue;
+            }
+            adj[x].remove(&gone);
+            *adj[x].entry(keep).or_default() += c;
+            let sum = adj[keep].entry(x).or_default();
+            *sum += c;
+            top[keep] = top[keep].max(*sum);
+            top[x] = top[x].max(*sum);
+            pending.push((keep, x));
+        }
+        // With fewer edges at `keep`, edges whose weights didn't change may now carry half
+        if edges_at[keep] < before && 2 * top[keep] >= edges_at[keep] {
+            top[keep] = adj[keep].values().copied().max().unwrap_or(0);
+            pending.extend(adj[keep].keys().map(|&x| (keep, x)));
+        }
+    }
+    let mut number = vec![usize::MAX; n];
+    let mut count = 0;
+    for v in 0..n {
+        if root[v] == v {
+            number[v] = count;
+            count += 1;
+        }
+    }
+    let mut out = Vec::new();
+    for (v, m) in adj.iter().enumerate() {
+        for (&x, &c) in m {
+            if v < x {
+                out.push((number[v], number[x], c));
+            }
+        }
+    }
+    (count, merge_parallel(out))
 }
 
 /// Undirected adjacency with parallel edges repeated and self-loops dropped.
@@ -2345,6 +2518,78 @@ mod cut_tree_tests {
             let expected = gusfield_classes(n, &weighted, k);
             let direct = CutTree::new(n, &weighted, k).classes(n);
             assert_eq!(partition(direct), expected, "case {case} (weighted)");
+        }
+    }
+
+    /// The smallest max flow from node 0 to another node
+    fn smallest_flow(n: usize, edges: &[(usize, usize, i64)]) -> i64 {
+        (1..n)
+            .map(|v| {
+                let mut net = Dinic::new(n);
+                for &(a, b, c) in edges {
+                    net.add(a, b, c, c);
+                }
+                net.max_flow(0, v)
+            })
+            .min()
+            .unwrap_or(i64::MAX)
+    }
+
+    #[test]
+    fn multigraph_edge_connectivity_matches_flows() {
+        let mut state = 29u64;
+        let mut rand = |k: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % k as u64) as usize
+        };
+        for case in 0..20_000 {
+            let n = 2 + rand(24);
+            // A random tree, so the graph is connected, then clusters and doubled edges
+            let mut unit: Vec<(usize, usize)> = (1..n).map(|v| (rand(v), v)).collect();
+            let mut start = 0;
+            while start < n {
+                let size = (1 + rand(8)).min(n - start);
+                let density = 1 + rand(10);
+                for a in start..start + size {
+                    for b in a + 1..start + size {
+                        for _ in 0..1 + rand(3) {
+                            if rand(10) < density {
+                                unit.push((a, b));
+                            }
+                        }
+                    }
+                }
+                start += size;
+            }
+            for _ in 0..rand(2 * n + 1) {
+                let e = (rand(n), rand(n));
+                if e.0 != e.1 {
+                    unit.extend([e; 2]);
+                }
+            }
+            let merged = merge_parallel(unit.iter().map(|&(a, b)| (a, b, 1)).collect());
+            let expected = smallest_flow(n, &merged);
+            let limit = if rand(4) == 0 {
+                1 + rand(8) as i64
+            } else {
+                i64::MAX
+            };
+            let got = multigraph_edge_connectivity(n, &unit, limit);
+            assert_eq!(got, expected.min(limit), "case {case}");
+            // Weighted edges, without the merge rounds
+            let weighted: Vec<(usize, usize, i64)> = merged
+                .iter()
+                .map(|&(a, b, _)| (a, b, 1 + rand(4) as i64))
+                .collect();
+            let k = 1 + rand(12) as i64;
+            let got = CutTree::new(n, &weighted, k).smallest_cut();
+            assert_eq!(
+                got,
+                smallest_flow(n, &weighted).min(k),
+                "case {case} (weighted)"
+            );
         }
     }
 }
