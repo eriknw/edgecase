@@ -1374,6 +1374,84 @@ impl Graph {
         self.invalidate_edge_index();
     }
 
+    /// What was added since `_addition_mark()` returned `mark`, and is still there, for the step
+    /// log. Returns the labels of the added nodes (a node's ID, as text, if it has no label),
+    /// followed by those of the older nodes the added edges touch; how many of the labels are
+    /// the added nodes'; and the positions among the labels of each added edge's source and
+    /// target, oldest edge first, as native-endian 32-bit integers (64-bit if there are more
+    /// than 2^32 labels).
+    #[pyo3(name = "_additions_since")]
+    fn additions_since(
+        &self,
+        py: Python,
+        mark: (usize, usize, u64, u64),
+    ) -> (Vec<String>, usize, Py<PyBytes>, Py<PyBytes>) {
+        let (node_len, edge_len, _, _) = mark;
+        let label_of = |id: u64| match self.nodes.get(&id).and_then(|n| n.label.as_ref()) {
+            Some(label) if !label.is_empty() => label.clone(),
+            _ => id.to_string(),
+        };
+        let mut labels: Vec<String> = Vec::new();
+        let mut position: FxHashMap<u64, usize> = FxHashMap::default();
+        for &id in self.node_creation_order.get(node_len..).unwrap_or_default() {
+            if self.nodes.contains_key(&id) && !position.contains_key(&id) {
+                position.insert(id, labels.len());
+                labels.push(label_of(id));
+            }
+        }
+        let added = labels.len();
+
+        // Edges are only appended, and removing one keeps the order of the rest, so the added
+        // edges still there are the run of them at the end
+        let new_edges: FxHashSet<u64> = self
+            .edge_creation_order
+            .get(edge_len..)
+            .unwrap_or_default()
+            .iter()
+            .copied()
+            .collect();
+        let count = self
+            .edges
+            .iter()
+            .rev()
+            .take_while(|e| new_edges.contains(&e.id))
+            .count();
+        let mut ends: Vec<usize> = Vec::with_capacity(2 * count);
+        for edge in &self.edges[self.edges.len() - count..] {
+            for id in [edge.source, edge.target] {
+                let next = labels.len();
+                let at = *position.entry(id).or_insert_with(|| {
+                    labels.push(label_of(id));
+                    next
+                });
+                ends.push(at);
+            }
+        }
+
+        let wide = labels.len() > 1 << 32;
+        let width = if wide { 8 } else { 4 };
+        let mut sources = Vec::with_capacity(count * width);
+        let mut targets = Vec::with_capacity(count * width);
+        for (k, &at) in ends.iter().enumerate() {
+            let bytes = if k % 2 == 0 {
+                &mut sources
+            } else {
+                &mut targets
+            };
+            if wide {
+                bytes.extend_from_slice(&(at as u64).to_ne_bytes());
+            } else {
+                bytes.extend_from_slice(&(at as u32).to_ne_bytes());
+            }
+        }
+        (
+            labels,
+            added,
+            PyBytes::new(py, &sources).unbind(),
+            PyBytes::new(py, &targets).unbind(),
+        )
+    }
+
     /// Rename nodes atomically.
     ///
     /// `mapping` pairs node IDs with their new labels. Every ID must exist, and after renaming
@@ -2281,31 +2359,43 @@ impl Graph {
             self.add_node(Node::new(node_id, None, None))?;
         }
 
-        // Add edges with probability p
-        if self.directed {
-            // For directed graphs, consider all ordered pairs
-            for i in 0..n {
-                for j in 0..n {
-                    if i != j && rng.gen::<f64>() < p {
-                        self.add_edge(Edge::new(
-                            0, // edge_id will be auto-assigned
-                            node_ids[i],
-                            node_ids[j],
-                            None,
-                            None,
-                        ))?;
-                    }
-                }
-            }
+        // Join each pair with probability p, jumping from one joined pair to the next by a
+        // geometric number of pairs (Batagelj and Brandes 2005), so the time is O(n + m) rather
+        // than O(n^2). The pairs are taken in rows, by first node and then second, and in a
+        // directed graph each row holds every other node.
+        if n < 2 || p == 0.0 {
+            return Ok(());
+        }
+        let directed = self.directed;
+        let row_len = |i: usize| (if directed { n - 1 } else { n - 1 - i }) as u64;
+        let total = if directed {
+            n as u64 * (n as u64 - 1)
         } else {
-            // For undirected graphs, consider unordered pairs
-            for i in 0..n {
-                for j in (i + 1)..n {
-                    if rng.gen::<f64>() < p {
-                        self.add_edge(Edge::new(0, node_ids[i], node_ids[j], None, None))?;
-                    }
-                }
+            n as u64 * (n as u64 - 1) / 2
+        };
+        let log_q = (-p).ln_1p();
+        self.edges.reserve((p * total as f64).min(1e9) as usize);
+        let (mut i, mut start, mut end) = (0, 0u64, row_len(0));
+        let mut k = 0u64;
+        while k < total {
+            let skip = ((-rng.gen::<f64>()).ln_1p() / log_q).floor();
+            if skip >= (total - k) as f64 {
+                break;
             }
+            k += skip as u64;
+            while k >= end {
+                i += 1;
+                start = end;
+                end = start + row_len(i);
+            }
+            let c = (k - start) as usize;
+            let j = match directed {
+                true if c < i => c,
+                true => c + 1,
+                false => i + 1 + c,
+            };
+            self.insert_edge(Edge::new(0, node_ids[i], node_ids[j], None, None));
+            k += 1;
         }
 
         Ok(())
@@ -2435,42 +2525,35 @@ impl Graph {
             }
         }
 
-        // Track degree for preferential attachment
-        let mut degrees: FxHashMap<u64, usize> =
-            FxHashMap::with_capacity_and_hasher(n, Default::default());
-        for &id in &node_ids[..=m] {
-            degrees.insert(id, m);
+        // Each node appears in `ends` once per edge it has, so a uniform pick from the list
+        // picks a node with probability proportional to its degree, in O(1)
+        let mut ends: Vec<usize> = Vec::with_capacity(2 * m * n);
+        for i in 0..=m {
+            ends.extend(std::iter::repeat_n(i, m));
         }
 
         // Add remaining nodes with preferential attachment
-        for &new_id in &node_ids[m + 1..n] {
+        let mut chosen = vec![usize::MAX; n]; // the node a target was last picked for
+        let mut targets: Vec<usize> = Vec::with_capacity(m);
+        for (i, &new_id) in node_ids.iter().enumerate().skip(m + 1) {
             self.add_node(Node::new(new_id, None, None))?;
 
-            // Select m targets with probability proportional to degree
-            let mut targets: FxHashSet<u64> =
-                FxHashSet::with_capacity_and_hasher(m, Default::default());
-            let total_degree: usize = degrees.values().sum();
-
+            // Select m distinct targets with probability proportional to degree
+            targets.clear();
             while targets.len() < m {
-                let r = rng.gen::<f64>() * total_degree as f64;
-                let mut cumsum = 0.0;
-
-                for (&node, &deg) in &degrees {
-                    cumsum += deg as f64;
-                    if cumsum >= r {
-                        targets.insert(node);
-                        break;
-                    }
+                let target = ends[rng.gen_range(0..ends.len())];
+                if chosen[target] != i {
+                    chosen[target] = i;
+                    targets.push(target);
                 }
             }
 
             // Add edges to selected targets
             for &target in &targets {
-                self.add_edge(Edge::new(0, new_id, target, None, None))?;
-                *degrees.get_mut(&target).unwrap() += 1;
+                self.insert_edge(Edge::new(0, new_id, node_ids[target], None, None));
+                ends.push(target);
+                ends.push(i);
             }
-
-            degrees.insert(new_id, m);
         }
 
         Ok(())
