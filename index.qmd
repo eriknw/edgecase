@@ -464,11 +464,14 @@ HTML(
     '<details class="ec-race-table"><summary>All the timings</summary><table>'
     "<thead><tr><th>Task</th><th>EdgeCase</th><th>igraph</th><th>NetworkX</th></tr></thead>"
     f"<tbody>{_table}</tbody></table>"
-    f'<p class="ec-race-note">Each time is the best of five runs (three for NetworkX), with the '
-    f"results returned to Python, on an {_meta['machine']} with Python {_meta['python']}, "
+    f'<p class="ec-race-note">Each time is the fastest of up to five runs, with EdgeCase on '
+    f"every core and the results returned to Python, on an {_meta['machine']} with Python "
+    f"{_meta['python']}, "
     f"NetworkX {_meta['networkx']} and igraph {_meta['igraph']}.</p></details></div>"
 )
 ```
+
+[All the benchmarks →](user_guide/89-benchmarks.qmd){.ec-more}
 
 Speed doesn't come at the cost of correctness: more than 9,200 tests cover the library, many of
 them checking results against NetworkX on the same graphs, and property-based tests generate
