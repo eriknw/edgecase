@@ -1,3 +1,5 @@
+import random
+
 import edgecase as ec
 import networkx as nx
 import pytest
@@ -508,6 +510,27 @@ class TestEulerianPathAndEulerize:
             assert walk.is_eulerian()
             added = walk.count_edges() - g.count_edges()
             assert added == nx.eulerize(U).number_of_edges() - U.number_of_edges()
+
+    def test_weighted_eulerize_adds_the_lightest_pairing(self):
+        for seed in range(20):
+            rnd = random.Random(seed)
+            U = nx.gnp_random_graph(14, 0.3, seed=seed)
+            if not nx.is_connected(U):
+                continue
+            for u, v in U.edges:
+                U[u][v]["weight"] = rnd.random() * 5
+            g = ec.Graph(weighted=True).add_nodes([str(v) for v in sorted(U.nodes)])
+            g.add_edges([(str(u), str(v), w) for u, v, w in U.edges(data="weight")])
+            walk = g.eulerize()
+            assert walk.is_eulerian()
+            added = walk.get_edge_df().filter(eulerize_added=True)["weight"].sum()
+            # the lightest way to pair up the odd nodes along shortest paths
+            odd = [v for v, d in U.degree if d % 2]
+            dist = dict(nx.all_pairs_dijkstra_path_length(U))
+            K = nx.Graph()
+            K.add_weighted_edges_from((s, t, dist[s][t]) for s in odd for t in odd if s < t)
+            pairing = nx.min_weight_matching(K)
+            assert added == pytest.approx(sum(dist[s][t] for s, t in pairing), rel=1e-12)
 
     def test_eulerize_marks_duplicates_and_keeps_ids(self):
         house = (
