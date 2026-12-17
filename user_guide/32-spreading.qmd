@@ -59,8 +59,8 @@ pl.DataFrame(
 ```
 
 Both networks have 2,000 nodes, 3,997 edges, and a mean degree of 4. In the random graph, no node
-has more than 12 neighbors, while the largest hub of the other network has 103. The mean of the
-squared degrees, 45 against 20, measures this difference, and it is the quantity that the theory of
+has more than 11 neighbors, while the largest hub of the other network has 215. The mean of the
+squared degrees, 65 against 20, measures this difference, and it is the quantity that the theory of
 spreading turns on.
 
 ## Simulating an epidemic
@@ -97,14 +97,14 @@ A single run on the network with hubs, from a randomly chosen first case and wit
 probability of 0.3:
 
 ```{python}
-rng = np.random.default_rng(1)
+rng = np.random.default_rng(26)
 source = int(rng.integers(1, n + 1))
 curve = simulate_sir(hubs, source, 0.3, rng)
 sum(curve), curve
 ```
 
-The infection lingers at one or two cases for seven steps, then takes off, peaks at step 13 with 156
-nodes infected at once, and burns out after 23 steps, having reached 918 nodes, almost half of the
+The infection lingers at one or two cases for nine steps, then takes off, peaks at step 15 with 158
+nodes infected at once, and burns out after 28 steps, having reached 880 nodes, almost half of the
 network. Epidemics on networks are random, though, and a single run says little. Two hundred runs on
 each network, each from a random first case, give a picture of the typical outbreak:
 
@@ -138,8 +138,8 @@ cases separates the two. The table shows how often a major outbreak occurs, the 
 share of the network that a major outbreak infects, and the median step of its peak and its
 duration.
 
-The hubs make a large difference. On the network with hubs, a major outbreak is more likely, 42%
-against 33% of first cases, and it reaches more of the network, 43% against 31%. It also peaks and
+The hubs make a large difference. On the network with hubs, a major outbreak is more likely, 45%
+against 37% of first cases, and it reaches more of the network, 43% against 29%. It also peaks and
 ends much sooner: once the infection reaches a hub, the hub passes it to dozens of others at once,
 and the hubs, being linked to each other, carry it quickly across the whole network. On the random
 graph, the infection advances slowly, from neighbor to neighbor, and takes more than twice as long
@@ -287,7 +287,7 @@ pl.DataFrame(rows)
 
 Without immunization, an epidemic at this transmissibility reaches 43% of the network with hubs and
 31% of the random graph. Random immunization helps only in proportion to the doses: immunizing a
-tenth of the network with hubs at random lowers the attack rate only from 43% to 33%. Targeting the
+tenth of the network with hubs at random lowers the attack rate only from 43% to 32%. Targeting the
 hubs is far more effective. Immunizing the best-connected 5% all but eliminates the epidemic, since
 the hubs are the bridges through which it reaches most of the network. Acquaintance immunization,
 without any knowledge of the network's structure, comes close: with a tenth of the network
@@ -314,10 +314,10 @@ doses = {
 }
 ```
 
-The random doses go to nodes with 2.4 contacts on average, fewer than the network's mean of about
-4, since most of its nodes have few contacts. The acquaintance doses go to nodes with 6.2, two and
-a half times as many. Drawn with each node sized by its degree, the random doses (left) fall mostly
-on nodes with two contacts, and the acquaintance doses (right) on larger ones:
+The random doses go to nodes with 2.7 contacts on average, fewer than the network's mean of about
+4, since most of its nodes have few contacts. The acquaintance doses go to nodes with 9.3, more
+than three times as many. Drawn with each node sized by its degree, the random doses (left) fall
+mostly on nodes with two contacts, and the acquaintance doses (right) on larger ones:
 
 ::: {layout-ncol="2"}
 ```{python}
@@ -504,7 +504,7 @@ pl.DataFrame(
 ```
 
 The random graph's giant component has all but vanished at three quarters of its nodes removed,
-holding under 3% of the network, as the prediction says. The network with hubs has no sharp
+holding about 3% of the network, as the prediction says. The network with hubs has no sharp
 collapse: its giant component fades gradually, and some of it survives beyond the point where the
 random graph has broken up. For networks whose degrees follow a power law, the theory predicts that
 the threshold approaches 1 as the network grows, so that no amount of random failure breaks up a
