@@ -1219,14 +1219,24 @@ fn has_undirected_cycle(graph: &Graph) -> bool {
 
 /// Find a fundamental cycle basis for a directed graph.
 ///
-/// For each strongly connected component (SCC) with more than one node,
-/// builds a DFS arborescence and extracts a fundamental directed cycle
-/// for each non-tree edge within that SCC. The cycle space dimension
-/// is m - n + p (edges minus nodes plus number of SCCs).
+/// Every cycle follows the arcs, and there are m - n + p of them: the arcs with
+/// both ends in one strongly connected component, less the nodes, plus the
+/// components. Each self-loop is a cycle of its own.
 ///
-/// Returns cycles as lists of node IDs (each cycle is a closed walk
-/// omitting the repeated last node, i.e., [v0, v1, ..., vk] represents
-/// v0 -> v1 -> ... -> vk -> v0).
+/// In each strongly connected component of two or more nodes, a breadth-first
+/// out-tree and in-tree are grown from the component's lowest node r. Each arc
+/// u -> v outside the out-tree closes one cycle, with the walk v ~> r ~> u along
+/// the in-tree and then the out-tree, any stretch that comes back to a node cut
+/// out. That is one cycle per arc outside the out-tree, the component's
+/// cycle-space dimension m_c - n_c + 1, and they are independent: an arc in
+/// neither tree is in no cycle but its own, and the cycle of an in-tree arc x -> y
+/// uses only in-tree arcs nearer r than x, so taken nearest r first, each brings
+/// in an arc the earlier ones lack.
+///
+/// The time is O(V + E) plus the total length of the cycles returned.
+///
+/// Returns cycles as lists of node IDs, [v0, v1, ..., vk] standing for
+/// v0 -> v1 -> ... -> vk -> v0, each starting from its lowest node ID.
 #[pyfunction]
 pub fn directed_cycle_basis(graph: &Graph) -> PyResult<Vec<Vec<u64>>> {
     if !graph.is_directed() {
@@ -1235,126 +1245,37 @@ pub fn directed_cycle_basis(graph: &Graph) -> PyResult<Vec<Vec<u64>>> {
         ));
     }
 
-    let node_ids = graph.get_node_ids();
-    if node_ids.is_empty() {
-        return Ok(Vec::new());
-    }
-
     let sccs = crate::algorithms::connectivity::strongly_connected_components(graph)
         .map_err(pyo3::exceptions::PyRuntimeError::new_err)?;
-    let all_edges = graph.edges(); // (id, source, target)
-    let mut cycles: Vec<Vec<u64>> = Vec::new();
 
-    // Self-loops are one-node directed cycles and each is its own basis element.
-    for &(_, u, v) in &all_edges {
-        if u == v {
-            cycles.push(vec![u]);
+    // The components of two or more nodes, each sorted so that its lowest node is
+    // index 0, and every node's (component, index)
+    let mut members: Vec<Vec<u64>> = Vec::new();
+    let mut place: FxHashMap<u64, (usize, usize)> = FxHashMap::default();
+    for scc in sccs.iter().filter(|scc| scc.len() > 1) {
+        let mut nodes = scc.clone();
+        nodes.sort_unstable();
+        for (i, &node) in nodes.iter().enumerate() {
+            place.insert(node, (members.len(), i));
         }
+        members.push(nodes);
     }
 
-    let mut johnson: Option<Vec<Vec<u64>>> = None; // computed lazily, at most once
-
-    for scc in &sccs {
-        if scc.len() < 2 {
-            continue;
-        }
-        let scc_set: FxHashSet<u64> = scc.iter().copied().collect();
-
-        // Non-loop edges inside the SCC; each gets a coordinate in the edge space.
-        let edges: Vec<(u64, u64)> = all_edges
-            .iter()
-            .filter(|&&(_, u, v)| u != v && scc_set.contains(&u) && scc_set.contains(&v))
-            .map(|&(_, u, v)| (u, v))
-            .collect();
-        let dim = edges.len() + 1 - scc.len(); // cycle-space dimension m - n + 1
-        if dim == 0 {
-            continue;
-        }
-
-        // Edge (u, v) -> coordinate indices (parallel arcs get one index each).
-        let mut index: FxHashMap<(u64, u64), Vec<usize>> = FxHashMap::default();
-        let mut out: FxHashMap<u64, Vec<u64>> = FxHashMap::default();
-        for (i, &(u, v)) in edges.iter().enumerate() {
-            index.entry((u, v)).or_default().push(i);
-            out.entry(u).or_default().push(v);
-        }
-
-        let mut basis_rows: Vec<Vec<f64>> = Vec::new(); // row-echelon rows
-        let mut pivots: Vec<usize> = Vec::new();
-        let mut chosen: Vec<Vec<u64>> = Vec::new();
-        let mut used_arcs: FxHashMap<(u64, u64), usize> = FxHashMap::default();
-
-        // Try to add a closed directed walk [n0, n1, ..., nk] (nk -> n0 implied).
-        let try_add = |cycle: &[u64],
-                       used_arcs: &mut FxHashMap<(u64, u64), usize>,
-                       basis_rows: &mut Vec<Vec<f64>>,
-                       pivots: &mut Vec<usize>|
-         -> bool {
-            let mut row = vec![0.0f64; edges.len()];
-            for w in 0..cycle.len() {
-                let (u, v) = (cycle[w], cycle[(w + 1) % cycle.len()]);
-                let Some(ids) = index.get(&(u, v)) else {
-                    return false;
-                };
-                // rotate among parallel arcs so different cycles can use different copies
-                let k = used_arcs.get(&(u, v)).copied().unwrap_or(0) % ids.len();
-                row[ids[k]] += 1.0;
-            }
-            for (r, &p) in basis_rows.iter().zip(pivots.iter()) {
-                if row[p].abs() > 1e-9 {
-                    let f = row[p] / r[p];
-                    for j in 0..row.len() {
-                        row[j] -= f * r[j];
-                    }
-                }
-            }
-            match row.iter().position(|x| x.abs() > 1e-9) {
-                Some(p) => {
-                    for w in 0..cycle.len() {
-                        let key = (cycle[w], cycle[(w + 1) % cycle.len()]);
-                        *used_arcs.entry(key).or_insert(0) += 1;
-                    }
-                    basis_rows.push(row);
-                    pivots.push(p);
-                    true
-                }
-                None => false,
-            }
-        };
-
-        // Candidates: for each arc u -> v, close it with a shortest directed path
-        // v ~> u inside the SCC (always exists, since the SCC is strongly connected).
-        for &(u, v) in &edges {
-            if chosen.len() == dim {
-                break;
-            }
-            if let Some(path) = shortest_directed_path(&out, &scc_set, v, u) {
-                // path = [v, ..., u]; the arc u -> v closes it
-                if try_add(&path, &mut used_arcs, &mut basis_rows, &mut pivots) {
-                    chosen.push(path);
-                }
+    // Self-loops are one-node cycles, each its own basis element; the other arcs
+    // go to the component holding both ends, if there is one
+    let mut cycles: Vec<Vec<u64>> = Vec::new();
+    let mut arcs: Vec<Vec<(usize, usize)>> = vec![Vec::new(); members.len()];
+    for (_, u, v) in graph.edges() {
+        if u == v {
+            cycles.push(vec![u]);
+        } else if let (Some(&(cu, iu)), Some(&(cv, iv))) = (place.get(&u), place.get(&v)) {
+            if cu == cv {
+                arcs[cu].push((iu, iv));
             }
         }
-
-        // Shortest cycles through each arc almost always span the space; if not,
-        // fall back to all simple cycles (which provably span it for an SCC).
-        if chosen.len() < dim {
-            if johnson.is_none() {
-                johnson = Some(find_cycles(graph, Some(2.0))?);
-            }
-            for c in johnson.as_ref().unwrap() {
-                if chosen.len() == dim {
-                    break;
-                }
-                if c.iter().all(|n| scc_set.contains(n))
-                    && try_add(c, &mut used_arcs, &mut basis_rows, &mut pivots)
-                {
-                    chosen.push(c.clone());
-                }
-            }
-        }
-
-        cycles.extend(chosen);
+    }
+    for (nodes, arcs) in members.iter().zip(&arcs) {
+        component_cycles(nodes, arcs, &mut cycles);
     }
 
     // Report each cycle starting at its smallest node ID (rotation keeps the
@@ -1373,39 +1294,88 @@ pub fn directed_cycle_basis(graph: &Graph) -> PyResult<Vec<Vec<u64>>> {
     Ok(cycles)
 }
 
-/// BFS shortest directed path from `from` to `to` using only nodes in `allowed`.
-fn shortest_directed_path(
-    out: &FxHashMap<u64, Vec<u64>>,
-    allowed: &FxHashSet<u64>,
-    from: u64,
-    to: u64,
-) -> Option<Vec<u64>> {
-    let mut prev: FxHashMap<u64, u64> = FxHashMap::default();
-    let mut seen: FxHashSet<u64> = FxHashSet::default();
-    let mut queue = VecDeque::new();
-    seen.insert(from);
-    queue.push_back(from);
-    while let Some(x) = queue.pop_front() {
-        if x == to {
-            let mut path = vec![to];
-            let mut cur = to;
-            while cur != from {
-                cur = prev[&cur];
-                path.push(cur);
-            }
-            path.reverse();
-            return Some(path);
+/// The basis cycles of one strongly connected component, as `directed_cycle_basis`
+/// describes: `nodes` holds its node IDs, lowest first, and `arcs` its arcs as
+/// index pairs into `nodes`.
+fn component_cycles(nodes: &[u64], arcs: &[(usize, usize)], cycles: &mut Vec<Vec<u64>>) {
+    let n = nodes.len();
+    let mut succ: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n];
+    let mut pred: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n];
+    for (a, &(u, v)) in arcs.iter().enumerate() {
+        succ[u].push((v, a));
+        pred[v].push((u, a));
+    }
+    // parent[x]: the node before x in the out-tree, and the arc between them;
+    // next[x]: the node after x in the in-tree, on the way to node 0
+    let parent = bfs_tree(&succ);
+    let next = bfs_tree(&pred);
+    let mut in_out_tree = vec![false; arcs.len()];
+    for &(_, a) in &parent[1..] {
+        in_out_tree[a] = true;
+    }
+
+    let mut walk: Vec<usize> = Vec::new();
+    let mut down: Vec<usize> = Vec::new();
+    let mut path: Vec<usize> = Vec::new();
+    let mut position = vec![usize::MAX; n]; // where a node is in `path`
+    for (a, &(u, v)) in arcs.iter().enumerate() {
+        if in_out_tree[a] {
+            continue;
         }
-        if let Some(ns) = out.get(&x) {
-            for &y in ns {
-                if allowed.contains(&y) && seen.insert(y) {
-                    prev.insert(y, x);
-                    queue.push_back(y);
+        // From v up the in-tree to node 0, then down the out-tree to u
+        walk.clear();
+        let mut x = v;
+        walk.push(x);
+        while x != 0 {
+            x = next[x].0;
+            walk.push(x);
+        }
+        down.clear();
+        let mut x = u;
+        while x != 0 {
+            down.push(x);
+            x = parent[x].0;
+        }
+        walk.extend(down.iter().rev());
+
+        // Cut out every stretch that comes back to a node, leaving a path
+        path.clear();
+        for &x in &walk {
+            if position[x] == usize::MAX {
+                position[x] = path.len();
+                path.push(x);
+            } else {
+                for &y in &path[position[x] + 1..] {
+                    position[y] = usize::MAX;
                 }
+                path.truncate(position[x] + 1);
+            }
+        }
+        for &y in &path {
+            position[y] = usize::MAX;
+        }
+        // The path runs v ~> u, and the arc u -> v closes it
+        cycles.push(path.iter().map(|&i| nodes[i]).collect());
+    }
+}
+
+/// A breadth-first tree from node 0 over `adj` (lists of (neighbor, arc)): for
+/// each node, the node it was reached from and the arc used (unset for node 0).
+fn bfs_tree(adj: &[Vec<(usize, usize)>]) -> Vec<(usize, usize)> {
+    let mut link = vec![(usize::MAX, usize::MAX); adj.len()];
+    let mut seen = vec![false; adj.len()];
+    seen[0] = true;
+    let mut queue = VecDeque::from([0]);
+    while let Some(x) = queue.pop_front() {
+        for &(y, a) in &adj[x] {
+            if !seen[y] {
+                seen[y] = true;
+                link[y] = (x, a);
+                queue.push_back(y);
             }
         }
     }
-    None
+    link
 }
 
 #[cfg(test)]
