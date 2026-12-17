@@ -130,7 +130,34 @@
         "generate_stochastic_block_model"
       ],
       "load_start": 3.44
+    },
+    {
+      "date": "2026-12-17",
+      "methods": [
+        "chordal_graph_cliques",
+        "chordal_graph_treewidth",
+        "delete_edges_ws",
+        "delete_nodes_ws",
+        "find_induced_nodes",
+        "is_chordal",
+        "local_bridges"
+      ],
+      "load_start": 3.13
+    },
+    {
+      "date": "2026-12-17",
+      "methods": [
+        "eulerize"
+      ],
+      "load_start": 3.48
+    },
+    {
+      "date": "2026-12-17",
+      "methods": [
+        "delete_edges_ws"
+      ],
+      "load_start": 3.07
     }
   ],
-  "load_end": 1.92
+  "load_end": 3.07
 }
