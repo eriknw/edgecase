@@ -569,6 +569,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
         algorithms::modular::modular_decomposition,
         m
     )?)?;
+    m.add_function(wrap_pyfunction!(algorithms::modular::is_cograph, m)?)?;
     m.add_function(wrap_pyfunction!(
         algorithms::cycles::directed_cycle_basis,
         m
