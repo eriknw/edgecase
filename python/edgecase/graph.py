@@ -87992,13 +87992,19 @@ class Graph:
         connected on directed graphs), and `k=2` on an undirected graph gives the connected
         components left after removing the bridges. Otherwise, on undirected graphs, each of
         those 2-edge-connected pieces is split on its own, since a path between two of its
-        nodes can't leave it without crossing a bridge twice. A piece whose edge connectivity
-        (see `edge_connectivity()`) is at least `k` is a single component, and in a piece where
-        fewer than two nodes have `k` or more edges, every node is a component by itself. Any
-        other piece gets a Gomory-Hu tree with unit edge capacities (Gusfield's algorithm, one
-        maximum flow with Dinic's algorithm per node of the piece). The local edge connectivity
-        of two nodes is the smallest weight on their tree path, so removing the tree edges
-        lighter than `k` leaves exactly the components. Directed graphs have no Gomory-Hu tree,
+        nodes can't leave it without crossing a bridge twice. A piece without parallel edges
+        whose edge connectivity (see `edge_connectivity()`) is at least `k` is a single
+        component, and in a piece where fewer than two nodes have `k` or more edges, every node
+        is a component by itself. Any other piece is first shrunk with maximum-adjacency rounds
+        (Nagamochi and Ibaraki, 1992): nodes are scanned in order of how many edges join them
+        to the nodes already scanned, and a node whose count reaches `k` is k-edge-connected to
+        the node being scanned, so the two are merged. What is left gets a Gomory-Hu tree cut
+        off at `k`, built by contraction. Two nodes of a part are tested with searches from both
+        ends taking turns, for at most `k` edge-disjoint paths: `k` paths merge them, and
+        otherwise the smaller side of the cut found becomes a part of its own, with each part
+        standing in for the other by a single node. Merged nodes form the components. A test
+        costs about as much as the smaller side of the cut, so this is close to linear on
+        sparse graphs. Directed graphs have no Gomory-Hu tree,
         but the relation "`k` edge-disjoint paths both ways" is still transitive, so each
         component is found as the nodes mutually k-edge-connected to its first remaining node,
         two maximum flows per node and component. Such paths never leave a strongly connected
@@ -88099,10 +88105,12 @@ class Graph:
         and then recursively the components of each one's induced subgraph, until every set is
         a single component of its own induced subgraph. Each set then has edge connectivity at
         least `k` (or is a single node), and maximality follows because the components of the
-        whole graph contain every k-edge-connected subgraph. Results match NetworkX's
-        `k_edge_subgraphs`. For `k=1`, and `k=2` on undirected graphs, each component already
-        induces a k-edge-connected subgraph, so no recursion is needed and the method takes
-        $O(V + E)$ time.
+        whole graph contain every k-edge-connected subgraph. On undirected graphs, each set
+        first sheds, one at a time, the nodes with fewer than `k` edges inside it, which can't
+        be in a k-edge-connected subgraph with other nodes and become sets by themselves.
+        Results match NetworkX's `k_edge_subgraphs`. For `k=1`, and `k=2` on undirected graphs,
+        each component already induces a k-edge-connected subgraph, so no recursion is needed
+        and the method takes $O(V + E)$ time.
 
         See Also
         --------
