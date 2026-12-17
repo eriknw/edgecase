@@ -1468,27 +1468,22 @@ class Graph:
         block's additions are rolled back if it raises, and on success one summary step records
         everything it added (when it isn't itself nested in another compound operation).
         """
-        before = self._snapshot_state() if self._recording_depth == 0 else None
+        mark = self._graph._addition_mark() if self._recording_depth == 0 else None
         with self._atomic(), self._no_recording():
             yield
-        if before is not None:
-            self._record_additions(method, code, before, kind)
+        if mark is not None:
+            self._record_additions(method, code, mark, kind)
 
-    def _record_additions(self, method: str, code: str, before: tuple, kind: str):
-        """Record one step listing the nodes and edges added since the `before` snapshot."""
-        old_nodes, old_edges = before
-        new_nodes, new_edges = self._snapshot_state()
-        delta = StepDelta()
-        for nid in sorted(new_nodes - old_nodes):
-            obj = self.get_node(nid)
-            label = str(obj.label) if obj and obj.label else str(nid)
-            delta.nodes_added.append(label)
-        for src, tgt in sorted(new_edges - old_edges):
-            src_obj = self.get_node(src)
-            tgt_obj = self.get_node(tgt)
-            s_label = str(src_obj.label) if src_obj and src_obj.label else str(src)
-            t_label = str(tgt_obj.label) if tgt_obj and tgt_obj.label else str(tgt)
-            delta.edges_added.append((s_label, t_label))
+    def _record_additions(self, method: str, code: str, mark: tuple, kind: str):
+        """Record one step listing the nodes and edges added since `_addition_mark()` gave `mark`.
+
+        The nodes are listed in the order they were added, by label (or ID, if unlabelled), and
+        so are the edges, by the labels of their ends.
+        """
+        labels, added, sources, targets = self._graph._additions_since(mark)
+        typecode = "I" if len(labels) <= 2**32 else "Q"
+        pairs = LabelPairs(labels, array(typecode, sources), array(typecode, targets))
+        delta = StepDelta(nodes_added=labels[:added], edges_added=pairs)
         self._record_step(kind, method, code, delta=delta)
 
     def _snapshot_selection(self, delta: StepDelta) -> None:
@@ -4853,17 +4848,6 @@ class Graph:
         [Building graphs](../user-guide/building-graphs.qmd#building-a-graph-from-an-edge-list)
         builds a small citation graph, and uses `nodes=` to add a node that has no edges.
         """
-        items = []
-        for item in edges:
-            if not isinstance(item, (tuple, list)) and hasattr(item, "tolist"):
-                # a NumPy row: its columns share one dtype, so a weighted array holds the
-                # endpoints as floats
-                item = [
-                    int(v) if k < 2 and isinstance(v, float) and v.is_integer() else v
-                    for k, v in enumerate(item.tolist())
-                ]
-            items.append(_parse_edge_item(item))
-
         if nodes is None:
             node_items = []
         elif isinstance(nodes, dict):
@@ -4878,43 +4862,72 @@ class Graph:
                 raise ValueError(f"node {str(label)!r} is listed more than once in nodes=")
             node_attrs[str(label)] = dict(attrs)
 
-        parsed = []
-        for source, target, weight, attrs in items:
-            if source is None or target is None:
-                raise ValueError(f"an edge endpoint can't be None; got {(source, target)!r}")
-            attrs = dict(attrs)
-            if "weight" in attrs:
-                weight = attrs.pop("weight")
-                if weight is not None and not _is_number(weight):
-                    raise TypeError(
-                        f"the weight of edge {(source, target)!r} must be a number; got {weight!r}"
-                    )
-            s, t = str(source), str(target)
-            node_attrs.setdefault(s, {})
-            node_attrs.setdefault(t, {})
-            parsed.append((s, t, None if weight is None else float(weight), attrs))
-        if weighted is None:
-            weighted = any(weight is not None for _, _, weight, _ in parsed)
-
         def clean(attrs: dict) -> Optional[dict]:
             return {k: v for k, v in attrs.items() if v is not None} or None
 
+        # Each edge's ends as positions among the nodes, which are the nodes= labels and then
+        # every other endpoint in order of first appearance
+        position = {label: i for i, label in enumerate(node_attrs)}
+        source_at, target_at, weights, edge_attrs = [], [], [], []
+        for item in edges:
+            if type(item) is tuple and len(item) == 2:
+                # a plain (source, target) pair, the usual item, needs no parsing
+                source, target = item
+                weight = attrs = None
+            else:
+                if not isinstance(item, (tuple, list)) and hasattr(item, "tolist"):
+                    # a NumPy row: its columns share one dtype, so a weighted array holds the
+                    # endpoints as floats
+                    item = [
+                        int(v) if k < 2 and isinstance(v, float) and v.is_integer() else v
+                        for k, v in enumerate(item.tolist())
+                    ]
+                source, target, weight, attrs = _parse_edge_item(item)
+                if "weight" in attrs:
+                    attrs = dict(attrs)
+                    weight = attrs.pop("weight")
+                    if weight is not None and not _is_number(weight):
+                        raise TypeError(
+                            f"the weight of edge {(source, target)!r} must be a number; "
+                            f"got {weight!r}"
+                        )
+                attrs = clean(attrs)
+            if source is None or target is None:
+                raise ValueError(f"an edge endpoint can't be None; got {(source, target)!r}")
+            s = source if type(source) is str else str(source)
+            t = target if type(target) is str else str(target)
+            source_at.append(position.setdefault(s, len(position)))
+            target_at.append(position.setdefault(t, len(position)))
+            weights.append(None if weight is None else float(weight))
+            edge_attrs.append(attrs)
+        has_weights = any(weight is not None for weight in weights)
+        if weighted is None:
+            weighted = has_weights
+
         graph = cls(directed=directed, weighted=weighted, graph_name=graph_name)
-        ids = {
-            label: graph._graph.add_node(rust.Node(id=0, label=label, attributes=clean(attrs)))
-            for label, attrs in node_attrs.items()
-        }
-        for s, t, weight, attrs in parsed:
-            graph._graph.add_edge(
-                rust.Edge(id=0, source=ids[s], target=ids[t], weight=weight,
-                          attributes=clean(attrs))
-            )
+        labels = list(position)
+        node_attributes = [clean(attrs) for attrs in node_attrs.values()]
+        first = graph._graph.next_node_id
+        graph._graph.add_nodes_from(
+            labels,
+            node_attributes + [None] * (len(labels) - len(node_attrs))
+            if any(node_attributes) else None,
+        )
+        graph._graph.add_edges_from(
+            [first + i for i in source_at],
+            [first + i for i in target_at],
+            weights if has_weights else None,
+            edge_attrs if any(edge_attrs) else None,
+        )
+        typecode = "I" if len(labels) <= 2**32 else "Q"
+        pairs = LabelPairs(labels, array(typecode, source_at), array(typecode, target_at))
 
         def count(n: int, noun: str) -> str:
             return f"<{n} {noun}{'' if n == 1 else 's'}>"
 
-        shown = repr(edges) if isinstance(edges, list) else ""
-        args = shown if 0 < len(shown) <= 60 else count(len(parsed), "edge")
+        # (a list of more than 15 edges can't have a repr of 60 characters or fewer)
+        shown = repr(edges) if isinstance(edges, list) and len(edges) <= 15 else ""
+        args = shown if 0 < len(shown) <= 60 else count(len(source_at), "edge")
         if directed:
             args += ", directed=True"
         if nodes is not None:
@@ -4923,9 +4936,7 @@ class Graph:
             KIND_BUILD_NODES,
             "from_edges",
             f"Graph.from_edges({args})",
-            delta=StepDelta(
-                nodes_added=list(node_attrs), edges_added=[(s, t) for s, t, _, _ in parsed]
-            ),
+            delta=StepDelta(nodes_added=labels, edges_added=pairs),
         )
         return graph
 
@@ -11097,25 +11108,30 @@ class Graph:
                     f"Generated label(s) {taken or labels} already exist in the graph; "
                     f"pass label=False or relabel the existing nodes"
                 )
-        attributes = {"type": type} if type else None
-        for i, (nid, lbl) in enumerate(zip(ids, labels)):
-            attrs = attributes
-            if node_attrs is not None and node_attrs[i]:
-                attrs = {**(attributes or {}), **node_attrs[i]}
-            new_id = self._graph.add_node(rust.Node(id=0, label=lbl, attributes=attrs))
-            assert new_id == nid, (new_id, nid)
+        attributes = None
+        if type or node_attrs is not None:
+            base = {"type": type} if type else {}
+            extra = node_attrs if node_attrs is not None else [None] * n
+            attributes = [{**base, **more} if more else dict(base) or None for more in extra]
+        self._graph.add_nodes_from(labels, attributes)
         return ids
 
     def _add_path_edges(self, node_ids: list[int], rel: str | None) -> None:
-        edge_attrs = {"rel": rel} if rel else {}
-        for source, target in zip(node_ids, node_ids[1:]):
-            self.add_edge(source, target, **edge_attrs)
+        self._add_edges_by_ids(node_ids[:-1], node_ids[1:], rel)
 
     def _add_generated_edges(self, node_ids: list[int], pairs, rel: str | None) -> None:
         """Add an edge for each `(i, j)` index pair, from `node_ids[i]` to `node_ids[j]`."""
-        edge_attrs = {"rel": rel} if rel else {}
+        sources, targets = [], []
         for i, j in pairs:
-            self.add_edge(node_ids[i], node_ids[j], **edge_attrs)
+            sources.append(node_ids[i])
+            targets.append(node_ids[j])
+        self._add_edges_by_ids(sources, targets, rel)
+
+    def _add_edges_by_ids(self, sources: list[int], targets: list[int], rel: str | None) -> None:
+        """Add an edge from each of `sources` to the node at the same place in `targets`, at once,
+        with `rel` as each edge's relationship type if given."""
+        attributes = [{"rel": rel} for _ in sources] if rel else None
+        self._graph.add_edges_from(list(sources), list(targets), None, attributes)
 
     @staticmethod
     def _group_attrs(groups: list[int], attr: str | None) -> list[dict] | None:
@@ -11363,11 +11379,9 @@ class Graph:
             raise ValueError("Cycle must have at least 3 nodes")
 
         with self._compound("add_cycle_graph", f"G.add_cycle_graph(n={n})"):
-            # Add path first, then close the cycle with a final edge
+            # The path first, then a final edge that closes the cycle
             node_ids = self._add_generated_nodes(n, label, type)
-            self._add_path_edges(node_ids, rel)
-            edge_attrs = {"rel": rel} if rel else {}
-            self.add_edge(node_ids[-1], node_ids[0], **edge_attrs)
+            self._add_edges_by_ids(node_ids, node_ids[1:] + node_ids[:1], rel)
         return self
 
     def add_star_graph(
@@ -11492,9 +11506,7 @@ class Graph:
             center_id, *peripheral_ids = self._add_generated_nodes(n, label, type)
 
             # Add edges from center to all other nodes
-            edge_attrs = {"rel": rel} if rel else {}
-            for peripheral_id in peripheral_ids:
-                self.add_edge(center_id, peripheral_id, **edge_attrs)
+            self._add_edges_by_ids([center_id] * len(peripheral_ids), peripheral_ids, rel)
         return self
 
     def add_full_graph(
@@ -11617,21 +11629,16 @@ class Graph:
         with self._compound("add_full_graph", f"G.add_full_graph(n={n})"):
             node_ids = self._add_generated_nodes(n, label, type)
 
-            # Add edges between all pairs
-            edge_attrs = {}
-            if rel:
-                edge_attrs["rel"] = rel
-
-            for i, source in enumerate(node_ids):
-                for j, target in enumerate(node_ids):
-                    if i == j:
-                        # Self-loop
-                        if keep_loops:
-                            self.add_edge(source, source, **edge_attrs)
-                    elif i < j or self.is_directed():
-                        # For undirected, only add each edge once (i < j)
-                        # For directed, add both directions
-                        self.add_edge(source, target, **edge_attrs)
+            # Add edges between all pairs: once each (i < j) in an undirected graph, in both
+            # directions in a directed one, and from each node to itself with `keep_loops`
+            directed = self.is_directed()
+            pairs = (
+                (i, j)
+                for i in range(n)
+                for j in range(n)
+                if (keep_loops if i == j else i < j or directed)
+            )
+            self._add_generated_edges(node_ids, pairs, rel)
         return self
 
     def add_balanced_tree(
@@ -11757,9 +11764,8 @@ class Graph:
             # Nodes in breadth-first order: node i's parent is node (i - 1) // k
             total = h + 1 if k == 1 else (k ** (h + 1) - 1) // (k - 1)
             node_ids = self._add_generated_nodes(total, label, type)
-            edge_attrs = {"rel": rel} if rel else {}
-            for i in range(1, total):
-                self.add_edge(node_ids[(i - 1) // k], node_ids[i], **edge_attrs)
+            parents = [node_ids[(i - 1) // k] for i in range(1, total)]
+            self._add_edges_by_ids(parents, node_ids[1:], rel)
         return self
 
     def add_grid_2d(
@@ -11907,16 +11913,17 @@ class Graph:
             ids = self._add_generated_nodes(
                 rows * cols, label, type, label_fn=lambda _, idx: f"({idx // cols},{idx % cols})"
             )
-            edge_attrs = {"rel": rel} if rel else {}
+            pairs = []
             for i in range(rows):
                 for j in range(cols):
-                    current = ids[i * cols + j]
+                    current = i * cols + j
                     # Connect to right neighbor (if exists)
                     if j < cols - 1:
-                        self.add_edge(current, ids[i * cols + j + 1], **edge_attrs)
+                        pairs.append((current, current + 1))
                     # Connect to bottom neighbor (if exists)
                     if i < rows - 1:
-                        self.add_edge(current, ids[(i + 1) * cols + j], **edge_attrs)
+                        pairs.append((current, current + cols))
+            self._add_generated_edges(ids, pairs, rel)
         return self
 
     def add_prism_graph(
@@ -12047,13 +12054,10 @@ class Graph:
                 label_fn=lambda nid, idx: f"{nid}_{'top' if idx < n else 'bottom'}",
             )
             top, bottom = ids[:n], ids[n:]
-            edge_attrs = {"rel": rel} if rel else {}
-            for cycle in (top, bottom):
-                for i in range(n):
-                    self.add_edge(cycle[i], cycle[(i + 1) % n], **edge_attrs)
-            # Connect corresponding nodes between cycles
-            for top_node, bottom_node in zip(top, bottom):
-                self.add_edge(top_node, bottom_node, **edge_attrs)
+            # The two cycles, then the edges joining corresponding nodes between them
+            sources = top + bottom + top
+            targets = top[1:] + top[:1] + bottom[1:] + bottom[:1] + bottom
+            self._add_edges_by_ids(sources, targets, rel)
         return self
 
     def add_complete_bipartite_graph(
@@ -15018,8 +15022,8 @@ class Graph:
         """Add `temp`'s unlabelled nodes as new nodes, then its edges between them by ID."""
         temp_ids = sorted(temp.get_node_ids(limit=None))
         new_ids = dict(zip(temp_ids, self._add_generated_nodes(len(temp_ids), False, None)))
-        for _, source, target in temp.get_edges_as_tuples():
-            self.add_edge(new_ids[source], new_ids[target])
+        pairs = ((source, target) for _, source, target in temp.get_edges_as_tuples())
+        self._add_generated_edges(new_ids, pairs, None)
 
     def add_gnp_graph(
         self,
@@ -15031,7 +15035,7 @@ class Graph:
         """
         Add an Erdős-Rényi G(n,p) random graph to the current graph.
 
-        ![G(n, p) random graph](../assets/graphs/add-gnp-graph.light.svg){.lightbox fig-alt="Three random graphs on the same ring of eight nodes for edge probability p=0.1, 0.3, and 0.5. Each possible edge appears independently, so the drawings gain edges as p grows (3, 8, and 14 here) with no pattern to which pairs are joined." width="100%"}
+        ![G(n, p) random graph](../assets/graphs/add-gnp-graph.light.svg){.lightbox fig-alt="Three random graphs on the same ring of eight nodes for edge probability p=0.1, 0.3, and 0.5. Each possible edge appears independently, so the drawings gain edges as p grows (3, 8, and 13 here) with no pattern to which pairs are joined." width="100%"}
 
         Each possible edge is included independently with probability `p`. This model is useful for
         generating random graphs with a specific edge density.
@@ -15052,9 +15056,10 @@ class Graph:
         - exploring threshold behavior, e.g. the graph becomes connected with high probability
           once `p` exceeds about `ln(n) / n`
 
-        Every pair is examined, so the running time grows as `n^2` even for very small `p=`; for
-        large sparse graphs with a known edge count, `add_gnm_graph()` is the closely related
-        alternative.
+        The pairs aren't examined one by one: the method jumps from one joined pair to the next,
+        skipping a random number of pairs drawn so that each is still joined with probability
+        `p` (the method of Batagelj and Brandes). The time grows with the number of nodes plus
+        the number of edges, so large sparse graphs are quick to make.
 
         Parameters
         ----------
@@ -15130,7 +15135,7 @@ class Graph:
         ### Below and above the threshold
 
         For `30` nodes the threshold is about `0.11`. With `p=0.05` on the left, the graph is in
-        eight pieces, several of them single nodes. With `p=0.15` on the right, every node is
+        seven pieces, six of them single nodes. With `p=0.15` on the right, every node is
         reachable from every other:
 
         ```{python}
@@ -15316,7 +15321,7 @@ class Graph:
         """
         Add a Barabási-Albert preferential attachment graph.
 
-        ![Preferential attachment graph](../assets/graphs/add-pa-graph.light.svg){.lightbox fig-alt="Three preferential attachment graphs on eight nodes, placed on a ring in arrival order, for m=1, 2, and 3 edges per new node. The first node, in the accent color, collects the most links in every panel (degree 6, 5, and 7), showing how early, well-connected nodes become hubs." width="100%"}
+        ![Preferential attachment graph](../assets/graphs/add-pa-graph.light.svg){.lightbox fig-alt="Three preferential attachment graphs on eight nodes, placed on a ring in arrival order, for m=1, 2, and 3 edges per new node. The first node, in the accent color, collects the most links in every panel (degree 5, 6, and 7), showing how early, well-connected nodes become hubs." width="100%"}
 
         Grows a graph by adding nodes one at a time, with each new node connecting to `m` existing
         nodes with probability proportional to degree. This creates scale-free networks with
@@ -15410,7 +15415,7 @@ class Graph:
         A preferential attachment graph on the left and a uniform random graph from
         `add_gnm_graph()` on the right, with the same `50` nodes and `97` edges. The largest
         degrees on the left are far higher, which is the signature of preferential attachment, and
-        the four nodes with ten or more links are colored differently. The uniform graph has
+        the three nodes with ten or more links are colored differently. The uniform graph has
         none:
 
         ```{python}
@@ -22784,8 +22789,12 @@ class Graph:
             "add_random_internet_as_graph", f"G.add_random_internet_as_graph(n={n})"
         ):
             ids = self._add_generated_nodes(n, label, None, node_attrs=[{"type": k} for k in kinds])
-            for u, v, transit in edges:
-                self.add_edge(ids[u], ids[v], rel="transit" if transit else "peer")
+            self._graph.add_edges_from(
+                [ids[u] for u, _, _ in edges],
+                [ids[v] for _, v, _ in edges],
+                None,
+                [{"rel": "transit" if transit else "peer"} for _, _, transit in edges],
+            )
         return self
 
     def add_margulis_gabber_galil_graph(
@@ -24569,8 +24578,10 @@ class Graph:
         A few details make the realized degrees fall slightly short of the weights. There is no
         self-loop term, and when `w_i * w_j` exceeds `sum(w)` the probability is capped at `1`,
         which happens for very large weights (roughly when the biggest weight approaches
-        `sqrt(sum(w))`). The total number of edges is about `sum(w) / 2`. Every pair is checked,
-        so the running time grows as `n^2`.
+        `sqrt(sum(w))`). The total number of edges is about `sum(w) / 2`. Rather than check
+        every pair, the method visits the nodes from the heaviest down and jumps ahead from one
+        edge to the next (the method of Miller and Hagberg), so the running time grows with the
+        number of nodes plus the number of edges.
 
         This method doesn't use or modify the graph it is called on (other than recording the
         step); it returns an entirely new, undirected `Graph` whose nodes are labelled `"0"`,
@@ -24617,7 +24628,7 @@ class Graph:
         import edgecase as ec
 
         weights = [10] * 5 + [2] * 45
-        graph = ec.Graph().expected_degree_graph(weights, seed=23)
+        graph = ec.Graph().expected_degree_graph(weights, seed=6)
 
         graph.count_nodes(), graph.count_edges()
         ```
@@ -24727,8 +24738,9 @@ class Graph:
         graph. Nodes are labelled `"0"`, `"1"`, ... consecutively across blocks: the first
         `sizes[0]` labels belong to block `0`, the next `sizes[1]` to block `1`, and so on.
         Block membership is not stored as a node attribute, so derive it from the labels and
-        `sizes=` if you need it. Every pair of nodes is checked, so the running time grows as
-        the square of the total number of nodes.
+        `sizes=` if you need it. Rather than check every pair of nodes, the method jumps ahead
+        from one edge to the next, so the running time grows with the number of nodes plus the
+        number of edges.
 
         Parameters
         ----------
@@ -24812,7 +24824,7 @@ class Graph:
 
         The graph above on the left, and on the right two blocks with probability `0.5` inside
         and `0.3` between, with each node colored by its block. As the two probabilities draw
-        closer, more edges cross between the blocks, here `34` of `82`, and the blocks get harder
+        closer, more edges cross between the blocks, here `32` of `83`, and the blocks get harder
         to see:
 
         ```{python}
@@ -45921,13 +45933,14 @@ class Graph:
         ![Directed cycle basis](../assets/graphs/directed-cycle-basis.light.svg){.lightbox fig-alt="The house-shaped graph with directed edges, one strongly connected component. With 6 edges and 5 nodes the basis has 6 − 5 + 1 = 2 cycles, each following the arrows: the triangle A, B, C in the accent color and the outer loop A, B, D, E, C in teal, each listed from its lowest node." width="100%"}
 
         For a directed graph, the cycle space operates over the rationals (not GF(2) as in
-        the undirected case). A fundamental cycle basis is computed by finding the strongly
-        connected components (SCCs), building a DFS arborescence in each non-trivial SCC,
-        and extracting one directed cycle per non-tree edge.
+        the undirected case). In each strongly connected component (SCC) of two or more nodes,
+        the method grows a breadth-first out-tree and in-tree from the component's lowest node,
+        and closes each edge outside the out-tree into a cycle by way of the two trees. The
+        cycles are short, though not always the shortest possible.
 
-        The number of cycles returned equals `m - n + p` where `m` is the number of edges,
-        `n` the number of nodes, and `p` the number of strongly connected components
-        (counting isolated nodes and acyclic components).
+        The number of cycles returned equals `m - n + p`, where `m` is the number of edges with
+        both ends in the same SCC, `n` the number of nodes, and `p` the number of SCCs (counting
+        single nodes). An edge from one SCC to another is in no cycle.
 
         Returns
         -------
@@ -45949,8 +45962,12 @@ class Graph:
         The dimension of the directed cycle space is $m - n + p$ where $p$ is the number
         of strongly connected components, and this function returns exactly that many cycles.
 
-        The algorithm runs in $O(V + E)$ time per SCC, so overall $O(V + E)$ for
-        the entire graph.
+        Each cycle is an edge `u -> v` and the way back from `v` to `u`, up the in-tree to the
+        root and down the out-tree, with any stretch that comes back to a node cut out. An edge
+        in neither tree is in no cycle but its own, and the cycle of an in-tree edge uses only
+        in-tree edges nearer the root, so the cycles are independent. Self-loops are one-node
+        cycles. The algorithm runs in $O(V + E)$ time plus the total length of the cycles it
+        returns.
 
         See Also
         --------
@@ -70624,7 +70641,7 @@ class Graph:
         ```{python}
         import polars as pl
 
-        random = ec.Graph(directed=True).add_gnp_graph(n=22, p=0.125, seed=1)
+        random = ec.Graph(directed=True).add_gnp_graph(n=22, p=0.125, seed=4)
 
         pl.DataFrame(
             {
