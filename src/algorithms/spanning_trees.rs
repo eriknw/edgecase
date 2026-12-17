@@ -1107,7 +1107,8 @@ impl PartialOrd for Prospect {
 ///
 /// Score for a candidate node = (edges to current module) / (total degree).
 /// This favors nodes that are densely connected to the module rather than
-/// high-degree hub nodes.
+/// high-degree hub nodes. Ties go to the lowest node ID. The counts of edges into
+/// the module are updated as it grows, rather than recounted for every candidate.
 #[pyfunction]
 #[pyo3(signature = (graph, seeds, max_size=None, min_score=0.0))]
 pub fn expand_seed_set(
@@ -1133,46 +1134,44 @@ pub fn expand_seed_set(
 
     let max = max_size.unwrap_or(module.len() * 3);
 
-    loop {
-        if module.len() >= max {
-            break;
-        }
+    // Each candidate's edges into the module are counted as the module grows, and the
+    // candidates wait in a heap by score, an entry going stale when its node gains another
+    // edge into the module (a fresher one is pushed) or joins.
+    let mut links: FxHashMap<u64, usize> = FxHashMap::default();
+    let mut degrees: FxHashMap<u64, usize> = FxHashMap::default();
+    let mut candidates: BinaryHeap<Candidate> = BinaryHeap::new();
+    let mut joined: Vec<u64> = module.iter().copied().collect();
 
-        // Score all candidate neighbors
-        let mut candidates: FxHashMap<u64, (usize, usize)> = FxHashMap::default();
-
-        for &node_id in &module {
-            if let Ok(neighbors) = graph.neighbors(node_id) {
-                for &neighbor in &neighbors {
-                    if !module.contains(&neighbor) {
-                        let entry = candidates.entry(neighbor).or_insert((0, 0));
-                        entry.0 += 1; // edges to module
-                    }
+    while module.len() < max {
+        for node in joined.drain(..) {
+            let Ok(neighbors) = graph.neighbors(node) else {
+                continue;
+            };
+            for neighbor in neighbors {
+                if module.contains(&neighbor) {
+                    continue;
                 }
+                let count = links.entry(neighbor).or_insert(0);
+                *count += 1;
+                let degree = *degrees
+                    .entry(neighbor)
+                    .or_insert_with(|| graph.neighbors(neighbor).map(|n| n.len()).unwrap_or(0));
+                candidates.push(Candidate {
+                    links: *count,
+                    degree,
+                    node: neighbor,
+                });
             }
         }
 
-        // Compute total degree for each candidate
-        for (&candidate, entry) in candidates.iter_mut() {
-            entry.1 = graph.neighbors(candidate).map(|n| n.len()).unwrap_or(0);
-        }
-
-        // Find best candidate
-        let best = candidates
-            .iter()
-            .map(|(&node, &(module_edges, total_degree))| {
-                let score = if total_degree > 0 {
-                    module_edges as f64 / total_degree as f64
-                } else {
-                    0.0
-                };
-                (node, score)
-            })
-            .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(Ordering::Equal));
-
+        // The candidate of the best score, then the lowest ID
+        let best = std::iter::from_fn(|| candidates.pop())
+            .find(|c| !module.contains(&c.node) && links.get(&c.node) == Some(&c.links));
         match best {
-            Some((node, score)) if score > min_score => {
-                module.insert(node);
+            Some(best) if best.score() > min_score => {
+                module.insert(best.node);
+                links.remove(&best.node);
+                joined.push(best.node);
             }
             _ => break,
         }
@@ -1181,6 +1180,56 @@ pub fn expand_seed_set(
     let mut result: Vec<u64> = module.into_iter().collect();
     result.sort_unstable();
     Ok(result)
+}
+
+/// A node next to an `expand_seed_set` module, with `links` of its `degree` edges into the
+/// module. The heap's top is the highest score, compared exactly, then the lowest ID.
+struct Candidate {
+    links: usize,
+    degree: usize,
+    node: u64,
+}
+
+impl Candidate {
+    /// The score as a fraction, 0 / 1 for a node with no edges
+    fn fraction(&self) -> (u128, u128) {
+        if self.degree > 0 {
+            (self.links as u128, self.degree as u128)
+        } else {
+            (0, 1)
+        }
+    }
+
+    fn score(&self) -> f64 {
+        if self.degree > 0 {
+            self.links as f64 / self.degree as f64
+        } else {
+            0.0
+        }
+    }
+}
+
+impl PartialEq for Candidate {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+
+impl Eq for Candidate {}
+
+impl Ord for Candidate {
+    fn cmp(&self, other: &Self) -> Ordering {
+        let ((a, b), (c, d)) = (self.fraction(), other.fraction());
+        (a * d)
+            .cmp(&(c * b))
+            .then_with(|| other.node.cmp(&self.node))
+    }
+}
+
+impl PartialOrd for Candidate {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 /// Find an approximate directed Steiner tree (Steiner arborescence).
