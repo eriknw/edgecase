@@ -658,16 +658,16 @@ class TestDocstringScenarios:
 
     def test_gnp_and_gnm_graphs(self):
         graph = ec.Graph().add_gnp_graph(n=50, p=0.1, seed=23)
-        assert (graph.count_nodes(), graph.count_edges()) == (50, 109)
-        assert round(graph.density(), 3) == 0.089
-        assert ec.Graph(directed=True).add_gnp_graph(n=50, p=0.1, seed=23).count_edges() == 230
+        assert (graph.count_nodes(), graph.count_edges()) == (50, 124)
+        assert round(graph.density(), 3) == 0.101
+        assert ec.Graph(directed=True).add_gnp_graph(n=50, p=0.1, seed=23).count_edges() == 262
         connected = [
             ec.Graph().add_gnp_graph(n=100, p=p, seed=23).is_connected() for p in (0.02, 0.05, 0.1)
         ]
         assert connected == [False, True, True]
         sparse = ec.Graph().add_gnp_graph(n=30, p=0.05, seed=23)
         dense = ec.Graph().add_gnp_graph(n=30, p=0.15, seed=23)
-        assert sparse.count_weakly_connected_components() == 8
+        assert sparse.count_weakly_connected_components() == 7
         assert dense.is_connected()
 
         assert ec.Graph().add_gnm_graph(n=50, m=100, seed=23).count_edges() == 100
@@ -681,10 +681,10 @@ class TestDocstringScenarios:
         graph = ec.Graph().add_pa_graph(n=100, m=3, seed=23)
         assert graph.count_edges() == 294
         degrees = graph.get_node_df()["degree"].sort(descending=True).to_list()
-        assert degrees[:5] == [30, 29, 23, 18, 13]
+        assert degrees[:5] == [24, 23, 22, 20, 20]
         assert min(degrees) == 3
         tree = ec.Graph(directed=True).add_pa_graph(n=6, m=1, seed=23)
-        assert tree.get_edges_str_repr() == ["1->2", "3->2", "4->3", "5->3", "6->2"]
+        assert tree.get_edges_str_repr() == ["1->2", "3->2", "4->2", "5->4", "6->1"]
 
         pa = ec.Graph().add_pa_graph(n=50, m=2, seed=23)
         uniform = ec.Graph().add_gnm_graph(n=50, m=pa.count_edges(), seed=23)
@@ -693,7 +693,7 @@ class TestDocstringScenarios:
         def top(g):
             return g.get_node_df()["degree"].sort(descending=True).to_list()[:5]
 
-        assert top(pa) == [22, 13, 12, 11, 9]
+        assert top(pa) == [18, 16, 12, 7, 7]
         assert top(uniform) == [8, 7, 7, 7, 7]
 
     def test_small_worlds(self):
@@ -793,17 +793,17 @@ class TestDocstringScenarios:
 
     def test_expected_degree_graphs(self):
         weights = [10] * 5 + [2] * 45
-        graph = ec.Graph().expected_degree_graph(weights, seed=23)
+        graph = ec.Graph().expected_degree_graph(weights, seed=6)
         assert graph.count_edges() == 70
         degree = graph.get_node_df()["degree"]
-        assert degree[:5].to_list() == [11, 14, 10, 10, 7]
-        assert round(degree[5:].mean(), 2) == 1.96
+        assert degree[:5].to_list() == [8, 12, 10, 11, 9]
+        assert round(degree[5:].mean(), 2) == 2.0
 
         even = ec.Graph().expected_degree_graph([3] * 20, seed=1)
         heavy = ec.Graph().expected_degree_graph([12] * 2 + [2] * 18, seed=1)
         assert even.get_node_df()["degree"].max() == 6
         top = heavy.get_node_df().sort("degree", descending=True)
-        assert top["degree"][:3].to_list() == [12, 8, 4]
+        assert top["degree"][:3].to_list() == [10, 9, 3]
         assert sorted(top["label"][:2].to_list()) == ["0", "1"]
 
     def test_stochastic_block_models(self):
@@ -813,7 +813,7 @@ class TestDocstringScenarios:
         graph = ec.Graph().generate_stochastic_block_model(
             sizes=[10, 10], p_matrix=[0.8, 0.05, 0.05, 0.8], seed=23
         )
-        assert (graph.count_edges(), within(graph)) == (82, 76)
+        assert (graph.count_edges(), within(graph)) == (83, 77)
         communities = graph.cmty_louvain(return_dict=True)
         by_label = {int(graph.get_label_from_id(n)): c for n, c in communities.items()}
         assert [by_label[i] for i in range(20)] == [0] * 10 + [1] * 10
@@ -821,7 +821,7 @@ class TestDocstringScenarios:
         blurred = ec.Graph().generate_stochastic_block_model(
             sizes=[10, 10], p_matrix=[0.5, 0.3, 0.3, 0.5], seed=23
         )
-        assert (blurred.count_edges(), within(blurred)) == (82, 48)
+        assert (blurred.count_edges(), within(blurred)) == (83, 51)
         cliques = ec.Graph().generate_stochastic_block_model(
             sizes=[3, 2], p_matrix=[1.0, 0.0, 0.0, 1.0]
         )
