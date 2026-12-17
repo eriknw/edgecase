@@ -1,0 +1,27 @@
+{
+  "date": "2026-12-17",
+  "machine": "Apple M3 Pro",
+  "cores": 12,
+  "platform": "macOS-26.7.3-arm64-arm-64bit-Mach-O",
+  "python": "3.13.12",
+  "versions": {
+    "edgecase": "0.1.0",
+    "networkx": "3.5",
+    "igraph": "1.0.0"
+  },
+  "commit": "3bdb28cdb",
+  "dirty": true,
+  "load_start": 1.62,
+  "sizes": [
+    250,
+    1000,
+    4000,
+    16000,
+    64000
+  ],
+  "stop": 1.0,
+  "timeout": 60.0,
+  "dense_max": 4000,
+  "minutes": 71.0,
+  "load_end": 3.99
+}

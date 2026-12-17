@@ -5,7 +5,7 @@ The hero is four graphs that draw themselves as the code under them types in, an
 CSS alone (see `hero()`). The other network pictures come straight from `Graph.plot()`, with
 seeds picked so that each layout fills its canvas. The robustness and benchmark charts are
 drawn here in the colors of the doc diagrams (`scripts/doc_graphics/core.py`); the benchmark
-chart reads the timings that `scripts/readme_benchmarks.py` writes to
+chart reads the timings that `scripts/benchmarks/report.py` writes to
 `assets/readme/benchmarks.json`.
 
 Usage:
