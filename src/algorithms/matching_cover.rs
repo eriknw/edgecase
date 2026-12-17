@@ -90,6 +90,17 @@ struct Blossom<'a> {
     dualvar: Vec<f64>,
     allowedge: Vec<bool>,
     queue: Vec<usize>,
+    // Stage bookkeeping, so that a stage costs what it touches rather than O(V + E): the
+    // vertices and blossoms whose label, best edge or top-level blossom changed, the edges made
+    // allowed, the unmatched vertices with edges (each the root of an S-blossom at every stage
+    // start, in the queue below everything pushed during the stage; `cursor` is the lowest one
+    // queued so far; a vertex without edges has nothing to scan), and the blossoms in use
+    touched: Vec<usize>,
+    is_touched: Vec<bool>,
+    allowed: Vec<usize>,
+    free: std::collections::BTreeSet<usize>,
+    cursor: usize,
+    used: std::collections::BTreeSet<usize>,
 }
 
 fn wrap(j: i64, len: usize) -> usize {
@@ -109,6 +120,7 @@ impl<'a> Blossom<'a> {
         }
         let mut dualvar = vec![maxweight; n];
         dualvar.extend(std::iter::repeat_n(0.0, n));
+        let free = (0..n).filter(|&v| !neighbend[v].is_empty()).collect();
         Blossom {
             n,
             edges,
@@ -128,6 +140,108 @@ impl<'a> Blossom<'a> {
             dualvar,
             allowedge: vec![false; edges.len()],
             queue: Vec::new(),
+            touched: Vec::new(),
+            is_touched: vec![false; 2 * n],
+            allowed: Vec::new(),
+            free,
+            cursor: n,
+            used: std::collections::BTreeSet::new(),
+        }
+    }
+
+    fn touch(&mut self, i: usize) {
+        if !self.is_touched[i] {
+            self.is_touched[i] = true;
+            self.touched.push(i);
+        }
+    }
+
+    fn set_label(&mut self, i: usize, t: u8) {
+        self.label[i] = t;
+        self.touch(i);
+    }
+
+    fn set_bestedge(&mut self, i: usize, k: i64) {
+        self.bestedge[i] = k;
+        self.touch(i);
+    }
+
+    fn allow(&mut self, k: usize) {
+        self.allowedge[k] = true;
+        self.allowed.push(k);
+    }
+
+    fn set_inblossom(&mut self, v: usize, b: usize) {
+        self.inblossom[v] = b;
+        self.touch(v);
+    }
+
+    fn set_mate(&mut self, v: usize, p: i64) {
+        if self.mate[v] == -1 {
+            self.free.remove(&v);
+        }
+        self.mate[v] = p;
+        self.touch(v);
+        self.touch(self.inblossom[v]);
+    }
+
+    /// The state an unmatched vertex starts every stage in: the root of its own tree, its
+    /// top-level blossom labeled S
+    fn root(&mut self, v: usize) {
+        let b = self.inblossom[v];
+        for x in [v, b] {
+            self.label[x] = 1;
+            self.labelend[x] = -1;
+            self.bestedge[x] = -1;
+        }
+    }
+
+    /// Start a stage: undo what the last one touched and relabel the roots it disturbed. Every
+    /// other entry already has its starting value (unlabeled, no best edge, not allowed), and
+    /// the roots are queued lazily (`pop_queue`).
+    fn start_stage(&mut self) {
+        let touched = std::mem::take(&mut self.touched);
+        for &i in &touched {
+            self.is_touched[i] = false;
+            self.label[i] = 0;
+            self.bestedge[i] = -1;
+            if i >= self.n {
+                self.blossombestedges[i] = None;
+            }
+        }
+        for &i in &touched {
+            let v = if i < self.n {
+                i
+            } else if self.blossombase[i] >= 0 && self.blossomparent[i] == -1 {
+                self.blossombase[i] as usize
+            } else {
+                continue;
+            };
+            if self.mate[v] == -1 {
+                self.root(v);
+            }
+        }
+        self.touched = touched;
+        self.touched.clear();
+        for k in std::mem::take(&mut self.allowed) {
+            self.allowedge[k] = false;
+        }
+        self.queue.clear();
+        self.cursor = self.n;
+    }
+
+    /// The next vertex to scan. Below everything pushed during the stage lie the leaves of each
+    /// root's blossom, the roots in ascending order, as if all pushed at the start.
+    fn pop_queue(&mut self) -> Option<usize> {
+        loop {
+            if let Some(v) = self.queue.pop() {
+                return Some(v);
+            }
+            let &v = self.free.range(..self.cursor).next_back()?;
+            self.cursor = v;
+            let b = self.inblossom[v];
+            let leaves = self.leaves_of(b);
+            self.queue.extend(leaves);
         }
     }
 
@@ -154,15 +268,19 @@ impl<'a> Blossom<'a> {
 
     fn assign_label(&mut self, w: usize, t: u8, p: i64) {
         let b = self.inblossom[w];
-        self.label[w] = t;
-        self.label[b] = t;
+        self.set_label(w, t);
+        self.set_label(b, t);
         self.labelend[w] = p;
         self.labelend[b] = p;
-        self.bestedge[w] = -1;
-        self.bestedge[b] = -1;
+        self.set_bestedge(w, -1);
+        self.set_bestedge(b, -1);
         if t == 1 {
-            let leaves = self.leaves_of(b);
-            self.queue.extend(leaves);
+            if b < self.n {
+                self.queue.push(b);
+            } else {
+                let leaves = self.leaves_of(b);
+                self.queue.extend(leaves);
+            }
         } else if t == 2 {
             let base = self.blossombase[b] as usize;
             let m = self.mate[base] as usize;
@@ -180,7 +298,7 @@ impl<'a> Blossom<'a> {
                 break;
             }
             path.push(b);
-            self.label[b] = 5;
+            self.set_label(b, 5);
             if self.labelend[b] == -1 {
                 v = -1;
             } else {
@@ -193,7 +311,7 @@ impl<'a> Blossom<'a> {
             }
         }
         for b in path {
-            self.label[b] = 1;
+            self.set_label(b, 1);
         }
         base
     }
@@ -204,6 +322,7 @@ impl<'a> Blossom<'a> {
         let mut bv = self.inblossom[v];
         let mut bw = self.inblossom[w];
         let b = self.unusedblossoms.pop().expect("blossom pool exhausted");
+        self.used.insert(b);
         self.blossombase[b] = base as i64;
         self.blossomparent[b] = -1;
         self.blossomparent[bb] = b as i64;
@@ -229,14 +348,14 @@ impl<'a> Blossom<'a> {
         }
         self.blossomchilds[b] = path.clone();
         self.blossomendps[b] = endps;
-        self.label[b] = 1;
+        self.set_label(b, 1);
         self.labelend[b] = self.labelend[bb];
         self.dualvar[b] = 0.0;
         for leaf in self.leaves_of(b) {
             if self.label[self.inblossom[leaf]] == 2 {
                 self.queue.push(leaf);
             }
-            self.inblossom[leaf] = b;
+            self.set_inblossom(leaf, b);
         }
         let mut bestedgeto = vec![-1i64; 2 * self.n];
         for &sub in &path {
@@ -266,14 +385,14 @@ impl<'a> Blossom<'a> {
                 }
             }
             self.blossombestedges[sub] = None;
-            self.bestedge[sub] = -1;
+            self.set_bestedge(sub, -1);
         }
         let list: Vec<usize> = bestedgeto
             .into_iter()
             .filter(|&k| k != -1)
             .map(|k| k as usize)
             .collect();
-        self.bestedge[b] = -1;
+        self.set_bestedge(b, -1);
         for &k in &list {
             if self.bestedge[b] == -1 || self.slack(k) < self.slack(self.bestedge[b] as usize) {
                 self.bestedge[b] = k as i64;
@@ -287,12 +406,12 @@ impl<'a> Blossom<'a> {
         for &s in &childs {
             self.blossomparent[s] = -1;
             if s < self.n {
-                self.inblossom[s] = s;
+                self.set_inblossom(s, s);
             } else if endstage && self.dualvar[s] == 0.0 {
                 self.expand_blossom(s, endstage);
             } else {
                 for leaf in self.leaves_of(s) {
-                    self.inblossom[leaf] = s;
+                    self.set_inblossom(leaf, s);
                 }
             }
         }
@@ -309,23 +428,23 @@ impl<'a> Blossom<'a> {
             };
             let mut p = self.labelend[b] as usize;
             while j != 0 {
-                self.label[self.endpoint[p ^ 1]] = 0;
+                self.set_label(self.endpoint[p ^ 1], 0);
                 let q = endps[wrap(j - endptrick as i64, len)];
-                self.label[self.endpoint[q ^ endptrick ^ 1]] = 0;
+                self.set_label(self.endpoint[q ^ endptrick ^ 1], 0);
                 self.assign_label(self.endpoint[p ^ 1], 2, p as i64);
-                self.allowedge[q / 2] = true;
+                self.allow(q / 2);
                 j += jstep;
                 p = endps[wrap(j - endptrick as i64, len)] ^ endptrick;
-                self.allowedge[p / 2] = true;
+                self.allow(p / 2);
                 j += jstep;
             }
             let bv = childs[wrap(j, len)];
             let w = self.endpoint[p ^ 1];
-            self.label[w] = 2;
-            self.label[bv] = 2;
+            self.set_label(w, 2);
+            self.set_label(bv, 2);
             self.labelend[w] = p as i64;
             self.labelend[bv] = p as i64;
-            self.bestedge[bv] = -1;
+            self.set_bestedge(bv, -1);
             j += jstep;
             while childs[wrap(j, len)] != entrychild {
                 let bv = childs[wrap(j, len)];
@@ -342,23 +461,24 @@ impl<'a> Blossom<'a> {
                     }
                 }
                 if self.label[v] != 0 {
-                    self.label[v] = 0;
+                    self.set_label(v, 0);
                     let m = self.mate[self.blossombase[bv] as usize] as usize;
-                    self.label[self.endpoint[m]] = 0;
+                    self.set_label(self.endpoint[m], 0);
                     let le = self.labelend[v];
                     self.assign_label(v, 2, le);
                 }
                 j += jstep;
             }
         }
-        self.label[b] = 0;
+        self.set_label(b, 0);
         self.labelend[b] = -1;
         self.blossomchilds[b].clear();
         self.blossomendps[b].clear();
         self.blossombase[b] = -1;
         self.blossombestedges[b] = None;
-        self.bestedge[b] = -1;
+        self.set_bestedge(b, -1);
         self.unusedblossoms.push(b);
+        self.used.remove(&b);
     }
 
     fn augment_blossom(&mut self, b: usize, v: usize) {
@@ -390,8 +510,8 @@ impl<'a> Blossom<'a> {
             if t >= self.n {
                 self.augment_blossom(t, self.endpoint[p ^ 1]);
             }
-            self.mate[self.endpoint[p]] = (p ^ 1) as i64;
-            self.mate[self.endpoint[p ^ 1]] = p as i64;
+            self.set_mate(self.endpoint[p], (p ^ 1) as i64);
+            self.set_mate(self.endpoint[p ^ 1], p as i64);
         }
         self.blossomchilds[b].rotate_left(i);
         self.blossomendps[b].rotate_left(i);
@@ -406,7 +526,7 @@ impl<'a> Blossom<'a> {
                 if bs >= self.n {
                     self.augment_blossom(bs, s);
                 }
-                self.mate[s] = p as i64;
+                self.set_mate(s, p as i64);
                 if self.labelend[bs] == -1 {
                     break;
                 }
@@ -417,7 +537,7 @@ impl<'a> Blossom<'a> {
                 if bt >= self.n {
                     self.augment_blossom(bt, j);
                 }
-                self.mate[j] = self.labelend[bt];
+                self.set_mate(j, self.labelend[bt]);
                 p = (self.labelend[bt] ^ 1) as usize;
             }
         }
@@ -425,23 +545,15 @@ impl<'a> Blossom<'a> {
 
     fn solve(&mut self, maxcardinality: bool) {
         let n = self.n;
+        for v in 0..n {
+            self.root(v);
+        }
         for _ in 0..n {
-            self.label.iter_mut().for_each(|x| *x = 0);
-            self.bestedge.iter_mut().for_each(|x| *x = -1);
-            for b in n..2 * n {
-                self.blossombestedges[b] = None;
-            }
-            self.allowedge.iter_mut().for_each(|x| *x = false);
-            self.queue.clear();
-            for v in 0..n {
-                if self.mate[v] == -1 && self.label[self.inblossom[v]] == 0 {
-                    self.assign_label(v, 1, -1);
-                }
-            }
+            self.start_stage();
             let mut augmented = false;
             loop {
                 while !augmented {
-                    let Some(v) = self.queue.pop() else { break };
+                    let Some(v) = self.pop_queue() else { break };
                     for idx in 0..self.neighbend[v].len() {
                         let p = self.neighbend[v][idx];
                         let k = p / 2;
@@ -453,7 +565,7 @@ impl<'a> Blossom<'a> {
                         if !self.allowedge[k] {
                             kslack = self.slack(k);
                             if kslack <= 0.0 {
-                                self.allowedge[k] = true;
+                                self.allow(k);
                             }
                         }
                         if self.allowedge[k] {
@@ -469,7 +581,7 @@ impl<'a> Blossom<'a> {
                                     break;
                                 }
                             } else if self.label[w] == 0 {
-                                self.label[w] = 2;
+                                self.set_label(w, 2);
                                 self.labelend[w] = (p ^ 1) as i64;
                             }
                         } else if self.label[self.inblossom[w]] == 1 {
@@ -477,13 +589,13 @@ impl<'a> Blossom<'a> {
                             if self.bestedge[b] == -1
                                 || kslack < self.slack(self.bestedge[b] as usize)
                             {
-                                self.bestedge[b] = k as i64;
+                                self.set_bestedge(b, k as i64);
                             }
                         } else if self.label[w] == 0
                             && (self.bestedge[w] == -1
                                 || kslack < self.slack(self.bestedge[w] as usize))
                         {
-                            self.bestedge[w] = k as i64;
+                            self.set_bestedge(w, k as i64);
                         }
                     }
                 }
@@ -557,7 +669,7 @@ impl<'a> Blossom<'a> {
                 match deltatype {
                     1 => break,
                     2 => {
-                        self.allowedge[deltaedge] = true;
+                        self.allow(deltaedge);
                         let (mut i, j, _) = self.edges[deltaedge];
                         if self.label[self.inblossom[i]] == 0 {
                             i = j;
@@ -565,7 +677,7 @@ impl<'a> Blossom<'a> {
                         self.queue.push(i);
                     }
                     3 => {
-                        self.allowedge[deltaedge] = true;
+                        self.allow(deltaedge);
                         self.queue.push(self.edges[deltaedge].0);
                     }
                     _ => self.expand_blossom(deltablossom, false),
@@ -574,7 +686,8 @@ impl<'a> Blossom<'a> {
             if !augmented {
                 break;
             }
-            for b in n..2 * n {
+            let in_use: Vec<usize> = self.used.iter().copied().collect();
+            for b in in_use {
                 if self.blossomparent[b] == -1
                     && self.blossombase[b] >= 0
                     && self.label[b] == 1
