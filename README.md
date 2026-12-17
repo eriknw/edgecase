@@ -29,8 +29,8 @@
 ## Why EdgeCase
 
 - **Fast where it counts.** The core algorithms run in Rust. Louvain communities on a 23,000-node
-  network take 24 ms (59× faster than NetworkX) and exact betweenness on the 4,941-node US
-  power grid takes half a second (70× faster). See [Performance](#performance).
+  network take 18 ms (62× faster than NetworkX) and exact betweenness on the 4,941-node US
+  power grid takes a quarter of a second (85× faster). See [Performance](#performance).
 - **Your data stays in DataFrames.** Nodes and edges live in Polars tables. Every result can be
   stored as a column next to your own attributes, so analysis ends in a DataFrame you can
   filter, join and export.
@@ -429,42 +429,53 @@ graph. There are 709 of them, each in a light and a dark version. A few:
 
 EdgeCase against NetworkX and igraph on the same simple graphs, built from one edge list. Most
 tasks use the condensed-matter co-authorship network (`ec.condmat()`: 23,133 nodes and 93,439
-edges), and exact betweenness uses the power grid (4,941 nodes, 6,594 edges). Times are the
-best of several runs, with results returned to Python.
+edges), and exact betweenness uses the power grid (4,941 nodes, 6,594 edges). Each time is the
+fastest of up to five runs, with results returned to Python. The
+[benchmarks page](https://rich-iannone.github.io/edgecase/user_guide/89-benchmarks.html) of the
+documentation has 68 tasks compared in all, and the time of every method at growing sizes.
+
+<!-- benchmarks:start -->
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/rich-iannone/edgecase/main/assets/readme/benchmarks.dark.svg">
-    <img src="https://raw.githubusercontent.com/rich-iannone/edgecase/main/assets/readme/benchmarks.light.svg" width="760" alt="A bar chart of speed-up over NetworkX on a log scale for EdgeCase and igraph across nine tasks. EdgeCase is 0.3 times as fast as NetworkX at building a graph, 1.1 to 9.5 times faster on components, PageRank, distances, triangles and k-cores, 27 times faster on average clustering, 59 times faster on Louvain and 70 times faster on exact betweenness.">
+    <img src="https://raw.githubusercontent.com/rich-iannone/edgecase/main/assets/readme/benchmarks.light.svg" width="760" alt="A bar chart of the speed-up over NetworkX, on a log scale, of EdgeCase and igraph on 9 tasks. EdgeCase's speed-ups: Build from an edge list 0.3×, Connected components 4.0×, PageRank 6.5×, Distances from one node 0.98×, Triangles per node 9.2×, Average clustering 35×, k-core decomposition 13×, Louvain communities 62×, Exact betweenness 85×.">
   </picture>
 </p>
 
-| Task                    | EdgeCase |  NetworkX |  igraph | Speed-up over NetworkX |
-| :---------------------- | -------: | --------: | ------: | ---------------------: |
-| Build from an edge list |   230 ms |   67.2 ms |  7.3 ms |                   0.3× |
-| Connected components    |   2.7 ms |   13.4 ms |  2.5 ms |                   5.0× |
-| PageRank                |  13.1 ms |   83.1 ms | 29.4 ms |                   6.4× |
-| Distances from one node |  12.9 ms |   14.5 ms |  2.6 ms |                   1.1× |
-| Triangles per node      |  11.3 ms |    107 ms | 24.7 ms |                   9.5× |
-| Average clustering      |  15.1 ms |    409 ms |  6.6 ms |                    27× |
-| k-core decomposition    |  21.7 ms |   66.0 ms |  2.2 ms |                   3.0× |
-| Louvain communities     |  23.6 ms |  1,401 ms |  146 ms |                    59× |
-| Exact betweenness       |   526 ms | 36,644 ms |  529 ms |                    70× |
+| Task                    | EdgeCase | 1 thread | NetworkX |  igraph | Speed-up over NetworkX |
+| :---------------------- | -------: | -------: | -------: | ------: | ---------------------: |
+| Build from an edge list |   125 ms |   126 ms |  37.7 ms | 5.96 ms |                   0.3× |
+| Connected components    |  2.16 ms |  1.85 ms |  8.63 ms | 2.53 ms |                   4.0× |
+| PageRank                |  10.8 ms |  13.6 ms |  69.6 ms | 20.9 ms |                   6.5× |
+| Distances from one node |  8.92 ms |  9.02 ms |  8.73 ms | 2.01 ms |                  0.98× |
+| Triangles per node      |  7.81 ms |  20.4 ms |  71.6 ms | 16.6 ms |                   9.2× |
+| Average clustering      |  9.82 ms |  23.2 ms |   346 ms | 5.02 ms |                    35× |
+| k-core decomposition    |  3.48 ms |  3.44 ms |  43.9 ms | 1.65 ms |                    13× |
+| Louvain communities     |  18.1 ms |  17.9 ms |   1.13 s | 66.3 ms |                    62× |
+| Exact betweenness       |   264 ms |   2.07 s |     22 s |  376 ms |                    85× |
 
-<sub>Apple M3 Pro, Python 3.13, NetworkX 3.5, python-igraph 1.0. Reproduce with
-`python scripts/readme_benchmarks.py`.</sub>
+<sub>Apple M3 Pro, Python 3.13.12, NetworkX 3.5, python-igraph 1.0.0. The 1-thread column holds
+EdgeCase to one core. Reproduce with `scripts/benchmarks/run_compare.py` and `report.py`.</sub>
+
+<!-- benchmarks:end -->
 
 A few notes, to be fair to everyone:
 
-- **Building a graph is slower than in NetworkX** (and much slower than in igraph). It's a
-  one-time cost, which the first algorithm call usually repays.
-- **igraph is a C library and is often faster**, and EdgeCase's goal isn't to beat it on every
-  kernel. EdgeCase is faster on PageRank, triangles and Louvain, and on par for components and
-  betweenness.
-- **Faster doesn't mean looser.** Louvain finds partitions of the same quality as NetworkX's
-  (modularity 0.730 against 0.731 on `condmat`), and EdgeCase's PageRank at its default
-  settings is closer to the fully converged answer than NetworkX's default (error 8.5e-9
-  against 5.4e-5).
+- **Building a graph is slower than in NetworkX** (and much slower than in igraph), and so is
+  generating a random one. Building is a one-time cost, which the first algorithm call usually
+  repays.
+- **Some of the speed comes from using every core.** EdgeCase runs betweenness, closeness,
+  triangles and clustering in parallel, as it does by default; the 1-thread column shows what
+  it does on one core, as NetworkX and igraph run. Held to one thread, exact betweenness takes
+  2.1 s, still 11× faster than NetworkX but slower than igraph.
+- **igraph is a C library and is often faster.** Across the 54 tasks on the benchmarks page
+  that both libraries run, EdgeCase is faster on 16, among them PageRank, triangles, Louvain,
+  Leiden and closeness, and in the median task igraph is about 1.8× as fast.
+- **Faster doesn't mean looser.** Every task's answer is checked against NetworkX's and
+  igraph's. Louvain finds partitions of the same quality as NetworkX's (modularity 0.730
+  against 0.731 on `condmat`), and EdgeCase's PageRank at its default settings is closer to
+  the fully converged answer than NetworkX's default (largest error 8.5e-9 against 5.4e-5).
 
 ## Tested and validated
 
