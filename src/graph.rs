@@ -397,12 +397,13 @@ impl UnitFlow {
 /// it is at least that, for a graph already known to be connected and bridgeless (strongly
 /// connected if `directed`).
 ///
-/// Any smallest cut separates a fixed node `s` from some other node `v`, so this is the minimum
-/// over every `v` of the max flow from `s` to `v` (and from `v` to `s`, when directed). `s` is a
-/// node with the fewest edges, which bounds the answer, and each flow stops once it reaches the
-/// smallest cut found so far.
+/// On a directed graph, any smallest cut separates a fixed node `s` from some other node `v`,
+/// so this is the minimum over every `v` of the max flows from `s` to `v` and from `v` to `s`.
+/// `s` is a node with the fewest edges in or out, which bounds the answer, and each flow stops
+/// once it reaches the smallest cut found so far. An undirected graph with parallel edges goes
+/// to `multigraph_edge_connectivity`.
 ///
-/// An undirected graph without parallel edges needs fewer flows (Matula's dominating-set
+/// An undirected graph without parallel edges needs few flows (Matula's dominating-set
 /// method). A side of a cut smaller than the minimum degree has more nodes than the cut has
 /// edges, so it has a node with every neighbor on its own side, and any dominating set has a
 /// member on both sides. Members are added one at a time, each node not yet dominated in turn,
@@ -472,14 +473,15 @@ pub(crate) fn bridgeless_edge_connectivity(
         }
         return best;
     }
+    if !directed {
+        let limit = i64::try_from(best).unwrap_or(i64::MAX);
+        let found =
+            crate::algorithms::connectivity_extras::multigraph_edge_connectivity(n, edges, limit);
+        return usize::try_from(found).unwrap_or(best);
+    }
 
     for other in (0..n).filter(|&i| i != source) {
-        let directions: &[(usize, usize)] = if directed {
-            &[(source, other), (other, source)]
-        } else {
-            &[(source, other)]
-        };
-        for &(from, to) in directions {
+        for (from, to) in [(source, other), (other, source)] {
             best = best.min(flows.up_to(from, to, best));
             if best == floor {
                 return best;
