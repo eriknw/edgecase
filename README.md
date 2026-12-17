@@ -439,13 +439,13 @@ documentation has 68 tasks compared in all, and the time of every method at grow
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/rich-iannone/edgecase/main/assets/readme/benchmarks.dark.svg">
-    <img src="https://raw.githubusercontent.com/rich-iannone/edgecase/main/assets/readme/benchmarks.light.svg" width="760" alt="A bar chart of the speed-up over NetworkX, on a log scale, of EdgeCase and igraph on 9 tasks. EdgeCase's speed-ups: Build from an edge list 0.3×, Connected components 4.0×, PageRank 6.5×, Distances from one node 0.98×, Triangles per node 9.2×, Average clustering 35×, k-core decomposition 13×, Louvain communities 62×, Exact betweenness 85×.">
+    <img src="https://raw.githubusercontent.com/rich-iannone/edgecase/main/assets/readme/benchmarks.light.svg" width="760" alt="A bar chart of the speed-up over NetworkX, on a log scale, of EdgeCase and igraph on 9 tasks. EdgeCase's speed-ups: Build from an edge list 1.3×, Connected components 4.0×, PageRank 6.5×, Distances from one node 0.98×, Triangles per node 9.2×, Average clustering 35×, k-core decomposition 13×, Louvain communities 62×, Exact betweenness 85×.">
   </picture>
 </p>
 
 | Task                    | EdgeCase | 1 thread | NetworkX |  igraph | Speed-up over NetworkX |
 | :---------------------- | -------: | -------: | -------: | ------: | ---------------------: |
-| Build from an edge list |   125 ms |   126 ms |  37.7 ms | 5.96 ms |                   0.3× |
+| Build from an edge list |  29.9 ms |  31.6 ms |  37.4 ms | 5.88 ms |                   1.3× |
 | Connected components    |  2.16 ms |  1.85 ms |  8.63 ms | 2.53 ms |                   4.0× |
 | PageRank                |  10.8 ms |  13.6 ms |  69.6 ms | 20.9 ms |                   6.5× |
 | Distances from one node |  8.92 ms |  9.02 ms |  8.73 ms | 2.01 ms |                  0.98× |
@@ -462,16 +462,18 @@ EdgeCase to one core. Reproduce with `scripts/benchmarks/run_compare.py` and `re
 
 A few notes, to be fair to everyone:
 
-- **Building a graph is slower than in NetworkX** (and much slower than in igraph), and so is
-  generating a random one. Building is a one-time cost, which the first algorithm call usually
-  repays.
+- **igraph builds graphs faster.** Building from an edge list is a little faster than in
+  NetworkX but takes five times as long as in igraph, which works from integer pairs. The
+  generators are 2 to 11 times faster than NetworkX's, while igraph's are up to 2.6 times faster
+  for random graphs and 22 times faster for a grid. Building is a one-time cost, which the first
+  algorithm call usually repays.
 - **Some of the speed comes from using every core.** EdgeCase runs betweenness, closeness,
   triangles and clustering in parallel, as it does by default; the 1-thread column shows what
   it does on one core, as NetworkX and igraph run. Held to one thread, exact betweenness takes
   2.1 s, still 11× faster than NetworkX but slower than igraph.
 - **igraph is a C library and is often faster.** Across the 54 tasks on the benchmarks page
-  that both libraries run, EdgeCase is faster on 16, among them PageRank, triangles, Louvain,
-  Leiden and closeness, and in the median task igraph is about 1.8× as fast.
+  that both libraries run, EdgeCase is faster on 17, among them PageRank, triangles, Louvain,
+  Leiden and closeness, and in the median task igraph is about 1.6× as fast.
 - **Faster doesn't mean looser.** Every task's answer is checked against NetworkX's and
   igraph's. Louvain finds partitions of the same quality as NetworkX's (modularity 0.730
   against 0.731 on `condmat`), and EdgeCase's PageRank at its default settings is closer to
