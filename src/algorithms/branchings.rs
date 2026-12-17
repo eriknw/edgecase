@@ -119,25 +119,245 @@ fn root_of(parent: &[usize], mut x: usize) -> usize {
     x
 }
 
+/// The in-edges of each node of `max_branching()`: nodes `0..n`, then one per contracted
+/// cycle, in order.
+trait InEdges {
+    /// The heaviest positive in-edge of `node` (edge index and weight) from outside it, the
+    /// earliest of equals. `inside` tells whether an edge's source is in the node.
+    fn heaviest_in(&mut self, node: usize, inside: &dyn Fn(usize) -> bool) -> Option<(usize, W)>;
+
+    /// Add the node for a cycle: its members' in-edges from outside it, each member given with
+    /// the weight of its chosen edge, reweighted against `low`, the lightest of those, as
+    /// Karp's contraction does. None where the weights can no longer be kept exactly.
+    fn contract(
+        &mut self,
+        members: &[(usize, W)],
+        low: W,
+        inside: &dyn Fn(usize) -> bool,
+    ) -> Option<()>;
+}
+
+/// In-edge lists in edge order, reweighted in full at each contraction.
+struct Lists(Vec<Vec<(usize, W)>>);
+
+impl Lists {
+    fn new(n: usize, edges: &[(usize, usize, W)]) -> Lists {
+        let mut incoming: Vec<Vec<(usize, W)>> = vec![Vec::new(); n];
+        for (i, &(u, v, w)) in edges.iter().enumerate() {
+            if u != v {
+                incoming[v].push((i, w));
+            }
+        }
+        Lists(incoming)
+    }
+}
+
+impl InEdges for Lists {
+    fn heaviest_in(&mut self, node: usize, _: &dyn Fn(usize) -> bool) -> Option<(usize, W)> {
+        heaviest(&self.0[node])
+    }
+
+    fn contract(
+        &mut self,
+        members: &[(usize, W)],
+        low: W,
+        inside: &dyn Fn(usize) -> bool,
+    ) -> Option<()> {
+        let mut lists = Vec::with_capacity(members.len());
+        for &(y, w_y) in members {
+            let mut list = std::mem::take(&mut self.0[y]);
+            list.retain_mut(|(e, w)| {
+                let outside = !inside(*e);
+                if outside {
+                    *w = w.shift(w_y, low);
+                }
+                outside
+            });
+            lists.push(list);
+        }
+        self.0
+            .push(lists.into_iter().kmerge_by(|a, b| a.0 < b.0).collect());
+        Some(())
+    }
+}
+
+const NIL: usize = usize::MAX;
+
+/// The largest size up to which every integer is exact as an f64
+const EXACT: i64 = 1 << 53;
+
+/// In-edges in leftist heaps (one slot per edge, numbered as the edges are), heaviest first and
+/// then in edge order, with a shift pending for each subtree. A contraction then merges and
+/// reweights its members' in-edges in O(log E) each, and an edge from inside a node is dropped
+/// once it reaches the top. For integer weights only: lazy shifts add up in another order than
+/// `Lists` does its sums, so they only agree where both are exact. `bound` holds a bound on the
+/// size of each node's in-edge weights, and `contract()` stops before any value that `Lists`
+/// would work out could pass 2^53.
+struct Heaps {
+    key: Vec<(i64, i64, i64)>,
+    pending: Vec<(i64, i64, i64)>,
+    left: Vec<usize>,
+    right: Vec<usize>,
+    rank: Vec<u32>,
+    root: Vec<usize>,
+    bound: Vec<i64>,
+}
+
+impl Heaps {
+    /// The heaps, or None unless every weight is an integer of at most 2^53
+    fn new(n: usize, edges: &[(usize, usize, W)]) -> Option<Heaps> {
+        let exact = |w: f64| w.is_finite() && w.fract() == 0.0 && w.abs() <= EXACT as f64;
+        if !edges.iter().all(|e| exact(e.2.w)) {
+            return None;
+        }
+        let m = edges.len();
+        let mut heaps = Heaps {
+            key: edges.iter().map(|e| (e.2.f, e.2.k, e.2.w as i64)).collect(),
+            pending: vec![(0, 0, 0); m],
+            left: vec![NIL; m],
+            right: vec![NIL; m],
+            rank: vec![1; m],
+            root: vec![NIL; n],
+            bound: vec![0; n],
+        };
+        for (i, &(u, v, w)) in edges.iter().enumerate() {
+            if u != v {
+                heaps.root[v] = heaps.merge(heaps.root[v], i);
+                heaps.bound[v] = heaps.bound[v].max(w.w.abs() as i64);
+            }
+        }
+        Some(heaps)
+    }
+
+    fn rank_of(&self, x: usize) -> u32 {
+        if x == NIL {
+            0
+        } else {
+            self.rank[x]
+        }
+    }
+
+    fn add(&mut self, x: usize, d: (i64, i64, i64)) {
+        for t in [&mut self.key[x], &mut self.pending[x]] {
+            *t = (t.0 + d.0, t.1 + d.1, t.2 + d.2);
+        }
+    }
+
+    fn push_down(&mut self, x: usize) {
+        let d = std::mem::take(&mut self.pending[x]);
+        if d != (0, 0, 0) {
+            for c in [self.left[x], self.right[x]] {
+                if c != NIL {
+                    self.add(c, d);
+                }
+            }
+        }
+    }
+
+    /// Whether the top of heap `a` goes before that of heap `b`
+    fn before(&self, a: usize, b: usize) -> bool {
+        self.key[a] > self.key[b] || (self.key[a] == self.key[b] && a < b)
+    }
+
+    /// The two heaps merged, down their right spines (each O(log E) long)
+    fn merge(&mut self, a: usize, b: usize) -> usize {
+        if a == NIL {
+            return b;
+        }
+        if b == NIL {
+            return a;
+        }
+        let (a, b) = if self.before(b, a) { (b, a) } else { (a, b) };
+        self.push_down(a);
+        let r = self.merge(self.right[a], b);
+        self.right[a] = r;
+        if self.rank_of(self.left[a]) < self.rank_of(r) {
+            self.right[a] = self.left[a];
+            self.left[a] = r;
+        }
+        self.rank[a] = self.rank_of(self.right[a]) + 1;
+        a
+    }
+}
+
+impl InEdges for Heaps {
+    fn heaviest_in(&mut self, node: usize, inside: &dyn Fn(usize) -> bool) -> Option<(usize, W)> {
+        loop {
+            let top = self.root[node];
+            if top == NIL {
+                return None;
+            }
+            if inside(top) {
+                self.push_down(top);
+                self.root[node] = self.merge(self.left[top], self.right[top]);
+                continue;
+            }
+            let (f, k, w) = self.key[top];
+            let w = W { f, k, w: w as f64 };
+            return w.positive().then_some((top, w));
+        }
+    }
+
+    fn contract(
+        &mut self,
+        members: &[(usize, W)],
+        low: W,
+        _: &dyn Fn(usize) -> bool,
+    ) -> Option<()> {
+        let mut merged = NIL;
+        let mut bound = 0;
+        for &(y, w_y) in members {
+            let d = (low.f - w_y.f, low.k - w_y.k, low.w as i64 - w_y.w as i64);
+            // `Lists` works out w - w_y for each in-edge, and then adds low
+            let b = self.bound[y];
+            let shifted = b + d.2.abs();
+            if b + (w_y.w as i64).abs() > EXACT || shifted > EXACT {
+                return None;
+            }
+            let heap = std::mem::replace(&mut self.root[y], NIL);
+            if heap != NIL {
+                self.add(heap, d);
+            }
+            merged = self.merge(merged, heap);
+            bound = bound.max(shifted);
+        }
+        self.root.push(merged);
+        self.bound.push(bound);
+        Some(())
+    }
+}
+
 /// Maximum-weight branching (Edmonds 1967, with Karp's 1971 cycle contraction) on nodes
 /// `0..n`. Returns indices into `edges`, sorted. Only positive-weight edges can be chosen; ties
 /// go to the earliest edge.
 ///
 /// Each round contracts every cycle of the chosen in-edges. A node outside the cycles keeps
 /// its in-edges, their weights and so its choice, so only the contracted nodes are rebuilt
-/// (their members' in-edges merged in edge order and reweighted) and searched from for new
-/// cycles, as every new cycle passes through one. A round costs the in-degree of the cycles
-/// rather than the whole graph, and memory stays linear however many rounds there are (about
-/// n / 3 on sparse random graphs, one cycle each).
+/// (their members' in-edges merged and reweighted) and searched from for new cycles, as every
+/// new cycle passes through one. Memory stays linear however many rounds there are (about
+/// n / 3 on sparse random graphs, one cycle each). With integer weights the in-edges are kept
+/// in heaps with lazy shifts (`Heaps`), O(E log E) in all; otherwise, or where the weights
+/// grow past 2^53, in lists reweighted in full (`Lists`), a round costing the in-degree of its
+/// cycles. Both choose the same edges.
 pub(crate) fn max_branching(n: usize, edges: &[(usize, usize, W)]) -> Vec<usize> {
-    // Nodes 0..n, then one per contracted cycle, with their in-edges and chosen in-edge
-    let mut incoming: Vec<Vec<(usize, W)>> = vec![Vec::new(); n];
-    for (i, &(u, v, w)) in edges.iter().enumerate() {
-        if u != v {
-            incoming[v].push((i, w));
+    if let Some(mut heaps) = Heaps::new(n, edges) {
+        if let Some(chosen) = contract_rounds(n, edges, &mut heaps) {
+            return chosen;
         }
     }
-    let mut best: Vec<Option<(usize, W)>> = incoming.iter().map(|list| heaviest(list)).collect();
+    contract_rounds(n, edges, &mut Lists::new(n, edges)).unwrap_or_default()
+}
+
+/// The rounds of `max_branching()` on the in-edges `lists`, or None where those can't keep
+/// the weights exactly.
+fn contract_rounds(
+    n: usize,
+    edges: &[(usize, usize, W)],
+    lists: &mut impl InEdges,
+) -> Option<Vec<usize>> {
+    // Nodes 0..n, then one per contracted cycle, with their chosen in-edges
+    let mut best: Vec<Option<(usize, W)>> =
+        (0..n).map(|v| lists.heaviest_in(v, &|_| false)).collect();
     let mut contracted = vec![false; n];
     // Per cycle: its members with their chosen edges, its lightest chosen edge, and the set
     // roots it joined. The sets of original nodes are joined by size, so that undoing the
@@ -223,21 +443,10 @@ pub(crate) fn max_branching(n: usize, edges: &[(usize, usize, W)]) -> Vec<usize>
             label[base] = c;
 
             // In-edges from outside the cycle, reweighted as Karp's contraction does
-            let mut lists = Vec::with_capacity(ms.len());
-            for &(y, _, w_y) in &ms {
-                let mut list = std::mem::take(&mut incoming[y]);
-                list.retain_mut(|(e, w)| {
-                    let inside = root_of(&parent, edges[*e].0) == base;
-                    if !inside {
-                        *w = w.shift(w_y, low.2);
-                    }
-                    !inside
-                });
-                lists.push(list);
-            }
-            let merged: Vec<(usize, W)> = lists.into_iter().kmerge_by(|a, b| a.0 < b.0).collect();
-            best.push(heaviest(&merged));
-            incoming.push(merged);
+            let inside = |e: usize| root_of(&parent, edges[e].0) == base;
+            let weights: Vec<(usize, W)> = ms.iter().map(|&(y, _, w)| (y, w)).collect();
+            lists.contract(&weights, low.2, &inside)?;
+            best.push(lists.heaviest_in(c, &inside));
             contracted.push(false);
             dead.push(false);
             visit.push(0);
@@ -280,7 +489,7 @@ pub(crate) fn max_branching(n: usize, edges: &[(usize, usize, W)]) -> Vec<usize>
         }
     }
     chosen.sort_unstable();
-    chosen
+    Some(chosen)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1601,7 +1810,54 @@ mod tests {
                 let mut expected = reference(n, &edges);
                 expected.sort_unstable();
                 assert_eq!(max_branching(n, &edges), expected, "n {n}");
+                let heaps =
+                    Heaps::new(n, &edges).and_then(|mut h| contract_rounds(n, &edges, &mut h));
+                assert_eq!(heaps, Some(expected), "n {n}");
             }
         }
+    }
+
+    #[test]
+    fn heaps_choose_as_lists_do() {
+        let mut rng = ChaCha8Rng::seed_from_u64(5);
+        for round in 0..3000 {
+            let n = rng.gen_range(1..30);
+            let m = rng.gen_range(0..90);
+            let top = [3, 6, 1000][round % 3];
+            let edges: Vec<(usize, usize, W)> = (0..m)
+                .map(|_| {
+                    let w = rng.gen_range(-top..top + 4) as f64;
+                    let f = (rng.gen_range(0..6) == 0) as i64;
+                    let k = (round % 2) as i64;
+                    (rng.gen_range(0..n), rng.gen_range(0..n), W { f, k, w })
+                })
+                .collect();
+            let lists = contract_rounds(n, &edges, &mut Lists::new(n, &edges));
+            let heaps = Heaps::new(n, &edges).and_then(|mut h| contract_rounds(n, &edges, &mut h));
+            assert!(heaps.is_some(), "round {round}");
+            assert_eq!(heaps, lists, "round {round}");
+        }
+    }
+
+    #[test]
+    fn heaps_hand_over_to_lists_near_2_to_the_53() {
+        // A 3-cycle of large weights entered by a small edge: reweighting it would pass 2^53
+        let big = (1i64 << 52) as f64;
+        let w = |w: f64| W { f: 0, k: 1, w };
+        let edges = vec![
+            (0, 1, w(big)),
+            (1, 2, w(big)),
+            (2, 0, w(-big)),
+            (3, 0, w(-big)),
+            (0, 3, w(1.0)),
+        ];
+        let heaps = Heaps::new(4, &edges).and_then(|mut h| contract_rounds(4, &edges, &mut h));
+        assert_eq!(heaps, None);
+        let mut expected = reference(4, &edges);
+        expected.sort_unstable();
+        assert_eq!(max_branching(4, &edges), expected);
+        // Non-integer weights go to the lists from the start
+        assert!(Heaps::new(2, &[(0, 1, w(0.5))]).is_none());
+        assert!(Heaps::new(2, &[(0, 1, w(f64::INFINITY))]).is_none());
     }
 }
