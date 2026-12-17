@@ -1691,65 +1691,277 @@ pub fn feedback_edge_set(graph: &Graph, weighted: bool) -> PyResult<Vec<u64>> {
     Ok(out)
 }
 
-/// A directed cycle among the live edges, as edge indices, or `None` if there is none.
-fn live_cycle(
-    n: usize,
-    adj: &[Vec<usize>],
-    edges: &[(u64, usize, usize, f64)],
-    live: &[bool],
-) -> Option<Vec<usize>> {
-    // 0 = unvisited, 1 = on the DFS stack, 2 = finished
-    let mut state = vec![0u8; n];
-    let mut via = vec![usize::MAX; n];
-    for root in 0..n {
-        if state[root] != 0 {
-            continue;
+/// A depth-first search for cycles among the live edges that picks up where it stopped. A
+/// search from scratch would repeat the old one step for step until it reached the first edge
+/// that has died since, so after edges die the search goes back to just before that edge
+/// (`rewind`) instead of starting over. The cycles found are those a search from scratch would
+/// find each time.
+struct CycleSearch {
+    /// 0 = unvisited, 1 = on the stack, 2 = finished
+    state: Vec<u8>,
+    via: Vec<usize>,
+    /// position of each visited node in `visited`, and of each node on the stack in `stack`
+    seen_at: Vec<usize>,
+    depth: Vec<usize>,
+    visited: Vec<usize>,
+    stack: Vec<(usize, usize)>,
+    root: usize,
+}
+
+impl CycleSearch {
+    fn new(n: usize) -> Self {
+        CycleSearch {
+            state: vec![0; n],
+            via: vec![usize::MAX; n],
+            seen_at: vec![0; n],
+            depth: vec![0; n],
+            visited: Vec::new(),
+            stack: Vec::new(),
+            root: 0,
         }
-        state[root] = 1;
-        let mut stack = vec![(root, 0usize)];
-        while let Some(&mut (v, ref mut i)) = stack.last_mut() {
-            if *i == adj[v].len() {
-                state[v] = 2;
-                stack.pop();
-                continue;
-            }
-            let e = adj[v][*i];
-            *i += 1;
-            if !live[e] {
-                continue;
-            }
-            let w = edges[e].2;
-            match state[w] {
-                0 => {
-                    state[w] = 1;
-                    via[w] = e;
-                    stack.push((w, 0));
+    }
+
+    fn visit(&mut self, v: usize, edge: usize, i: usize) {
+        self.state[v] = 1;
+        self.via[v] = edge;
+        self.seen_at[v] = self.visited.len();
+        self.visited.push(v);
+        self.depth[v] = self.stack.len();
+        self.stack.push((v, i));
+    }
+
+    /// The next directed cycle among the live edges, as edge indices (the closing edge first,
+    /// then back along the stack), or `None` if there is none.
+    fn next(
+        &mut self,
+        adj: &[Vec<usize>],
+        edges: &[(u64, usize, usize, f64)],
+        live: &[bool],
+    ) -> Option<Vec<usize>> {
+        let n = self.state.len();
+        loop {
+            if self.stack.is_empty() {
+                while self.root < n && self.state[self.root] != 0 {
+                    self.root += 1;
                 }
-                1 => {
-                    let mut cycle = vec![e];
-                    let mut x = v;
-                    while x != w {
-                        cycle.push(via[x]);
-                        x = edges[via[x]].1;
+                if self.root == n {
+                    return None;
+                }
+                self.visit(self.root, usize::MAX, 0);
+            }
+            while let Some(&mut (v, ref mut i)) = self.stack.last_mut() {
+                if *i == adj[v].len() {
+                    self.state[v] = 2;
+                    self.stack.pop();
+                    continue;
+                }
+                let e = adj[v][*i];
+                *i += 1;
+                if !live[e] {
+                    continue;
+                }
+                let w = edges[e].2;
+                match self.state[w] {
+                    0 => self.visit(w, e, 0),
+                    1 => {
+                        let mut cycle = vec![e];
+                        let mut x = v;
+                        while x != w {
+                            cycle.push(self.via[x]);
+                            x = edges[self.via[x]].1;
+                        }
+                        return Some(cycle);
                     }
-                    return Some(cycle);
+                    _ => {}
                 }
-                _ => {}
             }
         }
     }
-    None
+
+    /// Go back to just before the shallowest dead tree edge of the last cycle (whose top node
+    /// is `top`), forgetting every node visited from there on. With none, the search goes on
+    /// after the closing edge, already passed.
+    fn rewind(&mut self, top: usize, live: &[bool]) {
+        let Some(cut) =
+            (self.depth[top] + 1..self.stack.len()).find(|&d| !live[self.via[self.stack[d].0]])
+        else {
+            return;
+        };
+        let from = self.seen_at[self.stack[cut].0];
+        for &u in &self.visited[from..] {
+            self.state[u] = 0;
+        }
+        self.visited.truncate(from);
+        self.stack.truncate(cut);
+    }
+}
+
+const NO_NODE: usize = usize::MAX;
+
+/// A topological order of a DAG under edge insertions, as labels along a linked list (with
+/// sentinels `n` and `n + 1` at the ends). Inserting `s -> t` against the order searches from
+/// both ends at once, forward from `t` and backward from `s` over the nodes ordered between,
+/// one node per side in turn: the two meeting means `t` reaches `s`, and one side running out
+/// means it doesn't, and only that side's nodes move, past `s` or before `t` (the two-way
+/// search of Haeupler et al., 2012). Labels have gaps; when one closes, the nodes after it are
+/// spread out again over the shortest run that leaves room (Dietz and Sleator, 1987).
+struct TopoOrder {
+    label: Vec<u64>,
+    prev: Vec<usize>,
+    next: Vec<usize>,
+    ahead: Vec<usize>,
+    behind: Vec<usize>,
+    stamp: usize,
+}
+
+impl TopoOrder {
+    fn new(order: &[usize]) -> Self {
+        let n = order.len();
+        let (head, tail) = (n, n + 1);
+        let mut chain = vec![head];
+        chain.extend_from_slice(order);
+        chain.push(tail);
+        let mut t = TopoOrder {
+            label: vec![0; n + 2],
+            prev: vec![NO_NODE; n + 2],
+            next: vec![NO_NODE; n + 2],
+            ahead: vec![0; n],
+            behind: vec![0; n],
+            stamp: 0,
+        };
+        for (i, pair) in chain.windows(2).enumerate() {
+            t.next[pair[0]] = pair[1];
+            t.prev[pair[1]] = pair[0];
+            t.label[pair[1]] = (i as u64 + 1) << 32;
+        }
+        t.label[tail] = u64::MAX;
+        t
+    }
+
+    fn unlink(&mut self, v: usize) {
+        let (p, q) = (self.prev[v], self.next[v]);
+        self.next[p] = q;
+        self.prev[q] = p;
+    }
+
+    /// Link the unlinked node `v` right after `x`.
+    fn insert_after(&mut self, x: usize, v: usize) {
+        loop {
+            let q = self.next[x];
+            let room = self.label[q] - self.label[x];
+            if room >= 2 {
+                self.label[v] = self.label[x] + (room / 2).min(1 << 32);
+                self.prev[v] = x;
+                self.next[v] = q;
+                self.next[x] = v;
+                self.prev[q] = v;
+                return;
+            }
+            // The first j nodes after x whose labels span more than j^2 are spread evenly
+            let mut y = q;
+            let mut j: u128 = 1;
+            while ((self.label[y] - self.label[x]) as u128) <= j * j {
+                y = self.next[y];
+                j += 1;
+            }
+            let step = (self.label[y] - self.label[x]) / j as u64;
+            let mut z = q;
+            let mut at = self.label[x];
+            while z != y {
+                at += step;
+                self.label[z] = at;
+                z = self.next[z];
+            }
+        }
+    }
+
+    /// Insert `s -> t` among the live edges (`adj` out, `radj` in) unless it closes a cycle,
+    /// reordering as needed; `true` if it closes one.
+    fn closes_cycle(
+        &mut self,
+        (s, t): (usize, usize),
+        adj: &[Vec<usize>],
+        radj: &[Vec<usize>],
+        edges: &[(u64, usize, usize, f64)],
+        live: &[bool],
+    ) -> bool {
+        if s == t {
+            return true;
+        }
+        let (low, high) = (self.label[t], self.label[s]);
+        if high < low {
+            return false;
+        }
+        self.stamp += 1;
+        let stamp = self.stamp;
+        let mut forward = vec![t];
+        let mut backward = vec![s];
+        self.ahead[t] = stamp;
+        self.behind[s] = stamp;
+        let (mut fi, mut bi) = (0, 0);
+        let (mut moving, after) = loop {
+            let Some(&v) = forward.get(fi) else {
+                break (forward, true);
+            };
+            fi += 1;
+            for &f in &adj[v] {
+                let w = edges[f].2;
+                if !live[f] || self.ahead[w] == stamp {
+                    continue;
+                }
+                if self.behind[w] == stamp {
+                    return true;
+                }
+                if self.label[w] < high {
+                    self.ahead[w] = stamp;
+                    forward.push(w);
+                }
+            }
+            let Some(&v) = backward.get(bi) else {
+                break (backward, false);
+            };
+            bi += 1;
+            for &f in &radj[v] {
+                let w = edges[f].1;
+                if !live[f] || self.behind[w] == stamp {
+                    continue;
+                }
+                if self.ahead[w] == stamp {
+                    return true;
+                }
+                if self.label[w] > low {
+                    self.behind[w] = stamp;
+                    backward.push(w);
+                }
+            }
+        };
+        // Everything t reaches goes right after s, or everything reaching s right before t,
+        // in its old order
+        moving.sort_unstable_by_key(|&v| self.label[v]);
+        for &v in &moving {
+            self.unlink(v);
+        }
+        let mut at = if after { s } else { self.prev[t] };
+        for v in moving {
+            self.insert_after(at, v);
+            at = v;
+        }
+        false
+    }
 }
 
 fn directed_feedback(n: usize, edges: &[(u64, usize, usize, f64)]) -> Vec<u64> {
     let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut radj: Vec<Vec<usize>> = vec![Vec::new(); n];
     for (i, e) in edges.iter().enumerate() {
         adj[e.1].push(i);
+        radj[e.2].push(i);
     }
     let mut live = vec![true; edges.len()];
     let mut residual: Vec<f64> = edges.iter().map(|e| e.3).collect();
     let mut removed = Vec::new();
-    while let Some(cycle) = live_cycle(n, &adj, edges, &live) {
+    let mut search = CycleSearch::new(n);
+    while let Some(cycle) = search.next(&adj, edges, &live) {
         let low = cycle
             .iter()
             .map(|&e| residual[e])
@@ -1761,33 +1973,125 @@ fn directed_feedback(n: usize, edges: &[(u64, usize, usize, f64)]) -> Vec<u64> {
                 removed.push(e);
             }
         }
+        search.rewind(edges[cycle[0]].2, &live);
     }
-    // Put edges back, heaviest first, where the target can't already reach the source.
+    // Put edges back, heaviest first, where the target can't already reach the source. The
+    // live edges form a DAG throughout, kept in a `TopoOrder` that starts from Kahn's algorithm.
     removed.sort_by(|&a, &b| edges[b].3.total_cmp(&edges[a].3).then(a.cmp(&b)));
-    let mut seen = vec![usize::MAX; n];
-    let mut kept = Vec::new();
-    let mut queue = VecDeque::new();
-    for (round, &e) in removed.iter().enumerate() {
-        let (s, t) = (edges[e].1, edges[e].2);
-        let mut closes = s == t;
-        queue.clear();
-        queue.push_back(t);
-        seen[t] = round;
-        while let (false, Some(v)) = (closes, queue.pop_front()) {
-            for &f in &adj[v] {
-                let w = edges[f].2;
-                if live[f] && seen[w] != round {
-                    seen[w] = round;
-                    closes |= w == s;
-                    queue.push_back(w);
+    let mut indegree = vec![0usize; n];
+    for (f, e) in edges.iter().enumerate() {
+        if live[f] {
+            indegree[e.2] += 1;
+        }
+    }
+    let mut order = Vec::with_capacity(n);
+    let mut ready: Vec<usize> = (0..n).filter(|&v| indegree[v] == 0).collect();
+    while let Some(v) = ready.pop() {
+        order.push(v);
+        for &f in &adj[v] {
+            let w = edges[f].2;
+            if live[f] {
+                indegree[w] -= 1;
+                if indegree[w] == 0 {
+                    ready.push(w);
                 }
             }
         }
-        if closes {
+    }
+    let mut topo = TopoOrder::new(&order);
+    let mut kept = Vec::new();
+    for &e in &removed {
+        let ends = (edges[e].1, edges[e].2);
+        if topo.closes_cycle(ends, &adj, &radj, edges, &live) {
             kept.push(edges[e].0);
         } else {
             live[e] = true;
         }
     }
     kept
+}
+
+#[cfg(test)]
+mod feedback_tests {
+    use super::*;
+
+    /// The search before `CycleSearch` and `closes_cycle`: a fresh DFS per cycle, a BFS per
+    /// edge put back.
+    fn rescanning(n: usize, edges: &[(u64, usize, usize, f64)]) -> Vec<u64> {
+        let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+        for (i, e) in edges.iter().enumerate() {
+            adj[e.1].push(i);
+        }
+        let mut live = vec![true; edges.len()];
+        let mut residual: Vec<f64> = edges.iter().map(|e| e.3).collect();
+        let mut removed = Vec::new();
+        while let Some(cycle) = CycleSearch::new(n).next(&adj, edges, &live) {
+            let low = cycle
+                .iter()
+                .map(|&e| residual[e])
+                .fold(f64::INFINITY, f64::min);
+            for &e in &cycle {
+                residual[e] -= low;
+                if residual[e] <= 0.0 {
+                    live[e] = false;
+                    removed.push(e);
+                }
+            }
+        }
+        removed.sort_by(|&a, &b| edges[b].3.total_cmp(&edges[a].3).then(a.cmp(&b)));
+        let mut kept = Vec::new();
+        for &e in &removed {
+            let (s, t) = (edges[e].1, edges[e].2);
+            let mut seen = vec![false; n];
+            let mut queue = VecDeque::from([t]);
+            seen[t] = true;
+            let mut closes = s == t;
+            while let (false, Some(v)) = (closes, queue.pop_front()) {
+                for &f in &adj[v] {
+                    let w = edges[f].2;
+                    if live[f] && !seen[w] {
+                        seen[w] = true;
+                        closes |= w == s;
+                        queue.push_back(w);
+                    }
+                }
+            }
+            if closes {
+                kept.push(edges[e].0);
+            } else {
+                live[e] = true;
+            }
+        }
+        kept
+    }
+
+    #[test]
+    fn resumed_search_matches_rescanning() {
+        let mut state = 7u64;
+        let mut rand = |k: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % k as u64) as usize
+        };
+        for case in 0..20_000 {
+            let n = 1 + rand(14);
+            let m = rand(4 * n + 1);
+            let edges: Vec<(u64, usize, usize, f64)> = (0..m)
+                .map(|i| {
+                    let w = match case % 3 {
+                        0 => 1.0,
+                        1 => (1 + rand(4)) as f64,
+                        _ => rand(1000) as f64 / 7.0,
+                    };
+                    (i as u64, rand(n), rand(n), w)
+                })
+                .collect();
+            assert_eq!(
+                directed_feedback(n, &edges),
+                rescanning(n, &edges),
+                "case {case}"
+            );
+        }
+    }
 }
