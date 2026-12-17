@@ -8,6 +8,7 @@ call that takes under 5 ms on the larger graph passes outright: a quadratic meth
 fast at 16,000 nodes, and at that scale timer noise would dominate the ratio.
 """
 
+import functools
 import itertools
 import random
 import time
@@ -64,6 +65,12 @@ def weighted_dominating_set(g, n):
 
 def directed(n):
     return sparse(n, directed=True)
+
+
+@functools.cache
+def twin(n):
+    """A second copy of `sparse(n)`, built once, to match against."""
+    return sparse(n)
 
 
 def torus(n):
@@ -158,6 +165,15 @@ GROWTH = {
         sparse,
         lambda g, n: g.contract_nodes_multi([str(i) for i in range(0, n, 4)]),
     ),
+    # one blossom stage per matched pair
+    "minimum_edge_cover": (sparse, lambda g, n: g.minimum_edge_cover()),
+    "maximum_weight_matching": (sparse, lambda g, n: g.maximum_weight_matching()),
+    "is_cograph": (sparse, lambda g, n: g.is_cograph()),
+    # the VF2++ matching order, kept in ordered sets
+    "is_isomorphic": (sparse, lambda g, n: g.is_isomorphic(twin(n))),
+    "find_isomorphism": (sparse, lambda g, n: g.find_isomorphism(twin(n))),
+    # one resumed DFS for the cycles, an incremental topological order for the put-back
+    "minimum_feedback_edge_set": (directed, lambda g, n: g.minimum_feedback_edge_set()),
 }
 
 
@@ -610,3 +626,84 @@ def test_contract_nodes_multi_matches_one_at_a_time(seed):
             gone = set(nodes[1:])
             kept = [v for v in g.get_node_creation_order() if v not in gone]
             assert h.get_node_creation_order() == kept
+
+
+def weighted_pairs(seed, n):
+    """Random weighted edges on n nodes, with ties, parallel edges and self-loops."""
+    rng = random.Random(seed)
+    pairs = [(rng.randrange(n), rng.randrange(n)) for _ in range(3 * n)]
+    weights = [float(rng.randrange(1, 6)) for _ in pairs]
+    return pairs, weights
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_matchings_have_the_networkx_weight(seed):
+    n = 30 + 10 * seed
+    pairs, weights = weighted_pairs(seed, n)
+    g = ec.Graph(
+        weighted=True,
+        edges_df=pl.DataFrame(
+            {"from": [a for a, _ in pairs], "to": [b for _, b in pairs], "weight": weights}
+        ),
+    )
+    rows = g.get_edge_df().select("id", "source", "target", "weight").rows()
+    ends = {e: (u, v, w) for e, u, v, w in rows}
+    # parallel edges: the heaviest copy for the maximum matchings, the lightest for the minimum
+    G, H = nx.Graph(), nx.Graph()
+    G.add_nodes_from(g.get_node_ids(limit=None))
+    for u, v, w in ends.values():
+        if u != v and (not G.has_edge(u, v) or G[u][v]["weight"] < w):
+            G.add_edge(u, v, weight=w)
+        if u != v and (not H.has_edge(u, v) or H[u][v]["weight"] > w):
+            H.add_edge(u, v, weight=w)
+
+    def check(edges):
+        nodes = [v for e in edges for v in ends[e][:2]]
+        assert len(nodes) == len(set(nodes))
+        return len(edges), sum(ends[e][2] for e in edges)
+
+    count, weight = check(g.maximum_weight_matching())
+    assert weight == sum(G[u][v]["weight"] for u, v in nx.max_weight_matching(G))
+    count, weight = check(g.maximum_weight_matching(maxcardinality=True))
+    best = nx.max_weight_matching(G, maxcardinality=True)
+    assert (count, weight) == (len(best), sum(G[u][v]["weight"] for u, v in best))
+    count, weight = check(g.minimum_weight_matching())
+    best = nx.min_weight_matching(H)
+    assert (count, weight) == (len(best), sum(H[u][v]["weight"] for u, v in best))
+    G.remove_nodes_from(list(nx.isolates(G)))
+    unweighted = from_pairs(list(G.edges()))
+    cover = unweighted.minimum_edge_cover()
+    covered = {v for e in cover for v in unweighted.get_node_ids_by_edge_id(e)}
+    assert covered == set(unweighted.get_node_ids(limit=None))
+    # Gallai: a minimum edge cover has one edge per node left over by a maximum matching
+    assert len(cover) == len(G) - len(nx.max_weight_matching(G, maxcardinality=True))
+
+
+def cotree_edges(rng, nodes):
+    """The edges of a random cograph on `nodes`: split, recurse, and join the halves or not."""
+    if len(nodes) < 2:
+        return []
+    k = rng.randrange(1, len(nodes))
+    left, right = nodes[:k], nodes[k:]
+    edges = cotree_edges(rng, left) + cotree_edges(rng, right)
+    if rng.random() < 0.5:
+        edges += [(a, b) for a in left for b in right]
+    return edges
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_is_cograph_has_no_prime_module(seed):
+    rng = random.Random(seed)
+    nodes = [str(v) for v in range(rng.randrange(2, 40))]
+    rng.shuffle(nodes)
+    edges = cotree_edges(rng, nodes)
+    # a few random changes usually make a prime module
+    for _ in range(rng.randrange(3)):
+        edges.append(tuple(rng.sample(nodes, 2)))
+    g = ec.Graph()
+    for v in nodes:
+        g.add_node(v)
+    for a, b in edges:
+        g.add_edge(a, b)
+    kinds = g.modular_decomposition().get_node_df()["type"].to_list()
+    assert g.is_cograph() == ("prime" not in kinds)
