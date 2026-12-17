@@ -5435,7 +5435,7 @@ class Graph:
         src_label = tgt_label = None
         if self._recording_depth == 0:
             try:
-                src_id, tgt_id = self._graph.get_node_ids_by_edge_id(edge_id)
+                src_id, tgt_id = self.get_node_ids_by_edge_id(edge_id)
                 src_obj = self.get_node(src_id)
                 tgt_obj = self.get_node(tgt_id)
                 src_label = str(src_obj.label) if src_obj and src_obj.label else str(src_id)
@@ -5553,12 +5553,8 @@ class Graph:
                 obj = self.get_node(nid)
                 removed_labels.append(str(obj.label) if obj and obj.label else str(nid))
 
-        # Delete each selected node (Rust handles incident edges)
-        for node_id in selected:
-            try:
-                self._graph.delete_node(node_id)
-            except Exception:
-                pass  # Node might already be deleted
+        # Rust removes the incident edges too
+        self._graph.delete_nodes(selected)
 
         if self._recording_depth == 0 and removed_labels:
             n = len(removed_labels)
@@ -5665,7 +5661,7 @@ class Graph:
         if self._recording_depth == 0:
             for eid in selected:
                 try:
-                    src_id, tgt_id = self._graph.get_node_ids_by_edge_id(eid)
+                    src_id, tgt_id = self.get_node_ids_by_edge_id(eid)
                     src_obj = self.get_node(src_id)
                     tgt_obj = self.get_node(tgt_id)
                     s = str(src_obj.label) if src_obj and src_obj.label else str(src_id)
@@ -5674,9 +5670,7 @@ class Graph:
                 except Exception:
                     pass
 
-        with self._no_recording():
-            for edge_id in selected:
-                self.delete_edge_by_id(edge_id)
+        self._graph.delete_edges_by_ids(selected)
 
         if self._recording_depth == 0 and removed_edges:
             n = len(removed_edges)
@@ -47003,8 +46997,9 @@ class Graph:
         ---------------
         A single maximum cardinality search per component: each newly numbered node with its
         numbered neighbors is a clique, and a clique is reported when the next one stops
-        containing it. $O(V + E)$ besides the set operations. Matches NetworkX's
-        `chordal_graph_cliques`.
+        containing it. The unnumbered nodes are kept in ordered buckets by how many numbered
+        neighbors they have, so the search takes $O((V + E) \log V)$ time besides the set
+        operations. Matches NetworkX's `chordal_graph_cliques`.
 
         See Also
         --------
