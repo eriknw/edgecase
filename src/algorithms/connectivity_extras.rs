@@ -255,43 +255,451 @@ pub fn dominators(graph: &Graph, start: u64) -> PyResult<(Vec<(u64, u64)>, Vec<(
 // k-edge-connectivity
 // ---------------------------------------------------------------------------------------------
 
-/// Gomory-Hu tree (Gusfield) of the unit-capacity undirected multigraph on `nodes` (indices into
-/// `adj`, where parallel edges repeat): `(node, parent, cut value)` for every node but the first.
-fn unit_gomory_hu(nodes: &[usize], adj: &[Vec<usize>]) -> Vec<(usize, usize, i64)> {
-    let k = nodes.len();
-    let pos: FxHashMap<usize, usize> = nodes.iter().enumerate().map(|(i, &v)| (v, i)).collect();
-    let mut parent = vec![0usize; k];
-    let mut fl = vec![0i64; k];
-    for s in 1..k {
-        let t = parent[s];
-        let mut net = Dinic::new(k);
-        for (i, &u) in nodes.iter().enumerate() {
-            for &w in &adj[u] {
-                if let Some(&j) = pos.get(&w) {
-                    if i < j {
-                        net.add(i, j, 1, 1);
-                    }
+/// The classes of nodes with pairwise local edge connectivity at least `k`, found the way
+/// Gomory and Hu build their tree, but only as far as `k`. A test between two nodes of the same
+/// part either finds `k` edge-disjoint paths and merges them, or a minimum cut of fewer than `k`
+/// edges, which splits the part in two: each half keeps a dummy node standing for the other,
+/// with the cut edges, and connectivity between the nodes of a half is unchanged (Gomory and
+/// Hu's lemma). A dummy has fewer than `k` edges, so searches through it stay cheap.
+///
+/// Augmenting paths are found by two searches, out of the source and into the sink, taking one
+/// arc each in turn: a short path is found in about the time it takes to search near its ends,
+/// and when there is no path, the search that runs out first has explored the smaller side of
+/// the cut, which is the one split off. Tests run on the edges first (each is tested at most
+/// once: a merge or a split removes it), then on the nodes of a part that are joined only
+/// through dummies.
+struct CutTree {
+    k: i64,
+    /// Endpoints of each edge; arc `2 * e + i` runs from `ends[e][i]` to `ends[e][1 - i]`
+    ends: Vec<[usize; 2]>,
+    weight: Vec<i64>,
+    /// Residual capacity of each arc
+    cap: Vec<i64>,
+    /// Arcs out of each node, and the place of each arc in its list
+    adj: Vec<Vec<usize>>,
+    place: Vec<usize>,
+    real: Vec<bool>,
+    /// Union-find over the nodes: a merged node points at the node it was merged into
+    merged_into: Vec<usize>,
+    part: Vec<usize>,
+    parts: usize,
+    // Search scratch: a stamp per search, and per direction, the stamp and arc each node was
+    // reached by
+    stamp: usize,
+    seen: [Vec<usize>; 2],
+    via: [Vec<usize>; 2],
+    queue: [Vec<usize>; 2],
+    /// Edges whose capacities the current test changed
+    touched: Vec<usize>,
+}
+
+/// How a test between two nodes ended
+enum Test {
+    Merged,
+    /// Split off the nodes of the smaller side, now part `.1`
+    Split(Vec<usize>, usize),
+}
+
+impl CutTree {
+    fn new(n: usize, edges: &[(usize, usize, i64)], k: i64) -> Self {
+        let mut tree = CutTree {
+            k,
+            ends: Vec::new(),
+            weight: Vec::new(),
+            cap: Vec::new(),
+            adj: Vec::new(),
+            place: Vec::new(),
+            real: Vec::new(),
+            merged_into: Vec::new(),
+            part: Vec::new(),
+            parts: 1,
+            stamp: 0,
+            seen: [Vec::new(), Vec::new()],
+            via: [Vec::new(), Vec::new()],
+            queue: [Vec::new(), Vec::new()],
+            touched: Vec::new(),
+        };
+        for _ in 0..n {
+            tree.add_node(true, 0);
+        }
+        for &(a, b, c) in edges {
+            tree.add_edge(a, b, c);
+        }
+        tree
+    }
+
+    fn add_node(&mut self, real: bool, part: usize) -> usize {
+        let v = self.adj.len();
+        self.adj.push(Vec::new());
+        self.real.push(real);
+        self.merged_into.push(v);
+        self.part.push(part);
+        for side in 0..2 {
+            self.seen[side].push(0);
+            self.via[side].push(usize::MAX);
+        }
+        v
+    }
+
+    fn add_edge(&mut self, a: usize, b: usize, c: i64) {
+        let e = self.ends.len();
+        self.ends.push([a, b]);
+        self.weight.push(c);
+        self.cap.extend([c, c]);
+        self.place.extend([0, 0]);
+        self.attach(2 * e, a);
+        self.attach(2 * e + 1, b);
+    }
+
+    fn head(&self, arc: usize) -> usize {
+        self.ends[arc / 2][1 - arc % 2]
+    }
+
+    /// Makes `v` the tail of `arc` and adds the arc to its list
+    fn attach(&mut self, arc: usize, v: usize) {
+        self.ends[arc / 2][arc % 2] = v;
+        self.place[arc] = self.adj[v].len();
+        self.adj[v].push(arc);
+    }
+
+    /// Takes `arc` out of its tail's list
+    fn detach(&mut self, arc: usize) {
+        let v = self.ends[arc / 2][arc % 2];
+        let i = self.place[arc];
+        self.adj[v].swap_remove(i);
+        if let Some(&moved) = self.adj[v].get(i) {
+            self.place[moved] = i;
+        }
+    }
+
+    fn alive(&self, v: usize) -> bool {
+        self.real[v] && self.merged_into[v] == v
+    }
+
+    /// Pushes flow along one path from `s` to `t` and returns the amount, or returns the nodes
+    /// reached by a search that ran out (`s`'s side if the first, `t`'s if the second).
+    fn augment(&mut self, s: usize, t: usize) -> Result<i64, Vec<usize>> {
+        self.stamp += 1;
+        let stamp = self.stamp;
+        for (side, v) in [(0, s), (1, t)] {
+            self.queue[side].clear();
+            self.queue[side].push(v);
+            self.seen[side][v] = stamp;
+            self.via[side][v] = usize::MAX;
+        }
+        let (mut next, mut arc_at) = ([0usize; 2], [0usize; 2]);
+        let mut side = 0;
+        loop {
+            let Some(&v) = self.queue[side].get(next[side]) else {
+                return Err(std::mem::take(&mut self.queue[side]));
+            };
+            let Some(&a) = self.adj[v].get(arc_at[side]) else {
+                next[side] += 1;
+                arc_at[side] = 0;
+                continue;
+            };
+            arc_at[side] += 1;
+            // Out of `s` along arcs with room; into `t` along arcs whose reverse has room
+            if self.cap[a ^ side] > 0 {
+                let w = self.head(a);
+                if self.seen[1 - side][w] == stamp {
+                    let (from, to, arc) = if side == 0 { (v, w, a) } else { (w, v, a ^ 1) };
+                    return Ok(self.push_flow(s, t, from, to, arc));
+                }
+                if self.seen[side][w] != stamp {
+                    self.seen[side][w] = stamp;
+                    self.via[side][w] = a;
+                    self.queue[side].push(w);
+                }
+            }
+            side = 1 - side;
+        }
+    }
+
+    /// Pushes flow along `s` ... `from`, `arc` to `to`, ... `t`, with the two halves taken from
+    /// the searches' `via` arcs.
+    fn push_flow(&mut self, s: usize, t: usize, from: usize, to: usize, arc: usize) -> i64 {
+        let mut path = vec![arc];
+        let mut v = from;
+        while v != s {
+            let a = self.via[0][v];
+            path.push(a);
+            v = self.ends[a / 2][a % 2];
+        }
+        let mut v = to;
+        while v != t {
+            let a = self.via[1][v];
+            path.push(a ^ 1);
+            v = self.ends[a / 2][a % 2];
+        }
+        let amount = path.iter().map(|&a| self.cap[a]).min().unwrap_or(0);
+        for &a in &path {
+            self.cap[a] -= amount;
+            self.cap[a ^ 1] += amount;
+            self.touched.push(a / 2);
+        }
+        amount
+    }
+
+    fn test(&mut self, s: usize, t: usize) -> Test {
+        let mut flow = 0;
+        let closed = loop {
+            if flow >= self.k {
+                break None;
+            }
+            match self.augment(s, t) {
+                Ok(amount) => flow += amount,
+                Err(side) => break Some(side),
+            }
+        };
+        for e in std::mem::take(&mut self.touched) {
+            self.cap[2 * e] = self.weight[e];
+            self.cap[2 * e + 1] = self.weight[e];
+        }
+        match closed {
+            None => {
+                self.merge(s, t);
+                Test::Merged
+            }
+            Some(side) => {
+                let p = self.split(&side);
+                Test::Split(side, p)
+            }
+        }
+    }
+
+    /// Merges the node with fewer arcs into the other; the edges between them are dropped
+    fn merge(&mut self, a: usize, b: usize) {
+        let (keep, gone) = if self.adj[a].len() >= self.adj[b].len() {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        for arc in std::mem::take(&mut self.adj[gone]) {
+            if self.head(arc) == keep {
+                self.detach(arc ^ 1);
+            } else {
+                self.attach(arc, keep);
+            }
+        }
+        self.merged_into[gone] = keep;
+    }
+
+    /// Moves `side` to a new part; its cut edges now end at a dummy there, and a second dummy
+    /// takes its place in the old part. Returns the new part.
+    fn split(&mut self, side: &[usize]) -> usize {
+        let old = self.part[side[0]];
+        let new = self.parts;
+        self.parts += 1;
+        for &v in side {
+            self.part[v] = new;
+        }
+        let inside = self.add_node(false, new);
+        let outside = self.add_node(false, old);
+        for &v in side {
+            let mut i = 0;
+            while let Some(&a) = self.adj[v].get(i) {
+                i += 1;
+                let w = self.head(a);
+                if self.part[w] != new {
+                    self.detach(a ^ 1);
+                    self.attach(a ^ 1, inside);
+                    self.add_edge(outside, w, self.weight[a / 2]);
                 }
             }
         }
-        let value = net.max_flow(s, t);
-        let side = net.source_side(s);
-        fl[s] = value;
-        for i in 0..k {
-            if i != s && side[i] && parent[i] == t {
-                parent[i] = s;
+        new
+    }
+
+    /// The final node of every node `0..n`, one per class
+    fn classes(mut self, n: usize) -> Vec<usize> {
+        for e in 0..self.ends.len() {
+            let [a, b] = self.ends[e];
+            if a != b && self.alive(a) && self.alive(b) {
+                self.test(a, b);
             }
         }
-        if t != 0 && side[parent[t]] {
-            parent[s] = parent[t];
-            parent[t] = s;
-            fl[s] = fl[t];
-            fl[t] = value;
+        let mut lists: FxHashMap<usize, Vec<usize>> = FxHashMap::default();
+        for v in 0..self.adj.len() {
+            if self.alive(v) {
+                lists.entry(self.part[v]).or_default().push(v);
+            }
+        }
+        let mut todo: Vec<(usize, Vec<usize>)> = lists.into_iter().collect();
+        while let Some((p, mut list)) = todo.pop() {
+            let pick = |tree: &Self, list: &mut Vec<usize>| {
+                while let Some(v) = list.pop() {
+                    if tree.alive(v) && tree.part[v] == p {
+                        return Some(v);
+                    }
+                }
+                None
+            };
+            let (Some(s), Some(t)) = (pick(&self, &mut list), pick(&self, &mut list)) else {
+                continue;
+            };
+            match self.test(s, t) {
+                Test::Merged => list.push(if self.alive(s) { s } else { t }),
+                Test::Split(side, q) => {
+                    list.push(if self.part[s] == p { s } else { t });
+                    let moved = side.into_iter().filter(|&v| self.alive(v)).collect();
+                    todo.push((q, moved));
+                }
+            }
+            todo.push((p, list));
+        }
+        (0..n)
+            .map(|v| {
+                let mut r = v;
+                while self.merged_into[r] != r {
+                    r = self.merged_into[r];
+                }
+                r
+            })
+            .collect()
+    }
+}
+
+fn find_root(root: &mut [usize], mut x: usize) -> usize {
+    while root[x] != x {
+        root[x] = root[root[x]];
+        x = root[x];
+    }
+    x
+}
+
+/// Parallel edges summed into one, self-loops dropped, each as `(lower, higher, multiplicity)`.
+fn merge_parallel(mut edges: Vec<(usize, usize, i64)>) -> Vec<(usize, usize, i64)> {
+    edges.retain(|e| e.0 != e.1);
+    for e in edges.iter_mut() {
+        if e.0 > e.1 {
+            (e.0, e.1) = (e.1, e.0);
         }
     }
-    (1..k)
-        .map(|i| (nodes[i], nodes[parent[i]], fl[i]))
-        .collect()
+    edges.sort_unstable();
+    let mut out: Vec<(usize, usize, i64)> = Vec::with_capacity(edges.len());
+    for (a, b, c) in edges {
+        match out.last_mut() {
+            Some(last) if (last.0, last.1) == (a, b) => last.2 += c,
+            _ => out.push((a, b, c)),
+        }
+    }
+    out
+}
+
+/// Merges nodes of the multigraph on `0..n` (`edges` as `(a, b, multiplicity)`) that have local
+/// edge connectivity at least `k`, as far as rounds of maximum-adjacency orderings find them
+/// (Nagamochi and Ibaraki, 1992): when scanning `x` raises the number of edges from the scanned
+/// nodes to `y` to `k` or more, `x` and `y` are joined by that many edge-disjoint paths, and so
+/// are the last two nodes of the ordering if the last one has `k` or more edges. Merging such a
+/// pair leaves every other pair's connectivity at least `k` or below `k` as it was (a cut of fewer
+/// than `k` edges never separates the pair), so the classes are unchanged. Rounds go on until one
+/// merges fewer than an eighth of the nodes. Returns the merged node of each node, numbered from 0, their count and the
+/// merged multigraph.
+fn merge_k_connected(
+    n: usize,
+    mut edges: Vec<(usize, usize, i64)>,
+    k: i64,
+) -> (Vec<usize>, usize, Vec<(usize, usize, i64)>) {
+    let mut of: Vec<usize> = (0..n).collect();
+    let mut count = n;
+    while count > 1 {
+        let mut adj: Vec<Vec<(usize, i64)>> = vec![Vec::new(); count];
+        for &(a, b, c) in &edges {
+            adj[a].push((b, c));
+            adj[b].push((a, c));
+        }
+        let most = adj
+            .iter()
+            .map(|l| l.iter().map(|e| e.1).sum::<i64>())
+            .max()
+            .unwrap_or(0);
+        // Nodes waiting to be scanned, bucketed by their edges to the scanned ones; an entry is
+        // stale once the node is scanned or has moved to a higher bucket
+        let mut buckets: Vec<Vec<usize>> = vec![Vec::new(); most as usize + 1];
+        buckets[0] = (0..count).rev().collect();
+        let mut attached = vec![0i64; count];
+        let mut scanned = vec![false; count];
+        let mut root: Vec<usize> = (0..count).collect();
+        let (mut top, mut last, mut before_last) = (0usize, usize::MAX, usize::MAX);
+        loop {
+            let x = loop {
+                match buckets[top].pop() {
+                    Some(v) if !scanned[v] && attached[v] as usize == top => break Some(v),
+                    Some(_) => {}
+                    None if top == 0 => break None,
+                    None => top -= 1,
+                }
+            };
+            let Some(x) = x else { break };
+            scanned[x] = true;
+            (before_last, last) = (last, x);
+            for &(y, c) in &adj[x] {
+                if scanned[y] {
+                    continue;
+                }
+                attached[y] += c;
+                if attached[y] >= k {
+                    let (rx, ry) = (find_root(&mut root, x), find_root(&mut root, y));
+                    root[rx] = ry;
+                }
+                let at = attached[y] as usize;
+                buckets[at].push(y);
+                top = top.max(at);
+            }
+        }
+        if before_last != usize::MAX && attached[last] >= k {
+            let (rx, ry) = (
+                find_root(&mut root, before_last),
+                find_root(&mut root, last),
+            );
+            root[rx] = ry;
+        }
+        let mut number = vec![usize::MAX; count];
+        let mut merged = 0;
+        for v in 0..count {
+            let r = find_root(&mut root, v);
+            if number[r] == usize::MAX {
+                number[r] = merged;
+                merged += 1;
+            }
+            number[v] = number[r];
+        }
+        if merged == count {
+            break;
+        }
+        for o in of.iter_mut() {
+            *o = number[*o];
+        }
+        edges = merge_parallel(
+            edges
+                .into_iter()
+                .map(|(a, b, c)| (number[a], number[b], c))
+                .collect(),
+        );
+        // A round costs time linear in the multigraph, so stop once they stop shrinking it
+        let slow = count - merged < count / 8;
+        count = merged;
+        if slow {
+            break;
+        }
+    }
+    (of, count, edges)
+}
+
+/// Groups of the nodes `0..n` (with `edges` as `(a, b)`, parallel edges repeated) whose pairwise
+/// local edge connectivity is at least `k`: `merge_k_connected`, then a `CutTree` on what's left.
+fn components_at(n: usize, edges: &[(usize, usize)], k: i64) -> Vec<Vec<usize>> {
+    let edges = merge_parallel(edges.iter().map(|&(a, b)| (a, b, 1)).collect());
+    let (of, count, merged) = merge_k_connected(n, edges, k);
+    let class = CutTree::new(count, &merged, k).classes(count);
+    let mut groups: FxHashMap<usize, Vec<usize>> = FxHashMap::default();
+    for (v, &o) in of.iter().enumerate() {
+        groups.entry(class[o]).or_default().push(v);
+    }
+    let mut out: Vec<Vec<usize>> = groups.into_values().collect();
+    out.sort();
+    out
 }
 
 /// Undirected adjacency with parallel edges repeated and self-loops dropped.
@@ -305,44 +713,6 @@ fn multi_adjacency(graph: &Graph, idx: &FxHashMap<u64, usize>) -> Vec<Vec<usize>
         }
     }
     adj
-}
-
-/// Groups of `nodes` whose pairwise local edge connectivity (within the subgraph induced by
-/// `nodes`) is at least `k`.
-fn components_at(nodes: &[usize], adj: &[Vec<usize>], k: i64) -> Vec<Vec<usize>> {
-    let mut root: FxHashMap<usize, usize> = nodes.iter().map(|&v| (v, v)).collect();
-    fn find(root: &mut FxHashMap<usize, usize>, x: usize) -> usize {
-        let mut r = x;
-        while root[&r] != r {
-            r = root[&r];
-        }
-        let mut y = x;
-        while root[&y] != r {
-            let next = root[&y];
-            root.insert(y, r);
-            y = next;
-        }
-        r
-    }
-    for (a, b, w) in unit_gomory_hu(nodes, adj) {
-        if w >= k {
-            let (ra, rb) = (find(&mut root, a), find(&mut root, b));
-            if ra != rb {
-                root.insert(ra, rb);
-            }
-        }
-    }
-    let mut groups: FxHashMap<usize, Vec<usize>> = FxHashMap::default();
-    for &v in nodes {
-        let r = find(&mut root, v);
-        groups.entry(r).or_default().push(v);
-    }
-    let mut out: Vec<Vec<usize>> = groups.into_values().collect();
-    for g in out.iter_mut() {
-        g.sort_unstable();
-    }
-    out.sort();
-    out
 }
 
 /// The 2-edge-connected pieces of the subgraph induced by `nodes` (the connected components
@@ -428,9 +798,9 @@ fn two_edge_pieces(nodes: &[usize], adj: &[Vec<usize>]) -> Vec<Vec<usize>> {
 /// `components_at` for `k` >= 3, on each 2-edge-connected piece of `nodes` separately. A path
 /// between two nodes of a piece never leaves it (it would cross a bridge twice), so connectivity
 /// within a piece is the same as within `nodes`, and nodes of different pieces have at most 1.
-/// A piece that is k-edge-connected as a whole is a single class, found with one
-/// edge-connectivity computation instead of a Gomory-Hu tree. In a piece with fewer than two
-/// nodes of `k` or more edges, every node is a class of its own.
+/// A piece without parallel edges that is k-edge-connected as a whole is a single class, found
+/// with one edge-connectivity computation. In a piece with fewer than two nodes of `k` or more
+/// edges, every node is a class of its own.
 fn undirected_components_at(nodes: &[usize], adj: &[Vec<usize>], k: i64) -> Vec<Vec<usize>> {
     let mut out = Vec::new();
     for piece in two_edge_pieces(nodes, adj) {
@@ -450,9 +820,15 @@ fn undirected_components_at(nodes: &[usize], adj: &[Vec<usize>], k: i64) -> Vec<
             }
         }
         let k_usize = usize::try_from(k).unwrap_or(usize::MAX);
-        let lambda =
-            crate::graph::bridgeless_edge_connectivity(piece.len(), &edges, false, k_usize);
-        if lambda >= k_usize {
+        // Matula's method settles a simple piece quickly; with parallel edges it would take a
+        // flow per node, and `components_at` finds a single class about as fast
+        let mut pairs = edges.clone();
+        pairs.sort_unstable();
+        pairs.dedup();
+        if pairs.len() == edges.len()
+            && crate::graph::bridgeless_edge_connectivity(piece.len(), &edges, false, k_usize)
+                >= k_usize
+        {
             out.push(piece);
             continue;
         }
@@ -466,7 +842,11 @@ fn undirected_components_at(nodes: &[usize], adj: &[Vec<usize>], k: i64) -> Vec<
         if edges_at.iter().filter(|&&d| d >= k_usize).count() < 2 {
             out.extend(piece.into_iter().map(|v| vec![v]));
         } else {
-            out.extend(components_at(&piece, adj, k));
+            out.extend(
+                components_at(piece.len(), &edges, k)
+                    .into_iter()
+                    .map(|g| g.into_iter().map(|i| piece[i]).collect::<Vec<_>>()),
+            );
         }
     }
     out.sort();
@@ -658,8 +1038,40 @@ fn linear_classes(
     Ok(Some(out))
 }
 
-/// Splits a node set into its k-edge-connected classes.
-type Splitter = Box<dyn Fn(&[usize]) -> Vec<Vec<usize>>>;
+/// Splits `group` into the nodes with `k` or more edges among the others kept (its k-core, which
+/// holds every k-edge-connected subgraph of 2 or more nodes) and the rest. `degree` is scratch
+/// space holding -1 outside calls.
+fn k_core(
+    group: Vec<usize>,
+    adj: &[Vec<usize>],
+    k: i64,
+    degree: &mut [i64],
+) -> (Vec<usize>, Vec<usize>) {
+    for &v in &group {
+        degree[v] = 0;
+    }
+    for &v in &group {
+        degree[v] = adj[v].iter().filter(|&&w| degree[w] >= 0).count() as i64;
+    }
+    let mut peeled: Vec<usize> = group.iter().copied().filter(|&v| degree[v] < k).collect();
+    let mut i = 0;
+    while let Some(&v) = peeled.get(i) {
+        i += 1;
+        for &w in &adj[v] {
+            if degree[w] >= k {
+                degree[w] -= 1;
+                if degree[w] < k {
+                    peeled.push(w);
+                }
+            }
+        }
+    }
+    let core: Vec<usize> = group.iter().copied().filter(|&v| degree[v] >= k).collect();
+    for &v in &group {
+        degree[v] = -1;
+    }
+    (core, peeled)
+}
 
 /// k-edge-connected components (`subgraphs=false`: pairwise local edge connectivity in the
 /// whole graph at least `k`, both ways on directed graphs) or k-edge-connected subgraphs
@@ -680,19 +1092,34 @@ pub fn k_edge_components(graph: &Graph, k: i64, subgraphs: bool) -> PyResult<Vec
         return Ok(to_ids(classes));
     }
     let all: Vec<usize> = (0..ids.len()).collect();
-    let split: Splitter = if graph.is_directed() {
-        let arcs = arc_list(graph, &idx);
-        Box::new(move |nodes: &[usize]| directed_components_at(nodes, &arcs, k))
+    let directed = graph.is_directed();
+    let (arcs, adj) = if directed {
+        (arc_list(graph, &idx), Vec::new())
     } else {
-        let adj = multi_adjacency(graph, &idx);
-        Box::new(move |nodes: &[usize]| undirected_components_at(nodes, &adj, k))
+        (Vec::new(), multi_adjacency(graph, &idx))
+    };
+    let split = |nodes: &[usize]| {
+        if directed {
+            directed_components_at(nodes, &arcs, k)
+        } else {
+            undirected_components_at(nodes, &adj, k)
+        }
     };
     let mut result = Vec::new();
     if !subgraphs {
         result = split(&all);
     } else {
+        let mut degree = vec![-1i64; if directed { 0 } else { ids.len() }];
         let mut todo = vec![all];
-        while let Some(group) = todo.pop() {
+        while let Some(mut group) = todo.pop() {
+            if !directed {
+                let (core, peeled) = k_core(group, &adj, k, &mut degree);
+                result.extend(peeled.into_iter().map(|v| vec![v]));
+                if core.is_empty() {
+                    continue;
+                }
+                group = core;
+            }
             let parts = split(&group);
             if parts.len() == 1 {
                 result.push(parts.into_iter().next().unwrap());
@@ -1815,4 +2242,109 @@ pub fn link_scores(
         out.push((ids[u], ids[v], score));
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod cut_tree_tests {
+    use super::*;
+
+    /// Gusfield's Gomory-Hu tree, joined at tree edges of value `k` or more
+    fn gusfield_classes(n: usize, edges: &[(usize, usize, i64)], k: i64) -> Vec<Vec<usize>> {
+        let mut parent = vec![0usize; n];
+        let mut fl = vec![0i64; n];
+        for s in 1..n {
+            let t = parent[s];
+            let mut net = Dinic::new(n);
+            for &(a, b, c) in edges {
+                net.add(a, b, c, c);
+            }
+            let value = net.max_flow(s, t);
+            let side = net.source_side(s);
+            fl[s] = value;
+            for i in 0..n {
+                if i != s && side[i] && parent[i] == t {
+                    parent[i] = s;
+                }
+            }
+            if t != 0 && side[parent[t]] {
+                parent[s] = parent[t];
+                parent[t] = s;
+                fl[s] = fl[t];
+                fl[t] = value;
+            }
+        }
+        let mut root: Vec<usize> = (0..n).collect();
+        for s in 1..n {
+            if fl[s] >= k {
+                let (a, b) = (find_root(&mut root, s), find_root(&mut root, parent[s]));
+                root[a] = b;
+            }
+        }
+        partition((0..n).map(|v| find_root(&mut root, v)).collect())
+    }
+
+    fn partition(class: Vec<usize>) -> Vec<Vec<usize>> {
+        let mut groups: FxHashMap<usize, Vec<usize>> = FxHashMap::default();
+        for (v, c) in class.into_iter().enumerate() {
+            groups.entry(c).or_default().push(v);
+        }
+        let mut out: Vec<Vec<usize>> = groups.into_values().collect();
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn cut_tree_matches_gusfield() {
+        let mut state = 11u64;
+        let mut rand = |k: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % k as u64) as usize
+        };
+        for case in 0..20_000 {
+            let n = 1 + rand(24);
+            // Clusters of random density, joined by a few edges
+            let mut unit = Vec::new();
+            let mut start = 0;
+            while start < n {
+                let size = (1 + rand(8)).min(n - start);
+                let density = 1 + rand(10);
+                for a in start..start + size {
+                    for b in a + 1..start + size {
+                        if rand(10) < density {
+                            unit.push((a, b));
+                        }
+                    }
+                }
+                if start > 0 {
+                    for _ in 0..rand(5) {
+                        unit.push((rand(start), start + rand(size)));
+                    }
+                }
+                start += size;
+            }
+            for _ in 0..rand(n + 1) {
+                let e = (rand(n), rand(n));
+                unit.push(e);
+                if rand(3) == 0 {
+                    unit.push(e);
+                }
+            }
+            let k = 2 + rand(5) as i64;
+            let merged = merge_parallel(unit.iter().map(|&(a, b)| (a, b, 1)).collect());
+            let expected = gusfield_classes(n, &merged, k);
+            assert_eq!(components_at(n, &unit, k), expected, "case {case}");
+            let direct = CutTree::new(n, &merged, k).classes(n);
+            assert_eq!(partition(direct), expected, "case {case} (no merge rounds)");
+            // Weighted edges, as the merge rounds leave them
+            let weighted: Vec<(usize, usize, i64)> = merged
+                .iter()
+                .map(|&(a, b, _)| (a, b, 1 + rand(4) as i64))
+                .collect();
+            let expected = gusfield_classes(n, &weighted, k);
+            let direct = CutTree::new(n, &weighted, k).classes(n);
+            assert_eq!(partition(direct), expected, "case {case} (weighted)");
+        }
+    }
 }
