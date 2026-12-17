@@ -203,6 +203,17 @@ GROWTH = {
     "find_isomorphism": (sparse, lambda g, n: g.find_isomorphism(twin(n))),
     # one resumed DFS for the cycles, an incremental topological order for the put-back
     "minimum_feedback_edge_set": (directed, lambda g, n: g.minimum_feedback_edge_set()),
+    # one shortest-path search from all n / 10 terminals at once
+    "steiner_tree": (sparse, lambda g, n: g.steiner_tree([str(i) for i in range(0, n, 10)])),
+    # one search from the growing tree, settled only as far as the next prize node needs
+    "prize_collecting_steiner_tree": (
+        sparse,
+        lambda g, n: g.prize_collecting_steiner_tree({str(i): 8.0 for i in range(0, n, 100)}),
+    ),
+    "prize_collecting_steiner_tree (path)": (
+        chain,
+        lambda g, n: g.prize_collecting_steiner_tree({str(i): 11.0 for i in range(0, n, 10)}),
+    ),
 }
 
 
@@ -773,3 +784,104 @@ def test_is_cograph_has_no_prime_module(seed):
         g.add_edge(a, b)
     kinds = g.modular_decomposition().get_node_df()["type"].to_list()
     assert g.is_cograph() == ("prime" not in kinds)
+
+
+def lightest_steiner_tree(h, terminals):
+    """The weight of a lightest Steiner tree of `h`: a minimum spanning tree of the terminals
+    plus the best set of other nodes."""
+    others = [v for v in h if v not in terminals]
+    best = float("inf")
+    for r in range(len(others) + 1):
+        for extra in itertools.combinations(others, r):
+            sub = h.subgraph([*terminals, *extra])
+            if nx.is_connected(sub):
+                best = min(best, nx.minimum_spanning_tree(sub).size(weight="weight"))
+    return best
+
+
+@pytest.mark.parametrize("seed", range(80))
+def test_steiner_tree_is_within_twice_the_lightest(seed):
+    # A random tree plus chords, with parallel edges, self-loops and zero or tied weights
+    rng = random.Random(seed)
+    n = rng.randrange(3, 11)
+    pairs = [(i, rng.randrange(i)) for i in range(1, n)]
+    pairs += [(rng.randrange(n), rng.randrange(n)) for _ in range(rng.randrange(2 * n))]
+    weights = [rng.choice([float(rng.randrange(6)), round(rng.uniform(0, 5), 3)]) for _ in pairs]
+    g = ec.Graph.from_edges([(str(u), str(v), w) for (u, v), w in zip(pairs, weights)])
+    h = nx.Graph()
+    for (u, v), w in zip(pairs, weights):
+        if u != v and h.get_edge_data(u, v, {"weight": w})["weight"] >= w:
+            h.add_edge(u, v, weight=w)
+    terminals = rng.sample(range(n), rng.randrange(2, n + 1))
+    edges = g.steiner_tree([str(t) for t in terminals], return_subgraph=False)
+
+    tree = nx.Graph()
+    tree.add_nodes_from(terminals)
+    for a, b, w in edges:
+        u, v = int(g.get_label_from_id(a)), int(g.get_label_from_id(b))
+        assert w == h[u][v]["weight"]  # the cheapest of any parallel edges
+        tree.add_edge(u, v)
+    assert nx.is_tree(tree) and tree.number_of_edges() == len(edges)
+    assert all(v in terminals for v in tree if tree.degree(v) == 1)
+    assert sum(w for _, _, w in edges) <= 2 * lightest_steiner_tree(h, terminals) + 1e-9
+
+
+def greedy_prize_tree(h, prizes, penalty):
+    """The edges of the greedy prize-collecting tree, with a fresh search from the whole tree
+    for every prize node added."""
+    tree, edges = {max(prizes, key=prizes.get)}, set()
+    remaining = set(prizes) - tree
+    while True:
+        distances, paths = nx.multi_source_dijkstra(h, tree)
+        benefit, best = max(
+            ((prizes[v] - penalty * distances[v], v) for v in remaining if v in distances),
+            default=(0, None),
+        )
+        if benefit <= 0:
+            return edges
+        path = paths[best]
+        edges |= {frozenset(pair) for pair in zip(path, path[1:])}
+        tree |= set(path)
+        remaining.discard(best)
+
+
+@pytest.mark.parametrize("seed", range(60))
+def test_prize_collecting_steiner_tree_is_the_greedy_tree(seed):
+    # Random weights and prizes, so that no two choices tie
+    rng = random.Random(seed)
+    directed = seed % 3 == 2
+    n = rng.randrange(3, 40)
+    pairs = [(i, rng.randrange(i)) for i in range(1, n)]
+    pairs += [(rng.randrange(n), rng.randrange(n)) for _ in range(rng.randrange(2 * n))]
+    weights = [rng.uniform(0.01, 4) for _ in pairs]
+    g = ec.Graph(directed=directed)
+    for v in range(n):
+        g.add_node(str(v))
+    h = nx.DiGraph() if directed else nx.Graph()
+    h.add_nodes_from(range(n))
+    for (u, v), w in zip(pairs, weights):
+        g.add_edge(str(u), str(v), weight=w)
+        if u != v and h.get_edge_data(u, v, {"weight": w})["weight"] >= w:
+            h.add_edge(u, v, weight=w)
+    top = rng.choice([2, 6, 20])
+    prizes = {v: rng.uniform(0, top) for v in rng.sample(range(n), rng.randrange(1, n + 1))}
+    penalty = rng.choice([0.1, 0.5, 1.0, 2.0])
+    edges = g.prize_collecting_steiner_tree(
+        {str(v): p for v, p in prizes.items()}, edge_penalty=penalty, return_subgraph=False
+    )
+    labels = {(int(g.get_label_from_id(a)), int(g.get_label_from_id(b))) for a, b, _ in edges}
+    assert {frozenset(pair) for pair in labels} == greedy_prize_tree(h, prizes, penalty)
+
+
+@pytest.mark.parametrize("seed", range(250))
+def test_prize_collecting_steiner_tree_is_a_tree(seed):
+    # Zero and tied weights, and tied prizes: the paths are spliced at tree nodes
+    rng = random.Random(seed)
+    n = rng.randrange(3, 40)
+    pairs = [(i, rng.randrange(i)) for i in range(1, n)]
+    pairs += [(rng.randrange(n), rng.randrange(n)) for _ in range(rng.randrange(2 * n))]
+    g = ec.Graph.from_edges([(str(u), str(v), float(rng.randrange(4))) for u, v in pairs])
+    prizes = {str(v): rng.choice([3.0, float(rng.randrange(8))]) for v in range(0, n, 2)}
+    edges = g.prize_collecting_steiner_tree(prizes, return_subgraph=False)
+    tree = nx.Graph([(a, b) for a, b, _ in edges])
+    assert not edges or (nx.is_tree(tree) and tree.number_of_edges() == len(edges))
