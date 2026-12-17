@@ -219,27 +219,27 @@ time, 2 for quadratic. The arguments of each call are in `scripts/benchmarks/res
 
 ### Graph Construction
 
-| Method                     | Graph  |       250 |     1,000 |     4,000 |    16,000 |  64,000 | Growth |
-| :------------------------- | :----- | --------: | --------: | --------: | --------: | ------: | -----: |
-| `add_edge()`               | sparse |   0.02 ms |   0.02 ms |   0.01 ms |   0.10 ms | 0.17 ms |      – |
-| `add_edge_by_id()`         | sparse |   0.03 ms |   0.01 ms |   0.02 ms |   0.05 ms | 0.06 ms |      – |
-| `add_edges()`              | sparse |   0.42 ms |   1.69 ms |   6.90 ms |   29.9 ms |  125 ms |    1.0 |
-| `add_edges_by_id()`        | sparse |   0.40 ms |   1.62 ms |   6.56 ms |   27.3 ms |  120 ms |    1.1 |
-| `add_node()`               | sparse |   0.03 ms |   0.02 ms |   0.02 ms |   0.02 ms | 0.02 ms |      – |
-| `add_nodes()`              | sparse |   0.53 ms |   2.04 ms |   8.06 ms |   34.8 ms |  140 ms |    1.0 |
-| `delete_edge()`            | sparse |   0.12 ms |   0.34 ms |   1.42 ms |   6.54 ms | 39.5 ms |    1.3 |
-| `delete_edge_by_id()`      | sparse |   0.02 ms |   0.01 ms |   0.01 ms |   0.04 ms | 0.12 ms |      – |
-| `delete_edges_ws()`        | sparse | < 0.01 ms | < 0.01 ms | < 0.01 ms | < 0.01 ms | 0.01 ms |      – |
-| `delete_node()`            | sparse |   0.02 ms |   0.02 ms |   0.05 ms |   0.18 ms | 0.76 ms |      – |
-| `delete_nodes_ws()`        | sparse |   0.07 ms |   0.49 ms |   6.77 ms |    107 ms |  3.25 s |    2.5 |
-| `find_duplicate_nodes()`   | sparse |   0.29 ms |   0.97 ms |   3.81 ms |   15.9 ms | 71.7 ms |    1.1 |
-| `from_edges()`             | sparse |   0.12 ms |   0.37 ms |   1.49 ms |   6.50 ms | 27.3 ms |    1.0 |
-| `merge_nodes()`            | sparse |   0.25 ms |   0.61 ms |   1.82 ms |   7.45 ms | 44.5 ms |    1.3 |
-| `remove_duplicate_edges()` | sparse |   0.02 ms |   0.03 ms |   0.11 ms |   0.44 ms | 1.90 ms |      – |
-| `remove_selfloops()`       | sparse |   0.15 ms |   0.97 ms |   3.85 ms |   19.6 ms |  112 ms |    1.3 |
-| `simplify()`               | sparse |   0.15 ms |   0.91 ms |   3.70 ms |   18.0 ms | 93.4 ms |    1.2 |
-| `upsert_edges()`           | sparse |   1.12 ms |   4.43 ms |   18.3 ms |   91.9 ms |  409 ms |    1.1 |
-| `upsert_nodes()`           | sparse |   0.32 ms |   1.03 ms |   3.67 ms |   16.8 ms | 81.4 ms |    1.1 |
+| Method                     | Graph  |     250 |     1,000 |     4,000 |    16,000 |    64,000 | Growth |
+| :------------------------- | :----- | ------: | --------: | --------: | --------: | --------: | -----: |
+| `add_edge()`               | sparse | 0.02 ms |   0.02 ms |   0.01 ms |   0.10 ms |   0.17 ms |      – |
+| `add_edge_by_id()`         | sparse | 0.03 ms |   0.01 ms |   0.02 ms |   0.05 ms |   0.06 ms |      – |
+| `add_edges()`              | sparse | 0.42 ms |   1.69 ms |   6.90 ms |   29.9 ms |    125 ms |    1.0 |
+| `add_edges_by_id()`        | sparse | 0.40 ms |   1.62 ms |   6.56 ms |   27.3 ms |    120 ms |    1.1 |
+| `add_node()`               | sparse | 0.03 ms |   0.02 ms |   0.02 ms |   0.02 ms |   0.02 ms |      – |
+| `add_nodes()`              | sparse | 0.53 ms |   2.04 ms |   8.06 ms |   34.8 ms |    140 ms |    1.0 |
+| `delete_edge()`            | sparse | 0.12 ms |   0.34 ms |   1.42 ms |   6.54 ms |   39.5 ms |    1.3 |
+| `delete_edge_by_id()`      | sparse | 0.02 ms |   0.01 ms |   0.01 ms |   0.04 ms |   0.12 ms |      – |
+| `delete_edges_ws()`        | sparse | 0.02 ms | < 0.01 ms | < 0.01 ms | < 0.01 ms | < 0.01 ms |      – |
+| `delete_node()`            | sparse | 0.02 ms |   0.02 ms |   0.05 ms |   0.18 ms |   0.76 ms |      – |
+| `delete_nodes_ws()`        | sparse | 0.08 ms |   0.22 ms |   0.75 ms |   2.11 ms |   16.2 ms |    1.5 |
+| `find_duplicate_nodes()`   | sparse | 0.29 ms |   0.97 ms |   3.81 ms |   15.9 ms |   71.7 ms |    1.1 |
+| `from_edges()`             | sparse | 0.12 ms |   0.37 ms |   1.49 ms |   6.50 ms |   27.3 ms |    1.0 |
+| `merge_nodes()`            | sparse | 0.25 ms |   0.61 ms |   1.82 ms |   7.45 ms |   44.5 ms |    1.3 |
+| `remove_duplicate_edges()` | sparse | 0.02 ms |   0.03 ms |   0.11 ms |   0.44 ms |   1.90 ms |      – |
+| `remove_selfloops()`       | sparse | 0.15 ms |   0.97 ms |   3.85 ms |   19.6 ms |    112 ms |    1.3 |
+| `simplify()`               | sparse | 0.15 ms |   0.91 ms |   3.70 ms |   18.0 ms |   93.4 ms |    1.2 |
+| `upsert_edges()`           | sparse | 1.12 ms |   4.43 ms |   18.3 ms |   91.9 ms |    409 ms |    1.1 |
+| `upsert_nodes()`           | sparse | 0.32 ms |   1.03 ms |   3.67 ms |   16.8 ms |   81.4 ms |    1.1 |
 
 ### Graph Generators
 
@@ -754,7 +754,7 @@ time, 2 for quadratic. The arguments of each call are in `scripts/benchmarks/res
 | :-------------------- | :----- | ------: | ------: | ------: | ------: | ------: | -----: |
 | `eulerian_circuit()`  | sparse | 0.03 ms | 0.09 ms | 0.32 ms | 1.32 ms | 6.78 ms |    1.2 |
 | `eulerian_path()`     | sparse | 0.05 ms | 0.15 ms | 0.57 ms | 2.43 ms | 11.8 ms |    1.1 |
-| `eulerize()`          | sparse | 2.36 ms | 38.3 ms |  649 ms |    12 s |         |    2.1 |
+| `eulerize()`          | sparse | 1.89 ms | 9.74 ms |  107 ms |  1.76 s |         |    2.0 |
 | `has_eulerian_path()` | sparse | 0.06 ms | 0.15 ms | 0.55 ms | 2.41 ms | 11.9 ms |    1.2 |
 | `is_eulerian()`       | sparse | 0.03 ms | 0.09 ms | 0.33 ms | 1.32 ms | 5.93 ms |    1.1 |
 | `is_semieulerian()`   | sparse | 0.03 ms | 0.09 ms | 0.33 ms | 1.31 ms | 6.66 ms |    1.2 |
@@ -808,14 +808,14 @@ time, 2 for quadratic. The arguments of each call are in `scripts/benchmarks/res
 
 | Method                        | Graph  |     250 |   1,000 |   4,000 |  16,000 |  64,000 | Growth |
 | :---------------------------- | :----- | ------: | ------: | ------: | ------: | ------: | -----: |
-| `chordal_graph_cliques()`     | tree   | 0.21 ms | 2.32 ms | 39.4 ms |  689 ms |    14 s |    2.2 |
-| `chordal_graph_treewidth()`   | tree   | 0.21 ms | 2.34 ms | 39.6 ms |  692 ms |    13 s |    2.1 |
+| `chordal_graph_cliques()`     | tree   | 0.19 ms | 0.73 ms | 3.25 ms | 14.5 ms | 63.4 ms |    1.1 |
+| `chordal_graph_treewidth()`   | tree   | 0.17 ms | 0.82 ms | 3.55 ms | 15.1 ms | 66.2 ms |    1.1 |
 | `clique_graph()`              | sparse | 11.6 ms |  148 ms |  2.05 s |         |         |    1.9 |
 | `clique_number()`             | sparse | 0.14 ms | 0.54 ms | 2.13 ms | 8.66 ms | 36.0 ms |    1.0 |
 | `complete_to_chordal_graph()` | sparse | 6.16 ms |  110 ms |  1.80 s |         |         |    2.0 |
 | `find_cliques()`              | sparse | 0.18 ms | 0.66 ms | 2.78 ms | 10.8 ms | 48.2 ms |    1.1 |
-| `find_induced_nodes()`        | tree   | 0.34 ms | 2.30 ms | 65.4 ms |  940 ms |    19 s |    2.2 |
-| `is_chordal()`                | sparse | 0.04 ms | 0.15 ms | 0.83 ms | 2.29 ms | 43.0 ms |    2.1 |
+| `find_induced_nodes()`        | tree   | 0.23 ms | 0.67 ms | 5.53 ms | 23.7 ms |  101 ms |    1.0 |
+| `is_chordal()`                | sparse | 0.08 ms | 0.21 ms | 0.79 ms | 3.06 ms | 13.0 ms |    1.0 |
 | `is_cograph()`                | sparse | 0.04 ms | 0.10 ms | 0.34 ms | 1.38 ms | 6.01 ms |    1.1 |
 | `is_complete_split_graph()`   | sparse | 0.10 ms | 0.50 ms | 2.11 ms | 8.86 ms | 64.7 ms |    1.4 |
 | `is_perfect_graph()`          | sparse |  4.40 s |         |         |         |         |      – |
@@ -1014,7 +1014,7 @@ time, 2 for quadratic. The arguments of each call are in `scripts/benchmarks/res
 | :---------------- | :----- | ------: | ------: | ------: | ------: | ------: | -----: |
 | `bridges()`       | sparse | 0.06 ms | 0.17 ms | 1.84 ms | 2.82 ms | 43.7 ms |    2.0 |
 | `has_bridges()`   | sparse | 0.06 ms | 0.18 ms | 0.66 ms | 2.83 ms | 12.7 ms |    1.1 |
-| `local_bridges()` | sparse | 1.14 ms | 14.0 ms |  221 ms |  3.77 s |         |    2.0 |
+| `local_bridges()` | sparse | 1.08 ms | 5.30 ms | 26.2 ms |  158 ms |  1.09 s |    1.4 |
 | `node_vitality()` | sparse | 5.13 ms | 89.5 ms |  1.52 s |         |         |    2.0 |
 
 ### Connectivity and Flow
