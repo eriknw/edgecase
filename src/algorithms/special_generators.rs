@@ -133,56 +133,72 @@ pub fn bipartite_havel_hakimi_edges(
     // NetworkX keeps zero-degree nodes in the list until a step joins one of them (and
     // gives it degree -1); leaving them out keeps every degree exact
     bstubs.retain(|&(d, _)| d > 0);
+    bstubs.sort_unstable();
+    // Only popping changes the first part's list, so one sort serves every step
     astubs.sort_unstable();
+    // NetworkX sorts the second part's list again at each step for "largest" and
+    // "alternating"; a sorted set gives the same order with each step costing O(d log n).
+    // "smallest" keeps the list in its initial order, here reversed so that the nodes it
+    // takes are at the end
+    let mut sorted: BTreeSet<(usize, usize)> = BTreeSet::new();
     if variant == "smallest" {
-        bstubs.sort_unstable();
+        bstubs.reverse();
+    } else {
+        sorted.extend(bstubs.drain(..));
     }
     let mut edges = Vec::new();
-    loop {
-        if variant == "alternating" {
-            astubs.sort_unstable();
-        }
-        let Some((degree, u)) = astubs.pop() else {
-            break;
-        };
+    while let Some((degree, u)) = astubs.pop() {
         if degree == 0 {
             break;
         }
-        if degree > bstubs.len() {
+        let left = if variant == "smallest" {
+            bstubs.len()
+        } else {
+            sorted.len()
+        };
+        if degree > left {
             return value_error(format!(
                 "the degree sequences can't be realized by this construction: node {} needs {} \
                  neighbors but only {} nodes of the other part have degree left",
-                u,
-                degree,
-                bstubs.len()
+                u, degree, left
             ));
         }
-        if variant != "smallest" {
-            bstubs.sort_unstable();
-        }
-        let nb = bstubs.len();
-        let targets: Vec<usize> = match variant {
-            "largest" => (nb - degree..nb).collect(),
-            "smallest" => (0..degree).collect(),
-            _ => {
-                let small: Vec<usize> = (0..degree / 2).collect();
-                let mut large: Vec<usize> = (nb - (degree - degree / 2)..nb).collect();
-                let mut stubs: Vec<usize> = large
-                    .iter()
-                    .zip(&small)
-                    .flat_map(|(&l, &s)| [l, s])
-                    .collect();
-                if stubs.len() < small.len() + large.len() {
-                    stubs.push(large.pop().unwrap());
-                }
-                stubs
+        if variant == "smallest" {
+            let start = bstubs.len() - degree;
+            for stub in bstubs[start..].iter_mut().rev() {
+                edges.push((u, stub.1));
+                stub.0 -= 1;
             }
-        };
-        for &t in &targets {
-            edges.push((u, bstubs[t].1));
-            bstubs[t].0 -= 1;
+            let kept: Vec<(usize, usize)> = bstubs.drain(start..).filter(|&(d, _)| d > 0).collect();
+            bstubs.extend(kept);
+            continue;
         }
-        bstubs.retain(|&(d, _)| d > 0);
+        let largest = |count: usize| {
+            let mut stubs: Vec<(usize, usize)> = sorted.iter().rev().take(count).copied().collect();
+            stubs.reverse();
+            stubs
+        };
+        let targets = if variant == "largest" {
+            largest(degree)
+        } else {
+            // Alternately one of the most and one of the least degree left, starting with the
+            // most, and the extra one of the most last when `degree` is odd
+            let large = largest(degree - degree / 2);
+            let small = sorted.iter().take(degree / 2).copied();
+            let mut stubs: Vec<(usize, usize)> =
+                large.iter().zip(small).flat_map(|(&l, s)| [l, s]).collect();
+            if stubs.len() < degree {
+                stubs.push(*large.last().unwrap());
+            }
+            stubs
+        };
+        for (d, v) in targets {
+            edges.push((u, v));
+            sorted.remove(&(d, v));
+            if d > 1 {
+                sorted.insert((d - 1, v));
+            }
+        }
     }
     Ok(edges)
 }
