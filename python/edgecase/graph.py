@@ -29892,9 +29892,11 @@ class Graph:
         Madarasi, 2018): nodes are matched in breadth-first order from a rare, high-degree root,
         candidates come from the neighbors of already matched nodes, and a look-ahead compares,
         color by color, how the unmatched neighbors of the two nodes split between the search
-        frontier and the rest of the graph. The worst case is exponential (graph isomorphism
-        has no known polynomial algorithm), but typical graphs, including large random,
-        regular and grid graphs, are decided in milliseconds.
+        frontier and the rest of the graph. The matching order is built in close to linear
+        time on sparse graphs, taking each next node from ordered sets that are updated as
+        nodes are placed. The worst case is exponential (graph isomorphism has no known
+        polynomial algorithm), but typical graphs, including large random, regular and grid
+        graphs, are decided in milliseconds.
 
         See Also
         --------
@@ -46157,13 +46159,17 @@ class Graph:
         possible weight, the removed weight is the smallest, in $O(E \log E)$. Directed: the
         local-ratio algorithm of Demetrescu and Finocchi (2003). It repeatedly finds a cycle by
         DFS, lowers the residual weight of each of its edges by the cycle's smallest residual
-        weight, and removes the edges that reach zero. Removed edges are then put back,
-        heaviest first, whenever their target can no longer reach their source. The total
-        weight is at most the optimum times the length of the longest cycle; on small random
-        digraphs it was optimal about 95% of the time and never more than 5/3 of the optimum.
-        Each round removes at least one edge and costs $O(V + E)$, so the directed case is
-        $O(E (V + E))$. This follows NetworkX's proposed `minimum_feedback_edge_set`
-        (PR #8521, not yet merged).
+        weight, and removes the edges that reach zero. A single DFS finds all the cycles: after
+        each one it backs up to just before the first removed edge on its path and carries on,
+        instead of starting over. Removed edges are then put back, heaviest first, whenever
+        their target can no longer reach their source. A topological order of the edges kept
+        so far, updated as edges return (the two-way search of Haeupler et al., 2012), limits
+        each check to the nodes ordered between the edge's ends. The total weight is at most
+        the optimum times the length of the longest cycle; on small random digraphs it was
+        optimal about 95% of the time and never more than 5/3 of the optimum. A round can
+        still cost $O(V + E)$, so the directed case is $O(E (V + E))$ in the worst case, though
+        close to linear on sparse graphs. This follows NetworkX's proposed
+        `minimum_feedback_edge_set` (PR #8521, not yet merged).
 
         See Also
         --------
@@ -47585,9 +47591,13 @@ class Graph:
         Technical Notes
         ---------------
         The graph is a cograph exactly when its modular decomposition has no prime node
-        (Corneil, Lerchs and Stewart Burlingham, 1981), so this runs `modular_decomposition()`
-        and stops short of building the tree. Linear-time cograph recognizers exist; this
-        shares the decomposition's cost instead.
+        (Corneil, Lerchs and Stewart Burlingham, 1981). This builds the tree top-down, splitting
+        each module into its components or, if it is connected, the components of its
+        complement, and returns `False` at the first module where neither splits (a prime one).
+        A split costs time linear in the module's nodes and the edges at them, so the check
+        takes `O(d * (V + E))` for a tree of depth `d`: linear for most graphs that aren't
+        cographs, where a prime module turns up near the root. Linear-time recognizers exist
+        for every graph (Corneil, Perl and Stewart, 1985).
 
         Examples
         --------
@@ -47648,8 +47658,7 @@ class Graph:
         """
         if self.is_directed():
             raise ValueError("is_cograph() requires an undirected graph")
-        entries = rust.modular_decomposition(self._graph)
-        value = all(kind != "prime" for kind, _, _ in entries)
+        value = rust.is_cograph(self._graph)
         if self._recording_depth == 0:
             self._record_step(
                 KIND_QUERY,
