@@ -236,6 +236,108 @@ fn prime_children(adj: &Adjacency, set: &[usize], part_of: &mut [usize]) -> Vec<
     children
 }
 
+/// Whether the graph is a cograph: the decomposition below, stopped at the first prime module.
+/// Splitting a module into its components or co-components looks only at its own nodes and
+/// the edges at them, and no bit matrix is built.
+#[pyfunction]
+pub fn is_cograph(graph: &Graph) -> PyResult<bool> {
+    if graph.is_directed() {
+        return Err(pyo3::exceptions::PyValueError::new_err(
+            "is_cograph() requires an undirected graph",
+        ));
+    }
+    let ids = graph.get_node_ids();
+    let n = ids.len();
+    let idx: rustc_hash::FxHashMap<u64, usize> =
+        ids.iter().enumerate().map(|(i, &v)| (v, i)).collect();
+    let mut lists: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for e in graph.get_edges_internal() {
+        let (a, b) = (idx[&e.source], idx[&e.target]);
+        if a != b {
+            lists[a].push(b);
+            lists[b].push(a);
+        }
+    }
+    // `set_of` holds the stamp of the module being split, `seen` a stamp per search (or per
+    // node whose neighbours are marked); stamps are never reused.
+    let mut set_of = vec![0usize; n];
+    let mut seen = vec![0usize; n];
+    let mut stamp = 0;
+    // A module comes with what its parent already showed: `Some(true)` if it is connected
+    // (a component), `Some(false)` if its complement is (a co-component), `None` for the root.
+    let mut stack: Vec<(Vec<usize>, Option<bool>)> = vec![((0..n).collect(), None)];
+    while let Some((set, known)) = stack.pop() {
+        if set.len() < 2 {
+            continue;
+        }
+        if known != Some(true) {
+            stamp += 1;
+            let current = stamp;
+            for &u in &set {
+                set_of[u] = current;
+            }
+            stamp += 1;
+            let reached = stamp;
+            let mut parts = Vec::new();
+            for &s in &set {
+                if seen[s] == reached {
+                    continue;
+                }
+                seen[s] = reached;
+                let mut comp = vec![s];
+                let mut i = 0;
+                while i < comp.len() {
+                    for &u in &lists[comp[i]] {
+                        if set_of[u] == current && seen[u] != reached {
+                            seen[u] = reached;
+                            comp.push(u);
+                        }
+                    }
+                    i += 1;
+                }
+                parts.push(comp);
+            }
+            if parts.len() > 1 {
+                stack.extend(parts.into_iter().map(|c| (c, Some(true))));
+                continue;
+            }
+            if known == Some(false) {
+                // Connected with a connected complement: a prime module
+                return Ok(false);
+            }
+        }
+        // Co-components: a node not yet reached stays behind only when adjacent to the node
+        // being expanded, so each check is paid for by a node or an edge.
+        let mut parts = Vec::new();
+        let mut left = set;
+        while let Some(start) = left.pop() {
+            let mut comp = vec![start];
+            let mut i = 0;
+            while i < comp.len() {
+                stamp += 1;
+                let near = stamp;
+                for &u in &lists[comp[i]] {
+                    seen[u] = near;
+                }
+                left.retain(|&u| {
+                    let keep = seen[u] == near;
+                    if !keep {
+                        comp.push(u);
+                    }
+                    keep
+                });
+                i += 1;
+            }
+            if parts.is_empty() && left.is_empty() {
+                return Ok(false);
+            }
+            parts.push(comp);
+        }
+        stack.extend(parts.into_iter().map(|c| (c, Some(false))));
+    }
+    Ok(true)
+}
+
 /// The modular decomposition tree in preorder: `(kind, parent, members)` per tree node, with
 /// `kind` one of "parallel", "series", "prime" or "leaf", `parent` the index of the parent
 /// entry (-1 for the root) and `members` the sorted node IDs of the module. Children follow
