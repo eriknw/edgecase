@@ -87981,16 +87981,20 @@ class Graph:
         ---------------
         Three cases take linear time, $O(V + E)$: `k=1` gives the connected components (strongly
         connected on directed graphs), and `k=2` on an undirected graph gives the connected
-        components left after removing the bridges. Otherwise, on undirected graphs, the method
-        builds a Gomory-Hu tree with unit edge capacities (Gusfield's algorithm, $V - 1$ maximum
-        flows with Dinic's algorithm). The local edge connectivity of two nodes is the smallest
-        weight on their tree path, so removing the tree edges lighter than `k` leaves exactly
-        the components. Directed graphs have no Gomory-Hu tree, but the relation "`k`
-        edge-disjoint paths both ways" is still transitive, so each component is found as the
-        nodes mutually k-edge-connected to its first remaining node, two maximum flows per node
-        and component. Such paths never leave a strongly connected component, so each one is
-        split on its own, and a node with fewer than `k` edges in or out within it is a
-        component by itself. NetworkX's `k_edge_components` gives the same
+        components left after removing the bridges. Otherwise, on undirected graphs, each of
+        those 2-edge-connected pieces is split on its own, since a path between two of its
+        nodes can't leave it without crossing a bridge twice. A piece whose edge connectivity
+        (see `edge_connectivity()`) is at least `k` is a single component, and in a piece where
+        fewer than two nodes have `k` or more edges, every node is a component by itself. Any
+        other piece gets a Gomory-Hu tree with unit edge capacities (Gusfield's algorithm, one
+        maximum flow with Dinic's algorithm per node of the piece). The local edge connectivity
+        of two nodes is the smallest weight on their tree path, so removing the tree edges
+        lighter than `k` leaves exactly the components. Directed graphs have no Gomory-Hu tree,
+        but the relation "`k` edge-disjoint paths both ways" is still transitive, so each
+        component is found as the nodes mutually k-edge-connected to its first remaining node,
+        two maximum flows per node and component. Such paths never leave a strongly connected
+        component, so each one is split on its own, and a node with fewer than `k` edges in or
+        out within it is a component by itself. NetworkX's `k_edge_components` gives the same
         partition, except that it returns nothing for a single-node undirected graph when `k` is
         3 or more.
 
@@ -89116,9 +89120,14 @@ class Graph:
         Edge connectivity provides a measure of graph robustness: higher values indicate more
         redundant paths and better fault tolerance.
 
-        Time complexity: `O(k * V * E)` for edge connectivity `k`. Any smallest cut separates a
-        node with the fewest edges from some other node, so one max-flow runs from it to each
-        other node (each way, on directed graphs), stopping at the smallest cut found so far.
+        Time complexity: `O(k * V * E)` for edge connectivity `k`, and in practice close to
+        `O(k * E)` on undirected graphs without parallel edges. Any smallest cut separates a node
+        with the fewest edges from some other node, so one max-flow runs from it to each other
+        node (each way, on directed graphs), stopping at the smallest cut found so far. Without
+        parallel edges, a cut smaller than the minimum degree has a node on each side with all
+        its neighbors on that side, so it splits any dominating set (Matula). A dominating set is
+        built one node at a time, each new member taking a flow from the members before it, and
+        each path is searched for backwards from the new member, stopping at the nearest member.
         Disconnected graphs and undirected graphs with a bridge are recognized in `O(V + E)`.
 
         Returns
@@ -98017,8 +98026,12 @@ class Graph:
         edge into $v$ (Karp 1971): choosing it means swapping $e_v$ out of the cycle, instead
         of the lightest cycle edge. The contracted problem is solved recursively, and each
         cycle is expanded by dropping either the edge into the node where the solution enters
-        it or, if nothing enters, its lightest edge. This implementation runs in
-        $O(V E)$ time. When several branchings tie, a different one than NetworkX's may be
+        it or, if nothing enters, its lightest edge. This implementation contracts the cycles
+        in place, rebuilding only the new nodes each round. With integer weights their incoming
+        edges are kept in heaps that merge and reweight lazily, $O(E \log E)$ time in all; with
+        other weights each contraction reweights them in full, $O(V E)$ time in the worst case
+        (the lazy sums would round differently). When several branchings tie, a different one
+        than NetworkX's may be
         returned, but the total weight is the same.
 
         See Also
@@ -98125,7 +98138,8 @@ class Graph:
         Technical Notes
         ---------------
         The minimum branching is the maximum branching for the negated weights, found with
-        Edmonds' cycle-contraction algorithm in $O(V E)$ time; see `maximum_branching()`.
+        Edmonds' cycle-contraction algorithm in $O(E \log E)$ time with integer weights and
+        $O(V E)$ otherwise; see `maximum_branching()`.
 
         See Also
         --------
@@ -98230,7 +98244,8 @@ class Graph:
         result a spanning arborescence whenever one exists, without adding a large constant to
         the weights (which would cost floating-point precision). Included edges get one more
         component ranked before both, so the optimum takes all of them whenever it can, and
-        excluded edges are dropped up front. It runs in $O(V E)$ time.
+        excluded edges are dropped up front. It runs in $O(E \log E)$ time with integer weights
+        and $O(V E)$ otherwise (see `maximum_branching()`).
 
         See Also
         --------
@@ -98337,7 +98352,8 @@ class Graph:
         ---------------
         This is the Chu-Liu/Edmonds algorithm: Edmonds' cycle contraction on the negated
         weights, with the edge count ranked first so that every node gets a parent except the
-        root (see `maximum_spanning_arborescence()`). It runs in $O(V E)$ time. Ties between
+        root (see `maximum_spanning_arborescence()`). It runs in $O(E \log E)$ time with
+        integer weights and $O(V E)$ otherwise. Ties between
         equally cheap arborescences may be broken differently than in NetworkX.
 
         See Also
@@ -98458,7 +98474,8 @@ class Graph:
         arborescence is yielded, its open edges $e_1, \dots, e_k$ split the rest of its
         partition into parts that include $e_1, \dots, e_{i-1}$ and exclude $e_i$, and a
         priority queue keyed by each part's best arborescence returns them in order. Each
-        arborescence costs up to $V - 1$ runs of Edmonds' algorithm, $O(V^2 E)$ time.
+        arborescence costs up to $V - 1$ runs of Edmonds' algorithm, $O(V E \log E)$ time with
+        integer weights and $O(V^2 E)$ otherwise.
 
         See Also
         --------
