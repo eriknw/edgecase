@@ -66,6 +66,15 @@ def directed(n):
     return sparse(n, directed=True)
 
 
+def torus(n):
+    """A square grid of about n nodes that wraps around: simple, 4-regular, 4-edge-connected."""
+    side = round(n**0.5)
+    cells = range(side * side)
+    right = [r * side + (c + 1) % side for r in range(side) for c in range(side)]
+    down = [(r + 1) % side * side + c for r in range(side) for c in range(side)]
+    return ec.Graph(edges_df=pl.DataFrame({"from": [*cells, *cells], "to": [*right, *down]}))
+
+
 GROWTH = {
     "bridges": (directed, lambda g, n: g.bridges()),
     "has_bridges": (lambda n: chain(n, True, True), lambda g, n: g.has_bridges()),
@@ -94,6 +103,7 @@ GROWTH = {
     ),
     "edge_connectivity": (directed, lambda g, n: g.edge_connectivity()),
     "edge_connectivity_undirected": (sparse, lambda g, n: g.edge_connectivity()),
+    "edge_connectivity_bridgeless": (torus, lambda g, n: g.edge_connectivity()),
     "is_locally_k_edge_connected": (
         sparse,
         lambda g, n: g.is_locally_k_edge_connected("0", str(n - 1), 2),
@@ -135,6 +145,8 @@ GROWTH = {
     "k_edge_components": (sparse, lambda g, n: g.k_edge_components(2)),
     "k_edge_components_directed": (directed, lambda g, n: g.k_edge_components(1)),
     "k_edge_subgraphs": (sparse, lambda g, n: g.k_edge_subgraphs(2)),
+    "k_edge_components_k4": (torus, lambda g, n: g.k_edge_components(4)),
+    "k_edge_subgraphs_k4": (torus, lambda g, n: g.k_edge_subgraphs(4)),
     "k_edge_augmentation": (sparse, lambda g, n: g.k_edge_augmentation(2)),
     "network_robustness": (sparse, lambda g, n: g.network_robustness(return_dict=True)),
     "minimum_spanning_arborescence": (directed, lambda g, n: g.minimum_spanning_arborescence()),
@@ -315,6 +327,52 @@ def test_edge_connectivity_matches_networkx(seed):
     h.remove_nodes_from(list(nx.isolates(h)))
     g = from_pairs([(str(u), str(v)) for u, v in h.edges], directed=is_directed)
     assert g.edge_connectivity() == nx.edge_connectivity(h)
+
+
+def clusters(seed):
+    """Up to four random dense clusters, each joined to the ones before by up to three edges (a
+    one-node cluster may be left isolated): a simple graph whose smallest cuts are mostly smaller
+    than its degrees."""
+    rng = random.Random(seed)
+    h, base = nx.Graph(), 0
+    for _ in range(rng.randrange(1, 5)):
+        size = rng.randrange(1, 14)
+        p = rng.uniform(0.4, 1)
+        h.add_edges_from(
+            (base + i, base + j)
+            for i, j in itertools.combinations(range(size), 2)
+            if rng.random() < p
+        )
+        h.add_node(base)
+        if base:
+            for _ in range(rng.randrange(4)):
+                h.add_edge(rng.randrange(base), base + rng.randrange(size))
+        base += size
+    h = nx.relabel_nodes(h, str)
+    g = from_pairs(list(h.edges))
+    for v in nx.isolates(h):
+        g.add_node(v)
+    return g, h
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_edge_connectivity_of_clusters_matches_networkx(seed):
+    g, h = clusters(seed)
+    assert g.edge_connectivity() == (nx.edge_connectivity(h) if len(h) > 1 else 0)
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_k_edge_components_for_larger_k_match_networkx(seed):
+    g, h = clusters(seed)
+    if len(h) < 2:
+        return  # NetworkX gives no components at all for a single node
+    for k in (3, 4, 5):
+        for ours, theirs in (
+            (g.k_edge_components(k), nx.k_edge_components(h, k)),
+            (g.k_edge_subgraphs(k), nx.k_edge_subgraphs(h, k)),
+        ):
+            got = sorted(sorted(g.get_label_from_id(v) for v in c) for c in ours)
+            assert got == sorted(sorted(c) for c in theirs)
 
 
 def test_edge_connectivity_checks_every_node():
