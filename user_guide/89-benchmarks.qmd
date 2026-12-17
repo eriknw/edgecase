@@ -43,16 +43,16 @@ whether its answer matches NetworkX's and igraph's (✓ / ✓), by a check that 
 | C. elegans                 |    453 |   2,025 |
 | football                   |    115 |     613 |
 
-Of the 64 tasks that both EdgeCase and NetworkX ran, EdgeCase was faster on 54. Its median speed-up
-was 7.9× (6.7× on one thread). Of the 54 tasks that both EdgeCase and igraph ran, EdgeCase was
-faster on 16. Its median speed-up was 0.56× (0.37× on one thread): igraph was typically 1.8× as
+Of the 64 tasks that both EdgeCase and NetworkX ran, EdgeCase was faster on 60. Its median speed-up
+was 8.9× (7.6× on one thread). Of the 54 tasks that both EdgeCase and igraph ran, EdgeCase was
+faster on 17. Its median speed-up was 0.64× (0.43× on one thread): igraph was typically 1.6× as
 fast.
 
 ### Construction
 
 | Task                    | Graph   | EdgeCase | 1 thread | NetworkX |  igraph | vs NetworkX | vs igraph | Agrees |
 | :---------------------- | :------ | -------: | -------: | -------: | ------: | ----------: | --------: | :----: |
-| Build from an edge list | condmat |   125 ms |   126 ms |  37.7 ms | 5.96 ms |        0.3× |    0.048× | ✓ / ✓  |
+| Build from an edge list | condmat |  29.9 ms |  31.6 ms |  37.4 ms | 5.88 ms |        1.3× |      0.2× | ✓ / ✓  |
 
 - Build from an edge list: EdgeCase and NetworkX from label pairs, igraph from index pairs.
 
@@ -168,11 +168,11 @@ fast.
 
 | Task                            | Graph | EdgeCase | 1 thread | NetworkX |  igraph | vs NetworkX | vs igraph | Agrees |
 | :------------------------------ | :---- | -------: | -------: | -------: | ------: | ----------: | --------: | :----: |
-| G(n, p), 100,000 nodes          | –     |     22 s |     22 s |   438 ms | 46.1 ms |       0.02× |   0.0021× | ✓ / ✓  |
-| Barabasi-Albert, 100,000 nodes  | –     |     13 s |     13 s |   319 ms | 43.4 ms |      0.025× |   0.0034× | ✓ / ✓  |
-| Watts-Strogatz, 100,000 nodes   | –     |   429 ms |   435 ms |   177 ms | 27.2 ms |       0.41× |    0.063× | ✓ / ✓  |
-| Random 3-regular, 100,000 nodes | –     |   437 ms |   447 ms |   215 ms | 23.8 ms |       0.49× |    0.054× | ✓ / ✓  |
-| 2-D grid, 300 x 300             | –     |   487 ms |   485 ms |   137 ms | 2.75 ms |       0.28× |   0.0057× | ✓ / ✓  |
+| G(n, p), 100,000 nodes          | –     |  50.8 ms |  50.7 ms |   428 ms | 45.9 ms |        8.4× |      0.9× | ✓ / ✓  |
+| Barabasi-Albert, 100,000 nodes  | –     |  29.7 ms |  30.6 ms |   327 ms | 42.6 ms |         11× |      1.4× | ✓ / ✓  |
+| Watts-Strogatz, 100,000 nodes   | –     |  30.7 ms |  35.7 ms |   175 ms | 26.6 ms |        5.7× |     0.87× | ✓ / ✓  |
+| Random 3-regular, 100,000 nodes | –     |  60.9 ms |  60.2 ms |   218 ms | 23.9 ms |        3.6× |     0.39× | ✓ / ✓  |
+| 2-D grid, 300 x 300             | –     |  60.2 ms |  61.0 ms |   136 ms | 2.77 ms |        2.3× |    0.046× | ✓ / ✓  |
 
 ### Layout
 
@@ -222,9 +222,9 @@ time, 2 for quadratic. The arguments of each call are in `scripts/benchmarks/res
 | Method                     | Graph  |       250 |     1,000 |     4,000 |    16,000 |  64,000 | Growth |
 | :------------------------- | :----- | --------: | --------: | --------: | --------: | ------: | -----: |
 | `add_edge()`               | sparse |   0.02 ms |   0.02 ms |   0.01 ms |   0.10 ms | 0.17 ms |      – |
-| `add_edge_by_id()`         | sparse |   0.02 ms |   0.01 ms |   0.01 ms |   0.05 ms | 0.15 ms |      – |
+| `add_edge_by_id()`         | sparse |   0.03 ms |   0.01 ms |   0.02 ms |   0.05 ms | 0.06 ms |      – |
 | `add_edges()`              | sparse |   0.42 ms |   1.69 ms |   6.90 ms |   29.9 ms |  125 ms |    1.0 |
-| `add_edges_by_id()`        | sparse |   0.40 ms |   1.52 ms |   6.34 ms |   27.1 ms |  116 ms |    1.0 |
+| `add_edges_by_id()`        | sparse |   0.40 ms |   1.62 ms |   6.56 ms |   27.3 ms |  120 ms |    1.1 |
 | `add_node()`               | sparse |   0.03 ms |   0.02 ms |   0.02 ms |   0.02 ms | 0.02 ms |      – |
 | `add_nodes()`              | sparse |   0.53 ms |   2.04 ms |   8.06 ms |   34.8 ms |  140 ms |    1.0 |
 | `delete_edge()`            | sparse |   0.12 ms |   0.34 ms |   1.42 ms |   6.54 ms | 39.5 ms |    1.3 |
@@ -233,7 +233,7 @@ time, 2 for quadratic. The arguments of each call are in `scripts/benchmarks/res
 | `delete_node()`            | sparse |   0.02 ms |   0.02 ms |   0.05 ms |   0.18 ms | 0.76 ms |      – |
 | `delete_nodes_ws()`        | sparse |   0.07 ms |   0.49 ms |   6.77 ms |    107 ms |  3.25 s |    2.5 |
 | `find_duplicate_nodes()`   | sparse |   0.29 ms |   0.97 ms |   3.81 ms |   15.9 ms | 71.7 ms |    1.1 |
-| `from_edges()`             | sparse |   0.36 ms |   1.47 ms |   6.14 ms |   26.2 ms |  125 ms |    1.1 |
+| `from_edges()`             | sparse |   0.12 ms |   0.37 ms |   1.49 ms |   6.50 ms | 27.3 ms |    1.0 |
 | `merge_nodes()`            | sparse |   0.25 ms |   0.61 ms |   1.82 ms |   7.45 ms | 44.5 ms |    1.3 |
 | `remove_duplicate_edges()` | sparse |   0.02 ms |   0.03 ms |   0.11 ms |   0.44 ms | 1.90 ms |      – |
 | `remove_selfloops()`       | sparse |   0.15 ms |   0.97 ms |   3.85 ms |   19.6 ms |  112 ms |    1.3 |
@@ -245,71 +245,71 @@ time, 2 for quadratic. The arguments of each call are in `scripts/benchmarks/res
 
 | Method                              | Graph  |     250 |   1,000 |   4,000 |  16,000 |  64,000 | Growth |
 | :---------------------------------- | :----- | ------: | ------: | ------: | ------: | ------: | -----: |
-| `add_balanced_tree()`               | empty  | 0.55 ms | 2.46 ms | 10.1 ms | 41.5 ms |  197 ms |    1.1 |
-| `add_barbell_graph()`               | empty  | 0.86 ms | 4.06 ms | 17.3 ms |         |         |    1.0 |
-| `add_binomial_tree()`               | empty  | 0.58 ms | 2.52 ms | 10.3 ms | 42.9 ms |  197 ms |    1.1 |
-| `add_circulant_graph()`             | empty  | 1.07 ms | 4.57 ms | 19.0 ms | 80.0 ms |  362 ms |    1.1 |
-| `add_complete_bipartite_graph()`    | empty  | 28.6 ms |  551 ms |    12 s |         |         |    2.2 |
-| `add_complete_multipartite_graph()` | empty  | 43.6 ms |  850 ms |    18 s |         |         |    2.2 |
-| `add_cycle_graph()`                 | empty  | 0.54 ms | 2.42 ms | 9.87 ms | 40.6 ms |  190 ms |    1.1 |
-| `add_full_graph()`                  | empty  | 57.9 ms |  1.14 s |         |         |         |    2.2 |
-| `add_full_rary_tree()`              | empty  | 0.59 ms | 2.44 ms | 10.0 ms | 41.8 ms |  192 ms |    1.1 |
-| `add_generalized_petersen_graph()`  | empty  | 0.88 ms | 3.84 ms | 16.4 ms | 68.1 ms |  326 ms |    1.1 |
-| `add_gnm_graph()`                   | empty  | 0.69 ms | 6.58 ms | 8.77 ms | 38.0 ms |  201 ms |    1.2 |
-| `add_gnp_graph()`                   | empty  | 0.56 ms | 4.02 ms | 41.5 ms |  569 ms |  8.68 s |    2.0 |
-| `add_grid_2d()`                     | empty  | 0.87 ms | 4.12 ms | 17.5 ms | 74.2 ms |  344 ms |    1.1 |
-| `add_grid_graph()`                  | empty  | 1.01 ms | 4.79 ms | 20.7 ms | 86.9 ms |  384 ms |    1.1 |
-| `add_hexagonal_lattice_graph()`     | empty  | 1.01 ms | 4.03 ms | 15.5 ms | 66.7 ms |  294 ms |    1.1 |
-| `add_hypercube_graph()`             | empty  | 2.05 ms | 10.9 ms | 54.3 ms |  270 ms |  1.38 s |    1.2 |
-| `add_johnson_graph()`               | empty  | 5.75 ms | 66.7 ms |  899 ms |         |         |    1.9 |
-| `add_kneser_graph()`                | empty  | 40.5 ms |  903 ms |    22 s |         |         |    2.3 |
-| `add_ladder_graph()`                | empty  | 0.81 ms | 3.41 ms | 13.9 ms | 60.0 ms |  264 ms |    1.1 |
-| `add_lcf_graph()`                   | empty  | 0.63 ms | 2.50 ms | 10.5 ms | 42.8 ms |  204 ms |    1.1 |
-| `add_lollipop_graph()`              | empty  | 0.75 ms | 3.26 ms | 13.5 ms | 56.8 ms |  253 ms |    1.1 |
-| `add_mycielski_graph()`             | empty  | 4.73 ms | 47.1 ms |  490 ms |  5.31 s |         |    1.7 |
-| `add_named_graph()`                 | empty  | 0.05 ms |         |         |         |         |      – |
-| `add_pa_graph()`                    | empty  | 0.53 ms | 3.19 ms | 26.2 ms |  292 ms |  4.66 s |    2.0 |
-| `add_path_graph()`                  | empty  | 0.59 ms | 2.40 ms | 9.92 ms | 40.9 ms |  187 ms |    1.1 |
-| `add_prism_graph()`                 | empty  | 0.81 ms | 3.40 ms | 13.8 ms | 58.1 ms |  271 ms |    1.1 |
-| `add_random_geometric_graph()`      | empty  | 0.57 ms | 3.11 ms | 20.6 ms |  208 ms |  2.80 s |    1.9 |
-| `add_smallworld_graph()`            | empty  | 0.68 ms | 2.93 ms | 12.8 ms | 55.6 ms |  277 ms |    1.2 |
-| `add_star_graph()`                  | empty  | 0.58 ms | 2.36 ms | 9.59 ms | 40.1 ms |  187 ms |    1.1 |
-| `add_tadpole_graph()`               | empty  | 0.59 ms | 2.51 ms | 10.1 ms | 42.5 ms |  192 ms |    1.1 |
-| `add_triangular_lattice_graph()`    | empty  | 0.44 ms | 1.68 ms | 6.80 ms | 28.1 ms |  122 ms |    1.1 |
-| `add_turan_graph()`                 | empty  | 44.5 ms |  869 ms |    18 s |         |         |    2.2 |
-| `add_wheel_graph()`                 | empty  | 1.00 ms | 4.30 ms | 17.3 ms | 74.5 ms |  354 ms |    1.1 |
-| `add_windmill_graph()`              | empty  | 1.28 ms | 5.42 ms | 22.6 ms | 95.7 ms |  427 ms |    1.1 |
+| `add_balanced_tree()`               | empty  | 0.09 ms | 0.32 ms | 1.24 ms | 4.78 ms | 22.8 ms |    1.1 |
+| `add_barbell_graph()`               | empty  | 0.13 ms | 0.43 ms | 1.76 ms |         |         |      – |
+| `add_binomial_tree()`               | empty  | 0.09 ms | 0.33 ms | 1.33 ms | 5.40 ms | 24.4 ms |    1.1 |
+| `add_circulant_graph()`             | empty  | 0.18 ms | 0.73 ms | 2.82 ms | 11.9 ms | 58.5 ms |    1.1 |
+| `add_complete_bipartite_graph()`    | empty  | 1.30 ms | 22.4 ms |  438 ms |         |         |    2.1 |
+| `add_complete_multipartite_graph()` | empty  | 2.47 ms | 42.6 ms |  790 ms |         |         |    2.1 |
+| `add_cycle_graph()`                 | empty  | 0.08 ms | 0.29 ms | 1.02 ms | 4.04 ms | 19.2 ms |    1.1 |
+| `add_full_graph()`                  | empty  | 3.72 ms | 64.9 ms |  1.27 s |         |         |    2.1 |
+| `add_full_rary_tree()`              | empty  | 0.10 ms | 0.34 ms | 1.33 ms | 5.31 ms | 24.6 ms |    1.1 |
+| `add_generalized_petersen_graph()`  | empty  | 0.19 ms | 0.89 ms | 3.64 ms | 15.8 ms | 96.7 ms |    1.3 |
+| `add_gnm_graph()`                   | empty  | 0.29 ms | 4.70 ms | 0.80 ms | 3.31 ms | 16.8 ms |    1.2 |
+| `add_gnp_graph()`                   | empty  | 0.07 ms | 0.21 ms | 0.88 ms | 3.47 ms | 16.9 ms |    1.1 |
+| `add_grid_2d()`                     | empty  | 0.14 ms | 0.54 ms | 2.40 ms | 10.3 ms | 46.6 ms |    1.1 |
+| `add_grid_graph()`                  | empty  | 0.29 ms | 1.10 ms | 4.74 ms | 19.6 ms | 87.7 ms |    1.1 |
+| `add_hexagonal_lattice_graph()`     | empty  | 0.25 ms | 0.96 ms | 3.43 ms | 14.5 ms | 65.2 ms |    1.1 |
+| `add_hypercube_graph()`             | empty  | 0.29 ms | 1.29 ms | 5.84 ms | 26.5 ms |  128 ms |    1.1 |
+| `add_johnson_graph()`               | empty  | 1.78 ms | 27.0 ms |  452 ms |         |         |    2.0 |
+| `add_kneser_graph()`                | empty  | 2.39 ms | 48.0 ms |  1.02 s |         |         |    2.2 |
+| `add_ladder_graph()`                | empty  | 0.12 ms | 0.41 ms | 1.77 ms | 7.08 ms | 36.1 ms |    1.2 |
+| `add_lcf_graph()`                   | empty  | 0.14 ms | 0.46 ms | 1.96 ms | 7.48 ms | 35.2 ms |    1.1 |
+| `add_lollipop_graph()`              | empty  | 0.11 ms | 0.39 ms | 1.67 ms | 6.63 ms | 32.4 ms |    1.1 |
+| `add_mycielski_graph()`             | empty  | 0.75 ms | 7.35 ms | 77.9 ms |  732 ms |  7.08 s |    1.6 |
+| `add_named_graph()`                 | empty  | 0.02 ms |         |         |         |         |      – |
+| `add_pa_graph()`                    | empty  | 0.06 ms | 0.18 ms | 0.68 ms | 2.80 ms | 14.6 ms |    1.2 |
+| `add_path_graph()`                  | empty  | 0.08 ms | 0.27 ms | 0.99 ms | 4.15 ms | 19.2 ms |    1.1 |
+| `add_prism_graph()`                 | empty  | 0.10 ms | 0.36 ms | 1.37 ms | 5.69 ms | 28.6 ms |    1.2 |
+| `add_random_geometric_graph()`      | empty  | 0.18 ms | 1.10 ms | 12.3 ms |  172 ms |  2.63 s |    2.0 |
+| `add_smallworld_graph()`            | empty  | 0.08 ms | 0.23 ms | 0.92 ms | 3.63 ms | 20.0 ms |    1.2 |
+| `add_star_graph()`                  | empty  | 0.09 ms | 0.28 ms | 1.03 ms | 4.19 ms | 20.1 ms |    1.1 |
+| `add_tadpole_graph()`               | empty  | 0.09 ms | 0.36 ms | 1.47 ms | 5.82 ms | 28.6 ms |    1.1 |
+| `add_triangular_lattice_graph()`    | empty  | 0.11 ms | 0.31 ms | 1.17 ms | 4.72 ms | 19.2 ms |    1.0 |
+| `add_turan_graph()`                 | empty  | 2.39 ms | 42.4 ms |  792 ms |         |         |    2.1 |
+| `add_wheel_graph()`                 | empty  | 0.13 ms | 0.55 ms | 2.11 ms | 8.77 ms | 42.6 ms |    1.1 |
+| `add_windmill_graph()`              | empty  | 0.17 ms | 0.69 ms | 2.71 ms | 12.0 ms | 53.7 ms |    1.1 |
 | `configuration_model()`             | sparse | 0.06 ms | 0.16 ms | 0.50 ms | 2.05 ms | 9.50 ms |    1.1 |
 | `degree_preserving_rewire()`        | sparse | 0.27 ms | 0.99 ms | 3.84 ms | 16.7 ms | 73.3 ms |    1.1 |
-| `expected_degree_graph()`           | sparse | 0.20 ms | 2.30 ms | 35.1 ms |  554 ms |  8.84 s |    2.0 |
-| `generate_stochastic_block_model()` | sparse | 0.19 ms | 2.18 ms | 33.1 ms |  526 ms |  8.37 s |    2.0 |
+| `expected_degree_graph()`           | sparse | 0.09 ms | 0.25 ms | 1.00 ms | 4.05 ms | 17.8 ms |    1.1 |
+| `generate_stochastic_block_model()` | sparse | 0.06 ms | 0.17 ms | 0.55 ms | 2.29 ms | 10.9 ms |    1.1 |
 
 ### Community Benchmarks
 
-| Method                                  | Graph |     250 |   1,000 |   4,000 | 16,000 | 64,000 | Growth |
-| :-------------------------------------- | :---- | ------: | ------: | ------: | -----: | -----: | -----: |
-| `add_caveman_graph()`                   | empty | 2.27 ms | 9.66 ms | 40.7 ms | 172 ms | 752 ms |    1.1 |
-| `add_connected_caveman_graph()`         | empty | 2.34 ms | 10.1 ms | 42.5 ms | 179 ms | 791 ms |    1.1 |
-| `add_gaussian_random_partition_graph()` | empty | 1.64 ms | 7.61 ms | 32.8 ms | 136 ms | 629 ms |    1.1 |
-| `add_lfr_graph()`                       | empty | 1.83 ms | 7.92 ms | 34.7 ms | 142 ms | 629 ms |    1.1 |
-| `add_planted_partition_graph()`         | empty | 1.55 ms | 6.65 ms | 27.9 ms | 120 ms | 539 ms |    1.1 |
-| `add_random_partition_graph()`          | empty | 1.56 ms | 6.63 ms | 28.3 ms | 118 ms | 544 ms |    1.1 |
-| `add_relaxed_caveman_graph()`           | empty | 2.32 ms | 9.72 ms | 40.4 ms | 174 ms | 788 ms |    1.1 |
-| `add_ring_of_cliques()`                 | empty | 2.38 ms | 9.89 ms | 41.4 ms | 178 ms | 781 ms |    1.1 |
+| Method                                  | Graph |     250 |   1,000 |   4,000 |  16,000 |  64,000 | Growth |
+| :-------------------------------------- | :---- | ------: | ------: | ------: | ------: | ------: | -----: |
+| `add_caveman_graph()`                   | empty | 0.23 ms | 1.05 ms | 4.18 ms | 18.5 ms | 78.2 ms |    1.0 |
+| `add_connected_caveman_graph()`         | empty | 0.35 ms | 1.42 ms | 5.74 ms | 23.8 ms | 98.4 ms |    1.0 |
+| `add_gaussian_random_partition_graph()` | empty | 0.22 ms | 0.96 ms | 3.96 ms | 18.7 ms | 89.0 ms |    1.1 |
+| `add_lfr_graph()`                       | empty | 0.63 ms | 3.02 ms | 14.2 ms | 55.9 ms |  248 ms |    1.1 |
+| `add_planted_partition_graph()`         | empty | 0.21 ms | 0.85 ms | 3.50 ms | 15.7 ms | 74.0 ms |    1.1 |
+| `add_random_partition_graph()`          | empty | 0.21 ms | 0.89 ms | 3.61 ms | 15.1 ms | 72.1 ms |    1.1 |
+| `add_relaxed_caveman_graph()`           | empty | 0.24 ms | 1.09 ms | 4.42 ms | 20.1 ms | 92.7 ms |    1.1 |
+| `add_ring_of_cliques()`                 | empty | 0.26 ms | 1.20 ms | 4.73 ms | 21.5 ms | 92.8 ms |    1.1 |
 
 ### Random Graph Models
 
-| Method                                 | Graph |     250 |   1,000 |   4,000 |  16,000 | 64,000 | Growth |
-| :------------------------------------- | :---- | ------: | ------: | ------: | ------: | -----: | -----: |
-| `add_connected_watts_strogatz_graph()` | empty | 1.05 ms | 4.34 ms | 18.1 ms | 77.4 ms | 341 ms |    1.1 |
-| `add_dual_barabasi_albert_graph()`     | empty | 1.06 ms | 4.40 ms | 18.5 ms | 80.2 ms | 381 ms |    1.1 |
-| `add_extended_barabasi_albert_graph()` | empty | 1.40 ms | 8.90 ms | 71.5 ms |  864 ms |   13 s |    2.0 |
-| `add_newman_watts_strogatz_graph()`    | empty | 1.16 ms | 4.85 ms | 19.7 ms | 84.9 ms | 379 ms |    1.1 |
-| `add_powerlaw_cluster_graph()`         | empty | 1.08 ms | 4.52 ms | 19.0 ms | 79.9 ms | 387 ms |    1.1 |
-| `add_random_labeled_tree()`            | empty | 0.60 ms | 2.56 ms | 10.4 ms | 44.1 ms | 197 ms |    1.1 |
-| `add_random_lobster()`                 | empty | 0.39 ms | 1.97 ms | 8.24 ms | 34.3 ms | 148 ms |    1.1 |
-| `add_random_powerlaw_tree()`           | empty | 0.60 ms | 2.96 ms | 12.5 ms | 43.6 ms |  error |    0.9 |
-| `add_random_regular_graph()`           | empty | 0.82 ms | 3.47 ms | 14.5 ms | 63.5 ms | 275 ms |    1.1 |
+| Method                                 | Graph |     250 |   1,000 |   4,000 |  16,000 |  64,000 | Growth |
+| :------------------------------------- | :---- | ------: | ------: | ------: | ------: | ------: | -----: |
+| `add_connected_watts_strogatz_graph()` | empty | 0.13 ms | 0.51 ms | 2.05 ms | 7.98 ms | 38.2 ms |    1.1 |
+| `add_dual_barabasi_albert_graph()`     | empty | 0.14 ms | 0.57 ms | 2.41 ms | 9.89 ms | 43.6 ms |    1.1 |
+| `add_extended_barabasi_albert_graph()` | empty | 0.48 ms | 4.72 ms | 54.6 ms |  807 ms |    13 s |    2.0 |
+| `add_newman_watts_strogatz_graph()`    | empty | 0.16 ms | 0.64 ms | 2.71 ms | 11.1 ms | 55.8 ms |    1.2 |
+| `add_powerlaw_cluster_graph()`         | empty | 0.15 ms | 0.67 ms | 2.69 ms | 11.8 ms | 55.7 ms |    1.1 |
+| `add_random_labeled_tree()`            | empty | 0.10 ms | 0.37 ms | 1.50 ms | 6.43 ms | 30.6 ms |    1.1 |
+| `add_random_lobster()`                 | empty | 0.08 ms | 0.30 ms | 1.19 ms | 4.91 ms | 20.5 ms |    1.0 |
+| `add_random_powerlaw_tree()`           | empty | 0.11 ms | 0.78 ms | 3.48 ms | 7.86 ms |   error |    0.6 |
+| `add_random_regular_graph()`           | empty | 0.13 ms | 0.47 ms | 2.13 ms | 9.53 ms | 41.0 ms |    1.1 |
 
 - `add_random_powerlaw_tree()` at 64,000 nodes: ValueError: no valid tree degree sequence found in 100000 tries; raise tries or gamma
 
@@ -317,71 +317,71 @@ time, 2 for quadratic. The arguments of each call are in `scripts/benchmarks/res
 
 | Method                               | Graph |     250 |   1,000 |   4,000 |  16,000 |  64,000 | Growth |
 | :----------------------------------- | :---- | ------: | ------: | ------: | ------: | ------: | -----: |
-| `add_directed_configuration_model()` | empty | 1.03 ms | 4.58 ms | 18.7 ms | 81.1 ms |  377 ms |    1.1 |
-| `add_directed_havel_hakimi_graph()`  | empty | 1.08 ms | 4.45 ms | 18.7 ms | 80.1 ms |  357 ms |    1.1 |
-| `add_havel_hakimi_graph()`           | empty | 0.59 ms | 2.56 ms | 10.3 ms | 43.2 ms |  200 ms |    1.1 |
-| `add_joint_degree_graph()`           | empty | 0.35 ms | 1.34 ms | 5.42 ms | 22.4 ms | 96.5 ms |    1.1 |
-| `add_random_degree_sequence_graph()` | empty | 0.63 ms | 2.62 ms | 10.7 ms | 45.6 ms |  207 ms |    1.1 |
+| `add_directed_configuration_model()` | empty | 0.14 ms | 0.61 ms | 2.37 ms | 9.40 ms | 41.7 ms |    1.1 |
+| `add_directed_havel_hakimi_graph()`  | empty | 0.17 ms | 0.67 ms | 2.61 ms | 11.0 ms | 50.5 ms |    1.1 |
+| `add_havel_hakimi_graph()`           | empty | 0.13 ms | 0.42 ms | 1.79 ms | 6.59 ms | 32.6 ms |    1.2 |
+| `add_joint_degree_graph()`           | empty | 0.10 ms | 0.27 ms | 1.04 ms | 4.44 ms | 19.4 ms |    1.1 |
+| `add_random_degree_sequence_graph()` | empty | 0.13 ms | 0.46 ms | 1.91 ms | 7.70 ms | 37.1 ms |    1.1 |
 
 ### Directed Growth Models
 
-| Method                     | Graph |     250 |   1,000 |   4,000 |  16,000 | 64,000 | Growth |
-| :------------------------- | :---- | ------: | ------: | ------: | ------: | -----: | -----: |
-| `add_gn_graph()`           | empty | 0.61 ms | 2.60 ms | 10.6 ms | 44.7 ms | 210 ms |    1.1 |
-| `add_gnc_graph()`          | empty | 2.48 ms | 13.4 ms | 70.2 ms |  371 ms | 2.13 s |    1.3 |
-| `add_gnr_graph()`          | empty | 0.60 ms | 2.55 ms | 10.5 ms | 43.7 ms | 203 ms |    1.1 |
-| `add_random_k_out_graph()` | empty | 1.52 ms | 6.63 ms | 27.7 ms |  119 ms | 600 ms |    1.2 |
-| `add_scale_free_graph()`   | empty | 1.00 ms | 4.45 ms | 18.8 ms | 83.8 ms | 399 ms |    1.1 |
+| Method                     | Graph |     250 |   1,000 |   4,000 |  16,000 |  64,000 | Growth |
+| :------------------------- | :---- | ------: | ------: | ------: | ------: | ------: | -----: |
+| `add_gn_graph()`           | empty | 0.11 ms | 0.40 ms | 1.81 ms | 7.61 ms | 38.5 ms |    1.2 |
+| `add_gnc_graph()`          | empty | 0.22 ms | 1.23 ms | 6.00 ms | 35.5 ms |  153 ms |    1.1 |
+| `add_gnr_graph()`          | empty | 0.10 ms | 0.36 ms | 1.57 ms | 6.62 ms | 30.6 ms |    1.1 |
+| `add_random_k_out_graph()` | empty | 0.19 ms | 0.87 ms | 3.67 ms | 16.9 ms | 83.7 ms |    1.2 |
+| `add_scale_free_graph()`   | empty | 0.15 ms | 0.63 ms | 2.70 ms | 11.1 ms | 56.7 ms |    1.2 |
 
 ### Geometric Graphs
 
 | Method                               | Graph |     250 |   1,000 |   4,000 | 16,000 | 64,000 | Growth |
 | :----------------------------------- | :---- | ------: | ------: | ------: | -----: | -----: | -----: |
-| `add_geographical_threshold_graph()` | empty | 5.35 ms | 24.8 ms |  130 ms | 797 ms | 6.52 s |    1.5 |
-| `add_navigable_small_world_graph()`  | empty | 1.80 ms | 15.3 ms |  194 ms | 2.69 s |        |    1.9 |
-| `add_soft_random_geometric_graph()`  | empty | 1.08 ms | 5.55 ms | 33.9 ms | 302 ms | 3.77 s |    1.8 |
-| `add_waxman_graph()`                 | empty | 2.21 ms | 39.3 ms |  740 ms |        |        |    2.1 |
+| `add_geographical_threshold_graph()` | empty | 0.58 ms | 3.50 ms | 28.2 ms | 335 ms | 4.42 s |    1.9 |
+| `add_navigable_small_world_graph()`  | empty | 0.69 ms | 10.4 ms |  166 ms | 2.56 s |        |    2.0 |
+| `add_soft_random_geometric_graph()`  | empty | 0.24 ms | 1.71 ms | 16.8 ms | 227 ms | 3.41 s |    2.0 |
+| `add_waxman_graph()`                 | empty | 0.56 ms | 8.35 ms |  156 ms |        |        |    2.1 |
 
 ### Bipartite Generators
 
-| Method                                          | Graph |     250 |   1,000 |   4,000 |  16,000 | 64,000 | Growth |
-| :---------------------------------------------- | :---- | ------: | ------: | ------: | ------: | -----: | -----: |
-| `add_bipartite_configuration_model()`           | empty | 0.67 ms | 2.94 ms | 11.6 ms | 49.8 ms | 238 ms |    1.1 |
-| `add_bipartite_gnm_graph()`                     | empty | 1.12 ms | 4.57 ms | 19.7 ms | 84.7 ms | 389 ms |    1.1 |
-| `add_bipartite_gnp_graph()`                     | empty | 1.10 ms | 4.65 ms | 19.7 ms | 86.1 ms | 386 ms |    1.1 |
-| `add_bipartite_havel_hakimi_graph()`            | empty | 0.70 ms | 3.66 ms | 27.9 ms |  339 ms | 5.43 s |    2.0 |
-| `add_bipartite_preferential_attachment_graph()` | empty | 0.67 ms | 2.65 ms | 11.5 ms | 48.6 ms | 221 ms |    1.1 |
+| Method                                          | Graph |     250 |   1,000 |   4,000 |  16,000 |  64,000 | Growth |
+| :---------------------------------------------- | :---- | ------: | ------: | ------: | ------: | ------: | -----: |
+| `add_bipartite_configuration_model()`           | empty | 0.14 ms | 0.52 ms | 1.96 ms | 8.42 ms | 38.5 ms |    1.1 |
+| `add_bipartite_gnm_graph()`                     | empty | 0.17 ms | 0.61 ms | 2.44 ms | 10.2 ms | 47.3 ms |    1.1 |
+| `add_bipartite_gnp_graph()`                     | empty | 0.17 ms | 0.60 ms | 2.49 ms | 10.6 ms | 48.0 ms |    1.1 |
+| `add_bipartite_havel_hakimi_graph()`            | empty | 0.15 ms | 0.59 ms | 2.11 ms | 9.16 ms | 40.9 ms |    1.1 |
+| `add_bipartite_preferential_attachment_graph()` | empty | 0.14 ms | 0.48 ms | 1.88 ms | 7.86 ms | 36.5 ms |    1.1 |
 
 ### Expanders
 
 | Method                                | Graph  |     250 |   1,000 |   4,000 |  16,000 |  64,000 | Growth |
 | :------------------------------------ | :----- | ------: | ------: | ------: | ------: | ------: | -----: |
-| `add_chordal_cycle_graph()`           | empty  | 0.80 ms | 3.50 ms | 14.4 ms | 62.4 ms |  279 ms |    1.1 |
-| `add_margulis_gabber_galil_graph()`   | empty  | 1.71 ms | 7.87 ms | 34.2 ms |  147 ms |  665 ms |    1.1 |
-| `add_maybe_regular_expander()`        | empty  | 1.06 ms | 4.41 ms | 17.9 ms | 79.6 ms |  364 ms |    1.1 |
-| `add_paley_graph()`                   | empty  | 30.6 ms |  571 ms |    11 s |         |         |    2.2 |
-| `add_random_regular_expander_graph()` | empty  | 9.05 ms |  466 ms |    39 s |         |         |    3.2 |
+| `add_chordal_cycle_graph()`           | empty  | 0.12 ms | 0.46 ms | 1.80 ms | 7.68 ms | 35.3 ms |    1.1 |
+| `add_margulis_gabber_galil_graph()`   | empty  | 0.19 ms | 0.85 ms | 3.61 ms | 16.0 ms | 76.9 ms |    1.1 |
+| `add_maybe_regular_expander()`        | empty  | 0.14 ms | 0.55 ms | 2.27 ms | 10.3 ms | 48.4 ms |    1.1 |
+| `add_paley_graph()`                   | empty  | 2.16 ms | 46.2 ms |  733 ms |         |         |    2.0 |
+| `add_random_regular_expander_graph()` | empty  | 8.13 ms |  463 ms |    39 s |         |         |    3.2 |
 | `is_regular_expander()`               | sparse | 0.03 ms | 0.10 ms | 0.35 ms | 1.35 ms | 5.80 ms |    1.0 |
 
 ### Special Generators
 
-| Method                               | Graph |     250 |   1,000 |   4,000 |  16,000 | 64,000 | Growth |
-| :----------------------------------- | :---- | ------: | ------: | ------: | ------: | -----: | -----: |
-| `add_duplication_divergence_graph()` | empty | 0.88 ms | 4.42 ms | 19.5 ms | 89.7 ms | 448 ms |    1.2 |
-| `add_interval_graph()`               | empty | 1.68 ms | 7.20 ms | 29.9 ms |  127 ms | 549 ms |    1.1 |
-| `add_partial_duplication_graph()`    | empty | 1.75 ms | 8.56 ms | 45.1 ms |  223 ms | 1.28 s |    1.3 |
-| `add_prefix_tree()`                  | empty | 3.18 ms | 11.0 ms | 37.7 ms |  131 ms | 488 ms |    0.9 |
-| `add_random_clustered_graph()`       | empty | 1.07 ms | 4.58 ms | 19.0 ms | 81.5 ms | 382 ms |    1.1 |
-| `add_random_internet_as_graph()`     | empty | 1.26 ms | 8.12 ms | 85.1 ms |  2.14 s |        |    2.3 |
-| `add_random_kernel_graph()`          | empty | 1.15 ms | 5.09 ms | 20.3 ms | 87.0 ms | 390 ms |    1.1 |
-| `add_sudoku_graph()`                 | empty | 1.46 ms |         |         |         |        |      – |
-| `add_visibility_graph()`             | empty | 0.78 ms | 3.36 ms | 16.9 ms |  125 ms | 1.39 s |    1.7 |
+| Method                               | Graph |     250 |   1,000 |   4,000 |  16,000 |  64,000 | Growth |
+| :----------------------------------- | :---- | ------: | ------: | ------: | ------: | ------: | -----: |
+| `add_duplication_divergence_graph()` | empty | 0.14 ms | 0.61 ms | 2.70 ms | 11.4 ms | 52.3 ms |    1.1 |
+| `add_interval_graph()`               | empty | 0.30 ms | 1.28 ms | 5.31 ms | 23.4 ms |  103 ms |    1.1 |
+| `add_partial_duplication_graph()`    | empty | 0.21 ms | 0.99 ms | 5.07 ms | 25.7 ms |  120 ms |    1.1 |
+| `add_prefix_tree()`                  | empty | 0.85 ms | 2.88 ms | 9.63 ms | 34.9 ms |  145 ms |    1.0 |
+| `add_random_clustered_graph()`       | empty | 0.16 ms | 0.70 ms | 2.81 ms | 11.7 ms | 56.9 ms |    1.1 |
+| `add_random_internet_as_graph()`     | empty | 0.52 ms | 4.96 ms | 69.4 ms |  2.05 s |         |    2.4 |
+| `add_random_kernel_graph()`          | empty | 0.29 ms | 1.19 ms | 4.65 ms | 18.5 ms | 81.7 ms |    1.1 |
+| `add_sudoku_graph()`                 | empty | 0.13 ms |         |         |         |         |      – |
+| `add_visibility_graph()`             | empty | 0.22 ms | 1.06 ms | 7.59 ms | 85.7 ms |  1.21 s |    1.9 |
 
 ### Small Graph Enumeration
 
 | Method                            | Graph  |     250 |   1,000 |   4,000 |  16,000 |  64,000 | Growth |
 | :-------------------------------- | :----- | ------: | ------: | ------: | ------: | ------: | -----: |
-| `add_atlas_graph()`               | empty  | 0.04 ms |         |         |         |         |      – |
+| `add_atlas_graph()`               | empty  | 0.02 ms |         |         |         |         |      – |
 | `is_valid_tree_degree_sequence()` | sparse | 0.01 ms | 0.04 ms | 0.13 ms | 0.45 ms | 1.83 ms |      – |
 
 ### Graph Layout
@@ -516,7 +516,7 @@ time, 2 for quadratic. The arguments of each call are in `scripts/benchmarks/res
 
 | Method               | Graph  |     250 |   1,000 |   4,000 |  16,000 |  64,000 | Growth |
 | :------------------- | :----- | ------: | ------: | ------: | ------: | ------: | -----: |
-| `add_knn_edges()`    | sparse | 1.20 ms | 5.21 ms | 29.0 ms |  244 ms |  2.95 s |    1.8 |
+| `add_knn_edges()`    | sparse | 1.23 ms | 5.28 ms | 28.9 ms |  246 ms |  3.00 s |    1.8 |
 | `get_node_vectors()` | sparse | 0.17 ms | 0.42 ms | 1.49 ms | 5.80 ms | 24.5 ms |    1.0 |
 | `set_node_vectors()` | sparse | 0.24 ms | 0.82 ms | 3.11 ms | 13.4 ms | 56.5 ms |    1.0 |
 | `vector_search()`    | sparse | 0.21 ms | 0.37 ms | 0.72 ms | 1.93 ms | 7.34 ms |    1.0 |
@@ -764,7 +764,7 @@ time, 2 for quadratic. The arguments of each call are in `scripts/benchmarks/res
 | Method                        | Graph    |     250 |   1,000 |   4,000 |  16,000 |  64,000 | Growth |
 | :---------------------------- | :------- | ------: | ------: | ------: | ------: | ------: | -----: |
 | `cycle_basis()`               | sparse   | 0.16 ms | 0.91 ms | 7.35 ms | 85.5 ms |  1.21 s |    1.9 |
-| `directed_cycle_basis()`      | directed |  > 8 GB |         |         |         |         |      – |
+| `directed_cycle_basis()`      | directed | 0.12 ms | 0.50 ms | 2.68 ms | 12.9 ms | 61.3 ms |    1.1 |
 | `has_cycles()`                | sparse   | 0.01 ms | 0.03 ms | 0.12 ms | 0.65 ms | 2.41 ms |      – |
 | `minimum_cycle_basis()`       | sparse   | 2.69 ms | 52.4 ms |  1.15 s |         |         |    2.2 |
 | `minimum_feedback_edge_set()` | sparse   | 0.23 ms | 0.90 ms | 3.95 ms | 17.1 ms | 83.5 ms |    1.1 |
@@ -1105,7 +1105,7 @@ time, 2 for quadratic. The arguments of each call are in `scripts/benchmarks/res
 
 | Method                       | Graph    |       250 |     1,000 |     4,000 |    16,000 |    64,000 | Growth |
 | :--------------------------- | :------- | --------: | --------: | --------: | --------: | --------: | -----: |
-| `add_reverse_edges_ws()`     | directed |   0.14 ms |   0.85 ms |   3.20 ms |   17.8 ms |    104 ms |    1.3 |
+| `add_reverse_edges_ws()`     | directed |   0.02 ms |   0.02 ms |   0.02 ms |   0.02 ms |   0.03 ms |      – |
 | `cartesian_product()`        | sparse   |   2.30 ms |   8.87 ms |   42.9 ms |    174 ms |    800 ms |    1.1 |
 | `compose()`                  | sparse   |   0.13 ms |   0.46 ms |   1.91 ms |   10.5 ms |   66.3 ms |    1.3 |
 | `compose_all()`              | sparse   |   0.14 ms |   0.46 ms |   2.00 ms |   9.87 ms |   62.6 ms |    1.3 |
@@ -1193,8 +1193,8 @@ time, 2 for quadratic. The arguments of each call are in `scripts/benchmarks/res
 | Method                            | Graph    |     250 |   1,000 |   4,000 |  16,000 |  64,000 | Growth |
 | :-------------------------------- | :------- | ------: | ------: | ------: | ------: | ------: | -----: |
 | `directed_steiner_tree()`         | directed | 0.54 ms | 1.83 ms | 7.91 ms | 36.1 ms |  318 ms |    1.6 |
-| `from_nested_tuple()`             | tree     | 0.99 ms | 4.17 ms | 16.8 ms | 70.6 ms |  301 ms |    1.0 |
-| `from_prufer_sequence()`          | sparse   | 0.90 ms | 3.92 ms | 15.7 ms | 65.6 ms |  291 ms |    1.1 |
+| `from_nested_tuple()`             | tree     | 0.98 ms | 4.08 ms | 16.6 ms | 71.2 ms |  295 ms |    1.0 |
+| `from_prufer_sequence()`          | sparse   | 0.89 ms | 3.80 ms | 15.6 ms | 67.1 ms |  285 ms |    1.0 |
 | `join_trees()`                    | sparse   | 0.18 ms | 0.47 ms | 1.97 ms | 9.69 ms | 55.6 ms |    1.3 |
 | `maximum_branching()`             | directed | 0.41 ms | 1.62 ms | 6.73 ms | 29.4 ms |  148 ms |    1.2 |
 | `maximum_spanning_arborescence()` | directed | 0.39 ms | 1.50 ms | 6.48 ms | 29.0 ms |  146 ms |    1.2 |
