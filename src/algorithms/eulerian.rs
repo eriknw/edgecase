@@ -495,16 +495,19 @@ fn min_cost_pairing(cost: &[Vec<f64>]) -> Vec<(usize, usize)> {
         return pairs;
     }
     // Greedy: cheapest available pair first
-    let mut cand: Vec<(f64, usize, usize)> = Vec::new();
+    // Indices as u32 keep the k^2 / 2 candidates to 16 bytes each, and as no two are equal an
+    // unstable sort (which needs no buffer) gives the same order as a stable one
+    let mut cand: Vec<(f64, u32, u32)> = Vec::with_capacity(k * (k - 1) / 2);
     for i in 0..k {
         for j in (i + 1)..k {
-            cand.push((cost[i][j], i, j));
+            cand.push((cost[i][j], i as u32, j as u32));
         }
     }
-    cand.sort_by(|a, b| a.0.total_cmp(&b.0).then((a.1, a.2).cmp(&(b.1, b.2))));
+    cand.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then((a.1, a.2).cmp(&(b.1, b.2))));
     let mut taken = vec![false; k];
     let mut pairs: Vec<(usize, usize)> = Vec::new();
     for (_, i, j) in cand {
+        let (i, j) = (i as usize, j as usize);
         if !taken[i] && !taken[j] {
             taken[i] = true;
             taken[j] = true;
@@ -549,6 +552,7 @@ fn min_cost_pairing(cost: &[Vec<f64>]) -> Vec<(usize, usize)> {
 #[pyo3(signature = (graph, weighted=false))]
 pub fn eulerize(py: Python, graph: &Graph, weighted: bool) -> PyResult<(Graph, Vec<u64>)> {
     use crate::graph::{Edge, Node};
+    use rayon::prelude::*;
     use std::collections::BinaryHeap;
     if graph.is_directed() {
         return Err(pyo3::exceptions::PyValueError::new_err(
@@ -591,42 +595,86 @@ pub fn eulerize(py: Python, graph: &Graph, weighted: bool) -> PyResult<(Graph, V
         .filter(|&v| (ea.outd[v] + ea.ind[v]) % 2 == 1)
         .collect();
 
-    // Shortest paths from each odd node (Dijkstra; ties keep the first predecessor found)
-    let mut dist_rows: Vec<Vec<f64>> = Vec::with_capacity(odd.len());
-    let mut pred_rows: Vec<Vec<Option<(usize, u64)>>> = Vec::with_capacity(odd.len());
-    for &s in &odd {
+    let weights: Vec<Vec<f64>> = ea
+        .adj
+        .iter()
+        .map(|a| a.iter().map(|(_, eid)| weight_of[eid]).collect())
+        .collect();
+
+    // Shortest paths from `s` (Dijkstra; ties keep the first predecessor found), stopping once
+    // `target` is settled if there is one. Without weights every edge counts 1, and a search
+    // level by level, taking each level's nodes from the largest index down, visits the nodes
+    // in the order the heap would, so it finds the same predecessors.
+    let search = |s: usize, target: Option<usize>| {
         let mut dist = vec![f64::INFINITY; n];
         let mut pred: Vec<Option<(usize, u64)>> = vec![None; n];
         dist[s] = 0.0;
-        let mut heap = BinaryHeap::new();
-        heap.push((std::cmp::Reverse(OrdF(0.0)), s));
-        while let Some((std::cmp::Reverse(OrdF(d)), v)) = heap.pop() {
-            if d > dist[v] {
-                continue;
-            }
-            for &(w, eid) in &ea.adj[v] {
-                let nd = d + weight_of[&eid];
-                if nd < dist[w] {
-                    dist[w] = nd;
-                    pred[w] = Some((v, eid));
-                    heap.push((std::cmp::Reverse(OrdF(nd)), w));
+        if weighted {
+            let mut heap = BinaryHeap::new();
+            heap.push((std::cmp::Reverse(OrdF(0.0)), s));
+            while let Some((std::cmp::Reverse(OrdF(d)), v)) = heap.pop() {
+                if d > dist[v] {
+                    continue;
+                }
+                if Some(v) == target {
+                    break;
+                }
+                for (&(w, eid), &c) in ea.adj[v].iter().zip(&weights[v]) {
+                    let nd = d + c;
+                    if nd < dist[w] {
+                        dist[w] = nd;
+                        pred[w] = Some((v, eid));
+                        heap.push((std::cmp::Reverse(OrdF(nd)), w));
+                    }
                 }
             }
+        } else {
+            let (mut level, mut next) = (vec![s], Vec::new());
+            let mut d = 0.0;
+            'levels: while !level.is_empty() {
+                level.sort_unstable_by(|a, b| b.cmp(a));
+                for &v in &level {
+                    if Some(v) == target {
+                        break 'levels;
+                    }
+                    for &(w, eid) in &ea.adj[v] {
+                        if dist[w].is_infinite() {
+                            dist[w] = d + 1.0;
+                            pred[w] = Some((v, eid));
+                            next.push(w);
+                        }
+                    }
+                }
+                std::mem::swap(&mut level, &mut next);
+                next.clear();
+                d += 1.0;
+            }
         }
-        dist_rows.push(dist);
-        pred_rows.push(pred);
-    }
-    let cost: Vec<Vec<f64>> = (0..odd.len())
-        .map(|a| (0..odd.len()).map(|b| dist_rows[a][odd[b]]).collect())
+        (dist, pred)
+    };
+    // The distances between odd nodes, searching from each in parallel; the paths are found
+    // again for just the pairs chosen, rather than kept for every odd node
+    let cost: Vec<Vec<f64>> = odd
+        .par_iter()
+        .map(|&s| {
+            let (dist, _) = search(s, None);
+            odd.iter().map(|&t| dist[t]).collect()
+        })
         .collect();
-    let mut duplicates: Vec<u64> = Vec::new();
-    for (a, b) in min_cost_pairing(&cost) {
-        let mut v = odd[b];
-        while let Some((p, eid)) = pred_rows[a][v] {
-            duplicates.push(eid);
-            v = p;
-        }
-    }
+    let paths: Vec<Vec<u64>> = min_cost_pairing(&cost)
+        .into_par_iter()
+        .map(|(a, b)| {
+            let (_, pred) = search(odd[a], Some(odd[b]));
+            let mut path = Vec::new();
+            let mut v = odd[b];
+            while let Some((p, eid)) = pred[v] {
+                path.push(eid);
+                v = p;
+            }
+            path
+        })
+        .collect();
+    let duplicates: Vec<u64> = paths.into_iter().flatten().collect();
 
     // Build the result: same nodes (IDs kept) and edges, then the duplicates
     let mut result = Graph::new_rust(false, graph.is_weighted());
