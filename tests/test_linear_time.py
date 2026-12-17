@@ -82,6 +82,13 @@ def torus(n):
     return ec.Graph(edges_df=pl.DataFrame({"from": [*cells, *cells], "to": [*right, *down]}))
 
 
+def doubled_torus(n):
+    """`torus(n)` with one edge doubled, so no longer simple."""
+    g = torus(n)
+    g.add_edge("0", "1")
+    return g
+
+
 def k5_chain(n):
     """About n / 5 copies of K5 in a row, each joined to the next by two edges: 2-edge-connected,
     with every node of degree 4 or more."""
@@ -122,6 +129,12 @@ GROWTH = {
     "edge_connectivity": (directed, lambda g, n: g.edge_connectivity()),
     "edge_connectivity_undirected": (sparse, lambda g, n: g.edge_connectivity()),
     "edge_connectivity_bridgeless": (torus, lambda g, n: g.edge_connectivity()),
+    # parallel edges: contractions, then a Gomory-Hu tree cut off at the smallest cut so far
+    "edge_connectivity_multigraph": (doubled_torus, lambda g, n: g.edge_connectivity()),
+    "edge_connectivity_doubled_cycle": (
+        lambda n: from_pairs(2 * [(str(i), str((i + 1) % n)) for i in range(n)]),
+        lambda g, n: g.edge_connectivity(),
+    ),
     "is_locally_k_edge_connected": (
         sparse,
         lambda g, n: g.is_locally_k_edge_connected("0", str(n - 1), 2),
@@ -391,6 +404,27 @@ def clusters(seed):
 def test_edge_connectivity_of_clusters_matches_networkx(seed):
     g, h = clusters(seed)
     assert g.edge_connectivity() == (nx.edge_connectivity(h) if len(h) > 1 else 0)
+
+
+@pytest.mark.parametrize("seed", range(60))
+def test_edge_connectivity_of_multigraphs_is_the_weighted_minimum_cut(seed):
+    # A ring of blocks, each joined to the next by a few edges, with edges repeated up to three
+    # times: the smallest cut is a block's edges or two of the links, mostly above 2
+    rng = random.Random(seed)
+    blocks, size = rng.randrange(2, 8), rng.randrange(2, 7)
+    pairs = []
+    for b in range(blocks):
+        here = [b * size + i for i in range(size)]
+        pairs += [(u, v) for u, v in itertools.combinations(here, 2)] * rng.randrange(1, 3)
+        nxt = (b + 1) % blocks * size
+        pairs += [(rng.choice(here), nxt + rng.randrange(size)) for _ in range(rng.randrange(1, 4))]
+    pairs += [(u, v) for u, v in pairs if rng.random() < 0.2]
+    h = nx.Graph()
+    for u, v in pairs:
+        if u != v:
+            h.add_edge(u, v, weight=h.get_edge_data(u, v, {"weight": 0})["weight"] + 1)
+    g = from_pairs([(str(u), str(v)) for u, v in pairs])
+    assert g.edge_connectivity() == nx.stoer_wagner(h)[0]
 
 
 @pytest.mark.parametrize("seed", range(40))
