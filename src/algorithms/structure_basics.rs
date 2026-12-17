@@ -5,7 +5,7 @@ use crate::algorithms::path_queries::IndexedGraph;
 use crate::graph::Graph;
 use pyo3::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::collections::{BinaryHeap, VecDeque};
+use std::collections::BinaryHeap;
 
 fn require_undirected(graph: &Graph, what: &str) -> PyResult<()> {
     if graph.is_directed() {
@@ -169,10 +169,7 @@ pub fn local_bridges(graph: &Graph, weighted: bool, with_span: bool) -> PyResult
     } else {
         FxHashSet::default()
     };
-    // One distance buffer for every search, reset through `touched` so a short search stays
-    // cheap
-    let mut dist = vec![f64::INFINITY; n];
-    let mut touched: Vec<usize> = Vec::new();
+    let mut search = SpanSearch::new(n);
     for (eid, u, v) in edges {
         let (small, big) = if nbrs[u].len() <= nbrs[v].len() {
             (u, v)
@@ -191,61 +188,164 @@ pub fn local_bridges(graph: &Graph, weighted: bool, with_span: bool) -> PyResult
             continue;
         }
         // Distance u -> v avoiding this one edge
-        for &x in &touched {
-            dist[x] = f64::INFINITY;
-        }
-        touched.clear();
-        dist[u] = 0.0;
-        touched.push(u);
         let span = if weighted {
-            let mut heap = BinaryHeap::new();
-            heap.push((std::cmp::Reverse(OrdF64(0.0)), u));
-            let mut found = f64::INFINITY;
-            while let Some((std::cmp::Reverse(OrdF64(d)), x)) = heap.pop() {
-                if d > dist[x] {
-                    continue;
-                }
-                if x == v {
-                    found = d;
-                    break;
-                }
-                for &(y, e) in &adj[x] {
-                    if e == eid {
-                        continue;
-                    }
-                    let nd = d + weight[&e];
-                    if nd < dist[y] {
-                        if dist[y].is_infinite() {
-                            touched.push(y);
-                        }
-                        dist[y] = nd;
-                        heap.push((std::cmp::Reverse(OrdF64(nd)), y));
-                    }
-                }
-            }
-            found
+            search.weighted(&adj, &weight, u, v, eid)
         } else {
-            let mut queue = VecDeque::from([u]);
-            let mut found = f64::INFINITY;
-            'bfs: while let Some(x) = queue.pop_front() {
-                for &(y, e) in &adj[x] {
-                    if e == eid || dist[y].is_finite() {
-                        continue;
-                    }
-                    dist[y] = dist[x] + 1.0;
-                    touched.push(y);
-                    if y == v {
-                        found = dist[y];
-                        break 'bfs;
-                    }
-                    queue.push_back(y);
-                }
-            }
-            found
+            search.hops(&adj, u, v, eid)
         };
         out.push((eid, span));
     }
     Ok(out)
+}
+
+/// Searches between the two ends of an edge with that edge left out, from both ends at once so
+/// that each covers only about the square root of what a search from one end would. The
+/// buffers are shared by every search and marked with the search's number, so a short search
+/// stays cheap.
+struct SpanSearch {
+    run: Vec<u32>,
+    dist: [Vec<f64>; 2],
+    // For the weighted search, the node each node was reached from and the edge's weight
+    pred: [Vec<(usize, f64)>; 2],
+    current: u32,
+}
+
+impl SpanSearch {
+    fn new(n: usize) -> Self {
+        SpanSearch {
+            run: vec![0; n],
+            dist: [vec![0.0; n], vec![0.0; n]],
+            pred: [vec![(0, 0.0); n], vec![(0, 0.0); n]],
+            current: 0,
+        }
+    }
+
+    /// Start a search; afterwards `dist(side, x)` is infinite for every node
+    fn start(&mut self) {
+        self.current += 1;
+    }
+
+    fn dist(&self, side: usize, x: usize) -> f64 {
+        if self.run[x] == self.current {
+            self.dist[side][x]
+        } else {
+            f64::INFINITY
+        }
+    }
+
+    fn set(&mut self, side: usize, x: usize, d: f64) {
+        if self.run[x] != self.current {
+            self.run[x] = self.current;
+            self.dist[0][x] = f64::INFINITY;
+            self.dist[1][x] = f64::INFINITY;
+        }
+        self.dist[side][x] = d;
+    }
+
+    /// Hops from u to v. Each round takes the smaller frontier one full level further, and the
+    /// first edge to reach a node the other search has reached closes a shortest path: had a
+    /// shorter one existed, the searches would have met in an earlier round.
+    fn hops(&mut self, adj: &[Vec<(usize, u64)>], u: usize, v: usize, eid: u64) -> f64 {
+        self.start();
+        self.set(0, u, 0.0);
+        self.set(1, v, 0.0);
+        let mut frontier = [vec![u], vec![v]];
+        let mut depth = [0.0, 0.0];
+        let mut next = Vec::new();
+        while !frontier[0].is_empty() && !frontier[1].is_empty() {
+            let side = usize::from(frontier[1].len() < frontier[0].len());
+            for &x in &frontier[side] {
+                for &(y, e) in &adj[x] {
+                    if e == eid {
+                        continue;
+                    }
+                    let other = self.dist(1 - side, y);
+                    if other.is_finite() {
+                        return depth[0] + depth[1] + 1.0;
+                    }
+                    if self.dist(side, y).is_infinite() {
+                        self.set(side, y, depth[side] + 1.0);
+                        next.push(y);
+                    }
+                }
+            }
+            std::mem::swap(&mut frontier[side], &mut next);
+            next.clear();
+            depth[side] += 1.0;
+        }
+        f64::INFINITY
+    }
+
+    /// Total weight from u to v by Dijkstra from both ends. Every edge that reaches a node the
+    /// other search has reached offers a path; the search stops once the two nearest unsettled
+    /// distances add up to no less than the best path offered. That path's weights are then
+    /// added up from u to v, to round as a search from u alone would.
+    fn weighted(
+        &mut self,
+        adj: &[Vec<(usize, u64)>],
+        weight: &FxHashMap<u64, f64>,
+        u: usize,
+        v: usize,
+        eid: u64,
+    ) -> f64 {
+        use std::cmp::Reverse;
+        self.start();
+        self.set(0, u, 0.0);
+        self.set(1, v, 0.0);
+        let mut heaps = [
+            BinaryHeap::from([(Reverse(OrdF64(0.0)), u)]),
+            BinaryHeap::from([(Reverse(OrdF64(0.0)), v)]),
+        ];
+        let (mut best, mut meet) = (f64::INFINITY, u);
+        loop {
+            let top = |h: &BinaryHeap<(Reverse<OrdF64>, usize)>| {
+                h.peek().map_or(f64::INFINITY, |(Reverse(OrdF64(d)), _)| *d)
+            };
+            let (forward, backward) = (top(&heaps[0]), top(&heaps[1]));
+            if forward + backward >= best {
+                break;
+            }
+            let side = usize::from(backward < forward);
+            let (Reverse(OrdF64(d)), x) = heaps[side].pop().unwrap();
+            if d > self.dist(side, x) {
+                continue;
+            }
+            for &(y, e) in &adj[x] {
+                if e == eid {
+                    continue;
+                }
+                let w = weight[&e];
+                let nd = d + w;
+                if nd < self.dist(side, y) {
+                    self.set(side, y, nd);
+                    self.pred[side][y] = (x, w);
+                    heaps[side].push((Reverse(OrdF64(nd)), y));
+                    let through = nd + self.dist(1 - side, y);
+                    if through < best {
+                        (best, meet) = (through, y);
+                    }
+                }
+            }
+        }
+        if best.is_infinite() {
+            return best;
+        }
+        let mut first_half = Vec::new();
+        let mut x = meet;
+        while x != u {
+            let (p, w) = self.pred[0][x];
+            first_half.push(w);
+            x = p;
+        }
+        let mut total = first_half.iter().rev().fold(0.0, |t, &w| t + w);
+        let mut x = meet;
+        while x != v {
+            let (p, w) = self.pred[1][x];
+            total += w;
+            x = p;
+        }
+        total
+    }
 }
 
 #[derive(PartialEq, PartialOrd, Clone, Copy)]
