@@ -89138,14 +89138,20 @@ class Graph:
         redundant paths and better fault tolerance.
 
         Time complexity: `O(k * V * E)` for edge connectivity `k`, and in practice close to
-        `O(k * E)` on undirected graphs without parallel edges. Any smallest cut separates a node
-        with the fewest edges from some other node, so one max-flow runs from it to each other
-        node (each way, on directed graphs), stopping at the smallest cut found so far. Without
-        parallel edges, a cut smaller than the minimum degree has a node on each side with all
-        its neighbors on that side, so it splits any dominating set (Matula). A dominating set is
-        built one node at a time, each new member taking a flow from the members before it, and
-        each path is searched for backwards from the new member, stopping at the nearest member.
-        Disconnected graphs and undirected graphs with a bridge are recognized in `O(V + E)`.
+        `O(k * E)` on undirected graphs. On a directed graph, any smallest cut separates a node
+        with the fewest edges in or out from some other node, so max-flows run from it to each
+        other node and back, stopping at the smallest cut found so far. On an undirected graph
+        without parallel edges, a cut smaller than the minimum degree has a node on each side
+        with all its neighbors on that side, so it splits any dominating set (Matula). A
+        dominating set is built one node at a time, each new member taking a flow from the
+        members before it, and each path is searched for backwards from the new member, stopping
+        at the nearest member. With parallel edges, an edge carrying at least half the edges at
+        one of its ends is contracted (Padberg and Rinaldi), and so is a pair that
+        maximum-adjacency orderings show to be joined by as many edge-disjoint paths as the
+        smallest cut found so far (Nagamochi and Ibaraki). What is left gets a Gomory-Hu tree
+        built by contraction and cut off at that value, whose smallest split, if any, is the
+        answer. Disconnected graphs and undirected graphs with a bridge are recognized in
+        `O(V + E)`.
 
         Returns
         -------
