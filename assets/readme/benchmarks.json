@@ -9,10 +9,10 @@
     {
       "task": "Build from an edge list",
       "graph": "condmat (23,133 nodes, 93,439 edges)",
-      "edgecase": 0.12495275004766881,
-      "edgecase_1t": 0.12590437498874962,
-      "networkx": 0.03771579195745289,
-      "igraph": 0.0059640000108629465
+      "edgecase": 0.029854958993382752,
+      "edgecase_1t": 0.03163833299186081,
+      "networkx": 0.037439625011757016,
+      "igraph": 0.005880333017557859
     },
     {
       "task": "Connected components",
