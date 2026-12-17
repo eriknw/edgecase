@@ -48,34 +48,85 @@ impl Simple {
     }
 }
 
-/// Maximum cardinality search from `start` over `nodes` (all nodes when None). Returns the
-/// first triple `(u, v, w)` where `v`'s numbered neighbors are not a clique (`u`-`w` missing),
-/// or None if the visit order is a perfect elimination order (reversed).
+/// The order of a maximum cardinality search: each step numbers the unnumbered node with the
+/// most numbered neighbors, the smallest on ties. Unnumbered nodes sit in buckets by that count,
+/// so finding the next one doesn't mean scanning them all, and the search takes
+/// O((V + E) log V) time.
+struct Mcs {
+    count: Vec<usize>,
+    buckets: Vec<BTreeSet<usize>>,
+    open: Vec<bool>,
+    top: usize,
+}
+
+impl Mcs {
+    fn new(n: usize) -> Self {
+        Mcs {
+            count: vec![0; n],
+            buckets: vec![BTreeSet::new()],
+            open: vec![false; n],
+            top: 0,
+        }
+    }
+
+    /// Put these nodes in the search, unnumbered and with no numbered neighbors
+    fn add(&mut self, nodes: &[usize]) {
+        for &v in nodes {
+            self.count[v] = 0;
+            self.open[v] = true;
+            self.buckets[0].insert(v);
+        }
+    }
+
+    /// Number `v`, counting it for each of its unnumbered neighbors
+    fn number(&mut self, v: usize, adj: &[BTreeSet<usize>]) {
+        if self.open[v] {
+            self.open[v] = false;
+            self.buckets[self.count[v]].remove(&v);
+        }
+        for &w in &adj[v] {
+            if self.open[w] {
+                let c = self.count[w];
+                self.buckets[c].remove(&w);
+                if c + 1 == self.buckets.len() {
+                    self.buckets.push(BTreeSet::new());
+                }
+                self.buckets[c + 1].insert(w);
+                self.count[w] = c + 1;
+                self.top = self.top.max(c + 1);
+            }
+        }
+    }
+
+    /// The next node to number, or None once every node is numbered
+    fn next(&mut self) -> Option<usize> {
+        loop {
+            if let Some(&v) = self.buckets[self.top].first() {
+                return Some(v);
+            }
+            if self.top == 0 {
+                return None;
+            }
+            self.top -= 1;
+        }
+    }
+}
+
+/// Maximum cardinality search from `start` over `nodes`. Returns the first triple `(u, v, w)`
+/// where `v`'s numbered neighbors are not a clique (`u`-`w` missing), or None if the visit
+/// order is a perfect elimination order (reversed).
 fn chordality_breaker(
     adj: &[BTreeSet<usize>],
     nodes: &[usize],
     start: usize,
 ) -> Option<(usize, usize, usize)> {
-    let mut numbered: FxHashSet<usize> = FxHashSet::default();
-    numbered.insert(start);
-    let mut count: FxHashMap<usize, usize> = nodes.iter().map(|&v| (v, 0)).collect();
-    for &w in &adj[start] {
-        if let Some(c) = count.get_mut(&w) {
-            *c += 1;
-        }
-    }
-    let mut remaining: BTreeSet<usize> = nodes.iter().copied().filter(|&v| v != start).collect();
-    while !remaining.is_empty() {
-        let v = *remaining
-            .iter()
-            .max_by_key(|&&v| (count[&v], std::cmp::Reverse(v)))
-            .unwrap();
-        remaining.remove(&v);
-        let clique: Vec<usize> = adj[v]
-            .iter()
-            .copied()
-            .filter(|w| numbered.contains(w))
-            .collect();
+    let mut numbered = vec![false; adj.len()];
+    let mut mcs = Mcs::new(adj.len());
+    mcs.add(nodes);
+    numbered[start] = true;
+    mcs.number(start, adj);
+    while let Some(v) = mcs.next() {
+        let clique: Vec<usize> = adj[v].iter().copied().filter(|&w| numbered[w]).collect();
         for (i, &a) in clique.iter().enumerate() {
             for &b in &clique[i + 1..] {
                 if !adj[a].contains(&b) {
@@ -83,12 +134,8 @@ fn chordality_breaker(
                 }
             }
         }
-        numbered.insert(v);
-        for &w in &adj[v] {
-            if let Some(c) = count.get_mut(&w) {
-                *c += 1;
-            }
-        }
+        numbered[v] = true;
+        mcs.number(v, adj);
     }
     None
 }
@@ -253,40 +300,29 @@ pub fn chordal_graph_cliques(graph: &Graph) -> PyResult<Vec<Vec<u64>>> {
         return value_err("the graph is not chordal");
     }
     let mut out = Vec::new();
+    // One search and one set of marks serve every component, since each node is in just one
+    let mut numbered = vec![false; all.len()];
+    let mut mcs = Mcs::new(all.len());
     for comp in components(&g.adj) {
         if comp.len() == 1 {
             out.push(vec![g.ids[comp[0]]]);
             continue;
         }
-        let mut numbered: FxHashSet<usize> = FxHashSet::default();
         let first = comp[0];
-        numbered.insert(first);
-        let mut count: FxHashMap<usize, usize> = comp.iter().map(|&v| (v, 0)).collect();
-        for &w in &g.adj[first] {
-            *count.get_mut(&w).unwrap() += 1;
-        }
-        let mut remaining: BTreeSet<usize> = comp.iter().copied().filter(|&v| v != first).collect();
+        mcs.add(&comp);
+        numbered[first] = true;
+        mcs.number(first, &g.adj);
         let mut current: BTreeSet<usize> = BTreeSet::from([first]);
-        while !remaining.is_empty() {
-            let v = *remaining
-                .iter()
-                .max_by_key(|&&v| (count[&v], std::cmp::Reverse(v)))
-                .unwrap();
-            remaining.remove(&v);
-            let mut next: BTreeSet<usize> = g.adj[v]
-                .iter()
-                .copied()
-                .filter(|w| numbered.contains(w))
-                .collect();
+        while let Some(v) = mcs.next() {
+            let mut next: BTreeSet<usize> =
+                g.adj[v].iter().copied().filter(|&w| numbered[w]).collect();
             next.insert(v);
             if !next.is_superset(&current) {
                 out.push(current.iter().map(|&x| g.ids[x]).collect());
             }
             current = next;
-            numbered.insert(v);
-            for &w in &g.adj[v] {
-                *count.get_mut(&w).unwrap() += 1;
-            }
+            numbered[v] = true;
+            mcs.number(v, &g.adj);
         }
         out.push(current.iter().map(|&x| g.ids[x]).collect());
     }
