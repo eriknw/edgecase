@@ -146,7 +146,7 @@ neighbors already use the most distinct colors, and usually does best. On a rand
 nodes:
 
 ```{python}
-random_graph = ec.Graph().add_gnp_graph(n=200, p=0.1, seed=2)
+random_graph = ec.Graph().add_gnp_graph(n=200, p=0.1, seed=30)
 strategies = ["largest_first", "smallest_last", "dsatur", "independent_set", "random"]
 {
     strategy: random_graph.chromatic_number_upper_bound(
