@@ -271,6 +271,8 @@ struct UnitFlow {
     seen: Vec<usize>,
     stamp: usize,
     queue: std::collections::VecDeque<usize>,
+    // The edges (`arc >> 1`) whose arcs a flow into a set changed, to reset after it
+    touched: Vec<usize>,
 }
 
 impl UnitFlow {
@@ -284,6 +286,7 @@ impl UnitFlow {
             seen: vec![0; n],
             stamp: 0,
             queue: std::collections::VecDeque::new(),
+            touched: Vec::new(),
         }
     }
 
@@ -335,6 +338,155 @@ impl UnitFlow {
         }
         false
     }
+
+    /// The max flow into `sink` from the nodes marked in `sources` taken together, or `limit`
+    /// if it is at least that. Each path is searched for backwards from `sink`, stopping at the
+    /// first source reached, and afterwards only the arcs the paths used are reset, so a flow
+    /// whose paths are short costs little more than they do.
+    fn set_to_sink_up_to(&mut self, sources: &[bool], sink: usize, limit: usize) -> usize {
+        if self.residual.len() != self.capacity.len() {
+            self.residual.clone_from(&self.capacity);
+        }
+        let mut flow = 0;
+        while flow < limit && self.augment_from_set(sources, sink) {
+            flow += 1;
+        }
+        for edge in std::mem::take(&mut self.touched) {
+            for arc in [2 * edge, 2 * edge + 1] {
+                self.residual[arc] = self.capacity[arc];
+            }
+        }
+        flow
+    }
+
+    /// Push one unit into `sink` from any of `sources`, along a shortest path with capacity
+    /// left, if there is one
+    fn augment_from_set(&mut self, sources: &[bool], sink: usize) -> bool {
+        self.stamp += 1;
+        self.seen[sink] = self.stamp;
+        self.queue.clear();
+        self.queue.push_back(sink);
+        while let Some(node) = self.queue.pop_front() {
+            for &out in &self.arcs_at[node] {
+                // `out ^ 1` is the arc into `node` from the far end of `out`
+                let (arc, prev) = (out ^ 1, self.head[out]);
+                if self.residual[arc] == 0 || self.seen[prev] == self.stamp {
+                    continue;
+                }
+                self.seen[prev] = self.stamp;
+                self.via[prev] = arc;
+                if sources[prev] {
+                    let mut at = prev;
+                    while at != sink {
+                        let arc = self.via[at];
+                        self.residual[arc] -= 1;
+                        self.residual[arc ^ 1] += 1;
+                        self.touched.push(arc >> 1);
+                        at = self.head[arc];
+                    }
+                    return true;
+                }
+                self.queue.push_back(prev);
+            }
+        }
+        false
+    }
+}
+
+/// The edge connectivity of nodes `0..n` joined by `edges` (self-loops excluded), or `limit` if
+/// it is at least that, for a graph already known to be connected and bridgeless (strongly
+/// connected if `directed`).
+///
+/// Any smallest cut separates a fixed node `s` from some other node `v`, so this is the minimum
+/// over every `v` of the max flow from `s` to `v` (and from `v` to `s`, when directed). `s` is a
+/// node with the fewest edges, which bounds the answer, and each flow stops once it reaches the
+/// smallest cut found so far.
+///
+/// An undirected graph without parallel edges needs fewer flows (Matula's dominating-set
+/// method). A side of a cut smaller than the minimum degree has more nodes than the cut has
+/// edges, so it has a node with every neighbor on its own side, and any dominating set has a
+/// member on both sides. Members are added one at a time, each node not yet dominated in turn,
+/// with a flow into it from the members before it (taken together): the first member on the
+/// far side of a smallest cut gets a flow no larger than the cut.
+pub(crate) fn bridgeless_edge_connectivity(
+    n: usize,
+    edges: &[(usize, usize)],
+    directed: bool,
+    limit: usize,
+) -> usize {
+    let mut flows = UnitFlow::new(n);
+    let (mut out_edges, mut in_edges) = (vec![0; n], vec![0; n]);
+    for &(a, b) in edges {
+        flows.add_edge(a, b, !directed);
+        out_edges[a] += 1;
+        in_edges[b] += 1;
+    }
+
+    // Removing every edge out of (or into) a node cuts it off, which bounds the answer
+    let edges_at = |i: usize| {
+        if directed {
+            out_edges[i].min(in_edges[i])
+        } else {
+            out_edges[i] + in_edges[i]
+        }
+    };
+    let Some(source) = (0..n).min_by_key(|&i| edges_at(i)) else {
+        return 0;
+    };
+    // Connected and bridgeless (or strongly connected) rules out anything below this
+    let floor = if directed { 1 } else { 2 };
+    let mut best = edges_at(source).min(limit);
+    if best <= floor {
+        return best;
+    }
+
+    // No node meets the same neighbor twice
+    let simple = !directed && {
+        let mut last_seen_from = vec![usize::MAX; n];
+        (0..n).all(|x| {
+            flows.arcs_at[x].iter().all(|&arc| {
+                let y = flows.head[arc];
+                let fresh = last_seen_from[y] != x;
+                last_seen_from[y] = x;
+                fresh
+            })
+        })
+    };
+    if simple {
+        let (mut members, mut dominated) = (vec![false; n], vec![false; n]);
+        for v in std::iter::once(source).chain(0..n) {
+            if dominated[v] {
+                continue;
+            }
+            if v != source {
+                best = best.min(flows.set_to_sink_up_to(&members, v, best));
+                if best == floor {
+                    return best;
+                }
+            }
+            members[v] = true;
+            dominated[v] = true;
+            for &arc in &flows.arcs_at[v] {
+                dominated[flows.head[arc]] = true;
+            }
+        }
+        return best;
+    }
+
+    for other in (0..n).filter(|&i| i != source) {
+        let directions: &[(usize, usize)] = if directed {
+            &[(source, other), (other, source)]
+        } else {
+            &[(source, other)]
+        };
+        for &(from, to) in directions {
+            best = best.min(flows.up_to(from, to, best));
+            if best == floor {
+                return best;
+            }
+        }
+    }
+    best
 }
 
 /// Main graph structure
@@ -4329,11 +4481,8 @@ impl Graph {
     /// Returns the minimum number of edges whose removal disconnects the graph, or for a
     /// directed graph leaves it not strongly connected. Self-loops are never in a cut.
     ///
-    /// Any smallest cut separates a fixed node `s` from some other node `v`, so this is the
-    /// minimum over every `v` of the max-flow from `s` to `v` (and from `v` to `s`, when
-    /// directed). `s` is a node with the fewest edges, which bounds the answer, and each flow
-    /// stops once it reaches the smallest cut found so far. Disconnected graphs (0) and graphs
-    /// with a bridge (1) are found first, in linear time.
+    /// Disconnected graphs (0) and graphs with a bridge (1) are found first, in linear time,
+    /// and the rest by unit-capacity flows (`bridgeless_edge_connectivity`).
     pub fn edge_connectivity(&self) -> PyResult<usize> {
         if self.num_nodes() < 2 {
             return Ok(0);
@@ -4355,48 +4504,18 @@ impl Graph {
         nodes.sort_unstable();
         let index: FxHashMap<u64, usize> =
             nodes.iter().enumerate().map(|(i, &id)| (id, i)).collect();
-        let mut flows = UnitFlow::new(nodes.len());
-        let (mut out_edges, mut in_edges) = (vec![0; nodes.len()], vec![0; nodes.len()]);
-        for edge in self.edges.iter().filter(|e| e.source != e.target) {
-            if let (Some(&a), Some(&b)) = (index.get(&edge.source), index.get(&edge.target)) {
-                flows.add_edge(a, b, !self.directed);
-                out_edges[a] += 1;
-                in_edges[b] += 1;
-            }
-        }
-
-        // Removing every edge out of (or into) a node cuts it off, which bounds the answer
-        let edges_at = |i: usize| {
-            if self.directed {
-                out_edges[i].min(in_edges[i])
-            } else {
-                out_edges[i] + in_edges[i]
-            }
-        };
-        let Some(source) = (0..nodes.len()).min_by_key(|&i| edges_at(i)) else {
-            return Ok(0);
-        };
-        // Connected and bridgeless (or strongly connected) rules out anything below this
-        let floor = if self.directed { 1 } else { 2 };
-        let mut best = edges_at(source);
-        if best <= floor {
-            return Ok(best);
-        }
-
-        for other in (0..nodes.len()).filter(|&i| i != source) {
-            let directions: &[(usize, usize)] = if self.directed {
-                &[(source, other), (other, source)]
-            } else {
-                &[(source, other)]
-            };
-            for &(from, to) in directions {
-                best = best.min(flows.up_to(from, to, best));
-                if best == floor {
-                    return Ok(best);
-                }
-            }
-        }
-        Ok(best)
+        let edges: Vec<(usize, usize)> = self
+            .edges
+            .iter()
+            .filter(|e| e.source != e.target)
+            .filter_map(|e| Some((*index.get(&e.source)?, *index.get(&e.target)?)))
+            .collect();
+        Ok(bridgeless_edge_connectivity(
+            nodes.len(),
+            &edges,
+            self.directed,
+            usize::MAX,
+        ))
     }
 
     /// Perform a random walk on the graph
