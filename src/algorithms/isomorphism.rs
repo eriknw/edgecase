@@ -17,6 +17,7 @@
 use crate::graph::Graph;
 use pyo3::prelude::*;
 use rustc_hash::FxHashMap;
+use std::cmp::Reverse;
 use std::collections::BTreeSet;
 
 fn value_err<T>(msg: impl Into<String>) -> PyResult<T> {
@@ -498,6 +499,167 @@ pub fn match_graphs(
         .collect())
 }
 
+fn rarity_of(rarity: &FxHashMap<i64, i64>, c: i64) -> i64 {
+    rarity.get(&c).copied().unwrap_or(0)
+}
+
+/// The nodes of a BFS layer still to be ordered, grouped by (ordered neighbors, degree,
+/// color). `best` holds one entry per group, `(Reverse(used), Reverse(degree), rarity,
+/// smallest member, color)`, so its first entry names the next node, and a color's rarity
+/// changing re-keys one entry per group of that color.
+#[derive(Default)]
+struct Layer {
+    members: FxHashMap<(usize, usize, i64), BTreeSet<usize>>,
+    best: BTreeSet<(Reverse<usize>, Reverse<usize>, i64, usize, i64)>,
+    of_color: FxHashMap<i64, BTreeSet<(usize, usize)>>,
+}
+
+type Group = (usize, usize, i64);
+
+impl Layer {
+    fn entry(
+        &self,
+        key: Group,
+        rarity: i64,
+    ) -> Option<(Reverse<usize>, Reverse<usize>, i64, usize, i64)> {
+        let first = self.members.get(&key).and_then(|set| set.first());
+        first.map(|&u| (Reverse(key.0), Reverse(key.1), rarity, u, key.2))
+    }
+
+    fn add(&mut self, key: Group, u: usize, rarity: i64) {
+        if let Some(e) = self.entry(key, rarity) {
+            self.best.remove(&e);
+        }
+        self.members.entry(key).or_default().insert(u);
+        self.of_color
+            .entry(key.2)
+            .or_default()
+            .insert((key.0, key.1));
+        if let Some(e) = self.entry(key, rarity) {
+            self.best.insert(e);
+        }
+    }
+
+    fn remove(&mut self, key: Group, u: usize, rarity: i64) {
+        if let Some(e) = self.entry(key, rarity) {
+            self.best.remove(&e);
+        }
+        if let Some(set) = self.members.get_mut(&key) {
+            set.remove(&u);
+            if set.is_empty() {
+                self.members.remove(&key);
+                if let Some(groups) = self.of_color.get_mut(&key.2) {
+                    groups.remove(&(key.0, key.1));
+                    if groups.is_empty() {
+                        self.of_color.remove(&key.2);
+                    }
+                }
+            }
+        }
+        if let Some(e) = self.entry(key, rarity) {
+            self.best.insert(e);
+        }
+    }
+
+    fn rerate(&mut self, c: i64, old: i64, new: i64) {
+        let Some(groups) = self.of_color.get(&c) else {
+            return;
+        };
+        for &(used, degree) in groups {
+            if let Some(&u) = self
+                .members
+                .get(&(used, degree, c))
+                .and_then(|set| set.first())
+            {
+                self.best
+                    .remove(&(Reverse(used), Reverse(degree), old, u, c));
+                self.best
+                    .insert((Reverse(used), Reverse(degree), new, u, c));
+            }
+        }
+    }
+}
+
+/// VF2++ matching order: BFS layers from a root of rarest color and highest degree; within a
+/// layer, most already-ordered neighbors first, then highest degree, then rarest color. Ties go
+/// to the smallest index. Rarity counts a color's target nodes less the pattern nodes ordered so
+/// far. Both choices come from ordered sets that are updated as keys change, not rescanned.
+fn matching_order(p: &Side, pc: &[i64], tc: &[i64]) -> Vec<usize> {
+    let np = p.ids.len();
+    let mut rarity: FxHashMap<i64, i64> = FxHashMap::default();
+    for &c in tc {
+        *rarity.entry(c).or_default() += 1;
+    }
+    let degree = |u: usize| p.deg_out[u] + p.deg_in[u];
+    // Roots: each color's unordered nodes by (higher degree, index), and the first of each
+    // color keyed by its rarity
+    let mut by_color: FxHashMap<i64, BTreeSet<(Reverse<usize>, usize)>> = FxHashMap::default();
+    for u in 0..np {
+        by_color
+            .entry(pc[u])
+            .or_default()
+            .insert((Reverse(degree(u)), u));
+    }
+    let mut roots: BTreeSet<(i64, Reverse<usize>, usize)> = by_color
+        .iter()
+        .filter_map(|(&c, set)| set.first().map(|&(d, u)| (rarity_of(&rarity, c), d, u)))
+        .collect();
+    let mut order = Vec::with_capacity(np);
+    let mut used = vec![0usize; np];
+    let mut seen = vec![false; np];
+    let mut in_layer = vec![false; np];
+    let mut todo = Layer::default();
+    while let Some(&(_, _, root)) = roots.first() {
+        seen[root] = true;
+        let mut layer = vec![root];
+        while !layer.is_empty() {
+            for &u in &layer {
+                in_layer[u] = true;
+                todo.add((used[u], degree(u), pc[u]), u, rarity_of(&rarity, pc[u]));
+            }
+            while let Some(&(_, _, _, u, c)) = todo.best.first() {
+                let old = rarity_of(&rarity, c);
+                todo.remove((used[u], degree(u), c), u, old);
+                in_layer[u] = false;
+                order.push(u);
+                let new = old - 1;
+                rarity.insert(c, new);
+                todo.rerate(c, old, new);
+                if let Some(set) = by_color.get_mut(&c) {
+                    if let Some(&(d, first)) = set.first() {
+                        roots.remove(&(old, d, first));
+                    }
+                    set.remove(&(Reverse(degree(u)), u));
+                    if let Some(&(d, first)) = set.first() {
+                        roots.insert((new, d, first));
+                    }
+                }
+                for &w in &p.any[u] {
+                    if in_layer[w] {
+                        let r = rarity_of(&rarity, pc[w]);
+                        todo.remove((used[w], degree(w), pc[w]), w, r);
+                        used[w] += 1;
+                        todo.add((used[w], degree(w), pc[w]), w, r);
+                    } else {
+                        used[w] += 1;
+                    }
+                }
+            }
+            let mut next = Vec::new();
+            for &u in &layer {
+                for &w in &p.any[u] {
+                    if !seen[w] {
+                        seen[w] = true;
+                        next.push(w);
+                    }
+                }
+            }
+            layer = next;
+        }
+    }
+    order
+}
+
 /// All mappings (as pattern index -> target index vectors) of `p` into `t`, up to `limit`,
 /// honoring the `(low, high)` constraints `map[low] < map[high]`.
 fn run_matcher(
@@ -526,64 +688,7 @@ fn run_matcher(
     } else {
         (p.color.clone(), t.color.clone())
     };
-    // VF2++ matching order: BFS layers from a root of rarest color and highest degree; within
-    // a layer, most already-ordered neighbors first, then highest degree, then rarest color
-    let mut rarity: FxHashMap<i64, i64> = FxHashMap::default();
-    for &c in &tc {
-        *rarity.entry(c).or_default() += 1;
-    }
-    let degree = |u: usize| p.deg_out[u] + p.deg_in[u];
-    let mut order = Vec::with_capacity(np);
-    let mut placed = vec![false; np];
-    let mut used = vec![0usize; np];
-    while order.len() < np {
-        let root = (0..np)
-            .filter(|&u| !placed[u])
-            .min_by_key(|&u| {
-                (
-                    rarity.get(&pc[u]).copied().unwrap_or(0),
-                    std::cmp::Reverse(degree(u)),
-                    u,
-                )
-            })
-            .unwrap();
-        let mut seen = vec![false; np];
-        seen[root] = true;
-        let mut layer = vec![root];
-        while !layer.is_empty() {
-            let mut todo = layer.clone();
-            while !todo.is_empty() {
-                let k = (0..todo.len())
-                    .max_by_key(|&k| {
-                        let u = todo[k];
-                        (
-                            used[u],
-                            degree(u),
-                            std::cmp::Reverse(rarity.get(&pc[u]).copied().unwrap_or(0)),
-                            std::cmp::Reverse(u),
-                        )
-                    })
-                    .unwrap();
-                let u = todo.swap_remove(k);
-                order.push(u);
-                placed[u] = true;
-                *rarity.entry(pc[u]).or_default() -= 1;
-                for &w in &p.any[u] {
-                    used[w] += 1;
-                }
-            }
-            let mut next = Vec::new();
-            for &u in &layer {
-                for &w in &p.any[u] {
-                    if !seen[w] {
-                        seen[w] = true;
-                        next.push(w);
-                    }
-                }
-            }
-            layer = next;
-        }
-    }
+    let order = matching_order(p, &pc, &tc);
     let mut below = vec![Vec::new(); np];
     let mut above = vec![Vec::new(); np];
     for &(low, high) in constraints {
