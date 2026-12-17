@@ -287,21 +287,46 @@ pub fn expected_degree_graph(weights: Vec<f64>, seed: Option<Seed>) -> PyResult<
         node_ids.push(id);
     }
 
-    for i in 0..n {
-        for j in (i + 1)..n {
-            let p = (weights[i] * weights[j]) / w_sum;
-            let p_clamped = p.min(1.0);
-            if rng.gen::<f64>() < p_clamped {
-                let edge = Edge {
-                    id: 0,
-                    source: node_ids[i],
-                    target: node_ids[j],
-                    weight: None,
-                    attributes: None,
-                };
-                let _ = result.add_edge_rust(edge);
+    // With the weights sorted from largest to smallest, the probability of joining a node to
+    // each later one can only fall. So from each node it jumps ahead by a geometric number of
+    // nodes at the current probability `p`, and keeps the node it lands on with probability
+    // `q / p`, where `q` is that node's own probability (Miller and Hagberg 2011). The time is
+    // O(n log n + m) rather than O(n^2)
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by(|&a, &b| weights[b].total_cmp(&weights[a]).then(a.cmp(&b)));
+    let w: Vec<f64> = order.iter().map(|&i| weights[i]).collect();
+    let mut pairs: Vec<(usize, usize)> = Vec::new();
+    for u in 0..n - 1 {
+        let factor = w[u] / w_sum;
+        let mut v = u + 1;
+        let mut p = (w[v] * factor).min(1.0);
+        while v < n && p > 0.0 {
+            if p < 1.0 {
+                let skip = ((-rng.gen::<f64>()).ln_1p() / (-p).ln_1p()).floor();
+                v = v.saturating_add(skip as usize);
+            }
+            if v < n {
+                let q = (w[v] * factor).min(1.0);
+                if rng.gen::<f64>() < q / p {
+                    let (a, b) = (order[u], order[v]);
+                    pairs.push((a.min(b), a.max(b)));
+                }
+                p = q;
+                v += 1;
             }
         }
+    }
+
+    pairs.sort_unstable();
+    for (i, j) in pairs {
+        let edge = Edge {
+            id: 0,
+            source: node_ids[i],
+            target: node_ids[j],
+            weight: None,
+            attributes: None,
+        };
+        let _ = result.add_edge_rust(edge);
     }
 
     Ok(result)
@@ -368,50 +393,73 @@ pub fn generate_stochastic_block_model(
         blocks.push(block_nodes);
     }
 
-    // Add edges based on block probability matrix
+    // Add edges based on block probability matrix, taking the pairs of each two blocks in
+    // rows, by first node and then second
+    let mut pairs: Vec<(u64, u64)> = Vec::new();
     for i in 0..k {
         for j in i..k {
             let p = p_matrix[i * k + j];
-            if p <= 0.0 {
-                continue;
-            }
-
+            let (first, second) = (&blocks[i], &blocks[j]);
             if i == j {
-                // Within-block edges
-                let block = &blocks[i];
-                for a in 0..block.len() {
-                    for b in (a + 1)..block.len() {
-                        if rng.gen::<f64>() < p {
-                            let edge = Edge {
-                                id: 0,
-                                source: block[a],
-                                target: block[b],
-                                weight: None,
-                                attributes: None,
-                            };
-                            let _ = result.add_edge_rust(edge);
-                        }
+                // Within-block edges: row `a` holds the pairs (a, b) with b > a
+                let s = first.len();
+                let total = (s as u64) * (s as u64).saturating_sub(1) / 2;
+                let row_len = |a: usize| (s - 1 - a) as u64;
+                let (mut a, mut start, mut end) = (0, 0u64, if s > 0 { row_len(0) } else { 0 });
+                sample_pairs(&mut rng, p, total, |index| {
+                    while index >= end {
+                        a += 1;
+                        start = end;
+                        end = start + row_len(a);
                     }
-                }
+                    let b = a + 1 + (index - start) as usize;
+                    pairs.push((first[a], first[b]));
+                });
             } else {
                 // Between-block edges
-                for &node_a in &blocks[i] {
-                    for &node_b in &blocks[j] {
-                        if rng.gen::<f64>() < p {
-                            let edge = Edge {
-                                id: 0,
-                                source: node_a,
-                                target: node_b,
-                                weight: None,
-                                attributes: None,
-                            };
-                            let _ = result.add_edge_rust(edge);
-                        }
-                    }
-                }
+                let total = first.len() as u64 * second.len() as u64;
+                let width = second.len() as u64;
+                sample_pairs(&mut rng, p, total, |index| {
+                    pairs.push((
+                        first[(index / width) as usize],
+                        second[(index % width) as usize],
+                    ));
+                });
             }
         }
     }
 
+    for (source, target) in pairs {
+        let edge = Edge {
+            id: 0,
+            source,
+            target,
+            weight: None,
+            attributes: None,
+        };
+        let _ = result.add_edge_rust(edge);
+    }
+
     Ok(result)
+}
+
+/// Call `keep` with the index of each of `total` pairs that is kept, in increasing order, when
+/// each pair is kept with probability `p`. It jumps from one kept pair to the next by a
+/// geometric number of pairs (Batagelj and Brandes 2005), so the time grows with the pairs
+/// kept rather than with `total`.
+fn sample_pairs(rng: &mut ChaCha8Rng, p: f64, total: u64, mut keep: impl FnMut(u64)) {
+    if p <= 0.0 {
+        return;
+    }
+    let log_q = (-p).ln_1p();
+    let mut index = 0u64;
+    while index < total {
+        let skip = ((-rng.gen::<f64>()).ln_1p() / log_q).floor();
+        if skip >= (total - index) as f64 {
+            break;
+        }
+        index += skip as u64;
+        keep(index);
+        index += 1;
+    }
 }
