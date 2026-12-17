@@ -268,7 +268,7 @@ Each classic model explains a different feature of real networks:
 Three of them at the same size, 50 nodes and about 100 edges, look quite different. Drawn with
 each node sized by its degree, the Erdős–Rényi graph (left) is an even tangle, the Watts–Strogatz
 graph (center) is still visibly the ring it was rewired from, with a few shortcuts across it, and
-the Barabási–Albert graph (right) has two hubs, of 16 and 14 edges, among many nodes with two or
+the Barabási–Albert graph (right) has two hubs, of 24 and 21 edges, among many nodes with two or
 three:
 
 ```{python}
