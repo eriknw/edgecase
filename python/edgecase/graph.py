@@ -97666,7 +97666,8 @@ class Graph:
         into the module scores high (up to `1.0`). Since every node that touches the module has a
         positive score, the default `min_score=0.0` accepts any neighbor, so the module simply
         grows until it hits `max_size=`; raise `min_score=` to keep only well-integrated nodes.
-        When several candidates tie for the best score, which one is added first is arbitrary.
+        When several candidates tie for the best score, the one with the lowest node ID is added
+        first.
         On directed graphs only outgoing edges are considered, both for finding candidates and
         for computing degree.
 
