@@ -82,6 +82,17 @@ def torus(n):
     return ec.Graph(edges_df=pl.DataFrame({"from": [*cells, *cells], "to": [*right, *down]}))
 
 
+def k5_chain(n):
+    """About n / 5 copies of K5 in a row, each joined to the next by two edges: 2-edge-connected,
+    with every node of degree 4 or more."""
+    blocks = n // 5
+    k5 = list(itertools.combinations(range(5), 2))
+    pairs = [(5 * b + i, 5 * b + j) for b in range(blocks) for i, j in k5]
+    pairs += [(5 * b + i, 5 * b + 5 + i) for b in range(blocks - 1) for i in (0, 1)]
+    edges = pl.DataFrame({"from": [s for s, _ in pairs], "to": [t for _, t in pairs]})
+    return ec.Graph(edges_df=edges)
+
+
 GROWTH = {
     "bridges": (directed, lambda g, n: g.bridges()),
     "has_bridges": (lambda n: chain(n, True, True), lambda g, n: g.has_bridges()),
@@ -154,6 +165,11 @@ GROWTH = {
     "k_edge_subgraphs": (sparse, lambda g, n: g.k_edge_subgraphs(2)),
     "k_edge_components_k4": (torus, lambda g, n: g.k_edge_components(4)),
     "k_edge_subgraphs_k4": (torus, lambda g, n: g.k_edge_subgraphs(4)),
+    # pieces with cuts smaller than k: maximum-adjacency merges, then a threshold Gomory-Hu tree
+    "k_edge_components_k3": (k5_chain, lambda g, n: g.k_edge_components(3)),
+    "k_edge_subgraphs_k3": (k5_chain, lambda g, n: g.k_edge_subgraphs(3)),
+    "k_edge_components_sparse_k3": (sparse, lambda g, n: g.k_edge_components(3)),
+    "k_edge_subgraphs_sparse_k3": (sparse, lambda g, n: g.k_edge_subgraphs(3)),
     "k_edge_augmentation": (sparse, lambda g, n: g.k_edge_augmentation(2)),
     "network_robustness": (sparse, lambda g, n: g.network_robustness(return_dict=True)),
     "minimum_spanning_arborescence": (directed, lambda g, n: g.minimum_spanning_arborescence()),
@@ -389,6 +405,22 @@ def test_k_edge_components_for_larger_k_match_networkx(seed):
         ):
             got = sorted(sorted(g.get_label_from_id(v) for v in c) for c in ours)
             assert got == sorted(sorted(c) for c in theirs)
+
+
+def test_k_edge_components_of_a_k5_chain():
+    g = k5_chain(30)
+
+    def larger(groups):
+        return sorted(sorted(int(g.get_label_from_id(v)) for v in c) for c in groups if len(c) > 1)
+
+    k5s = [[5 * b + i for i in range(5)] for b in range(6)]
+    for k in (3, 4):
+        assert larger(g.k_edge_components(k)) == larger(g.k_edge_subgraphs(k)) == k5s
+    # nodes 0 and 1 of a block have more paths through the neighboring blocks, but no more edges
+    # among themselves
+    assert larger(g.k_edge_components(5)) == [[5 * b, 5 * b + 1] for b in range(6)]
+    assert larger(g.k_edge_components(6)) == [[5 * b, 5 * b + 1] for b in range(1, 5)]
+    assert larger(g.k_edge_subgraphs(5)) == []
 
 
 def test_edge_connectivity_checks_every_node():
