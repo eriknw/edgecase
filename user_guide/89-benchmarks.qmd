@@ -44,8 +44,8 @@ whether its answer matches NetworkX's and igraph's (✓ / ✓), by a check that 
 | football                   |    115 |     613 |
 
 Of the 64 tasks that both EdgeCase and NetworkX ran, EdgeCase was faster on 62. Its median speed-up
-was 9.1× (8.3× on one thread). Of the 54 tasks that both EdgeCase and igraph ran, EdgeCase was
-faster on 18. Its median speed-up was 0.72× (0.49× on one thread): igraph was typically 1.4× as
+was 9.4× (8.8× on one thread). Of the 54 tasks that both EdgeCase and igraph ran, EdgeCase was
+faster on 19. Its median speed-up was 0.79× (0.52× on one thread): igraph was typically 1.3× as
 fast.
 
 ### Construction
@@ -77,7 +77,7 @@ fast.
 | Connected components              | condmat              |  2.16 ms |  1.85 ms |  8.63 ms | 2.53 ms |        4.0× |      1.2× | ✓ / ✓  |
 | Strongly connected components     | Wikipedia votes      |  2.77 ms |  2.71 ms |  15.6 ms | 1.84 ms |        5.6× |     0.66× | ✓ / ✓  |
 | Articulation points               | condmat              |  2.57 ms |  2.61 ms |  37.9 ms | 3.21 ms |         15× |      1.2× | ✓ / ✓  |
-| Bridges                           | condmat              |  29.4 ms |  31.1 ms |   210 ms | 3.16 ms |        7.1× |     0.11× | ✓ / ✓  |
+| Bridges                           | condmat              |  2.58 ms |  2.66 ms |   217 ms | 3.45 ms |         84× |      1.3× | ✓ / ✓  |
 | Biconnected components            | condmat              |  21.7 ms |  21.6 ms |  58.1 ms | 12.6 ms |        2.7× |     0.58× | ✓ / ✓  |
 | k-core decomposition              | condmat              |  3.48 ms |  3.44 ms |  43.9 ms | 1.65 ms |         13× |     0.48× | ✓ / ✓  |
 | Maximum flow value                | power grid, weighted |  0.70 ms |  0.69 ms |  95.9 ms | 1.91 ms |        136× |      2.7× | ✓ / ✓  |
@@ -88,7 +88,7 @@ fast.
 
 | Task                   | Graph                      | EdgeCase | 1 thread | NetworkX |  igraph | vs NetworkX | vs igraph | Agrees |
 | :--------------------- | :------------------------- | -------: | -------: | -------: | ------: | ----------: | --------: | :----: |
-| Degree centrality      | condmat                    |  1.24 ms |  1.22 ms |  3.23 ms | 0.09 ms |        2.6× |     0.07× | ✓ / ✓  |
+| Degree centrality      | condmat                    |  0.94 ms |  0.93 ms |  3.37 ms | 0.10 ms |        3.6× |     0.11× | ✓ / ✓  |
 | PageRank               | condmat                    |  10.8 ms |  13.6 ms |  69.6 ms | 20.9 ms |        6.5× |      1.9× | ✓ / ✓  |
 | Betweenness (exact)    | power grid                 |   264 ms |   2.07 s |     22 s |  376 ms |         85× |      1.4× | ✓ / ✓  |
 | Edge betweenness       | power grid                 |   176 ms |   1.05 s |     26 s |  478 ms |        147× |      2.7× | ✓ / ✓  |
@@ -127,7 +127,7 @@ fast.
 | Greedy modularity (CNM)          | power grid |  3.07 ms |  3.09 ms |   223 ms | 4.12 ms |         73× |      1.3× | ✓ / ✓  |
 | Walktrap                         | power grid |   290 ms |   290 ms |        – | 65.8 ms |           – |     0.23× | – / ✓  |
 | Girvan-Newman (edge betweenness) | football   |  75.1 ms |   251 ms |        – | 95.1 ms |           – |      1.3× | – / ✓  |
-| Modularity of a partition        | condmat    |  14.9 ms |  15.0 ms |  40.1 ms | 0.79 ms |        2.7× |    0.053× | ✓ / ✓  |
+| Modularity of a partition        | condmat    |  4.76 ms |  4.76 ms |  40.9 ms | 0.81 ms |        8.6× |     0.17× | ✓ / ✓  |
 
 - Leiden communities: igraph runs Leiden to convergence (n_iterations=-1).
 - Label propagation: EdgeCase and NetworkX run the same asynchronous method; igraph's is its own.
@@ -155,7 +155,7 @@ fast.
 
 | Task                              | Graph      | EdgeCase | 1 thread | NetworkX |  igraph | vs NetworkX | vs igraph | Agrees |
 | :-------------------------------- | :--------- | -------: | -------: | -------: | ------: | ----------: | --------: | :----: |
-| Degree assortativity              | condmat    |  0.84 ms |  0.80 ms |   120 ms | 0.10 ms |        142× |     0.12× | ✓ / ✓  |
+| Degree assortativity              | condmat    |  0.34 ms |  0.34 ms |   120 ms | 0.11 ms |        352× |     0.34× | ✓ / ✓  |
 | Girth                             | power grid |  0.08 ms |  0.08 ms |  7.02 ms | 0.02 ms |         89× |     0.23× | ✓ / ✓  |
 | Planarity test                    | power grid |  1.41 ms |  1.44 ms |  24.2 ms |       – |         17× |         – | ✓ / –  |
 | Algebraic connectivity            | power grid |   296 ms |   328 ms |   1.24 s |       – |        4.2× |         – | ✓ / –  |
@@ -234,11 +234,11 @@ time, 2 for quadratic. The arguments of each call are in `scripts/benchmarks/res
 | `delete_nodes_ws()`        | sparse | 0.08 ms |   0.22 ms |   0.75 ms |   2.11 ms |   16.2 ms |    1.5 |
 | `find_duplicate_nodes()`   | sparse | 0.29 ms |   0.97 ms |   3.81 ms |   15.9 ms |   71.7 ms |    1.1 |
 | `from_edges()`             | sparse | 0.12 ms |   0.37 ms |   1.49 ms |   6.50 ms |   27.3 ms |    1.0 |
-| `merge_nodes()`            | sparse | 0.25 ms |   0.61 ms |   1.82 ms |   7.45 ms |   44.5 ms |    1.3 |
+| `merge_nodes()`            | sparse | 0.26 ms |   0.54 ms |   1.80 ms |   7.49 ms |   45.3 ms |    1.3 |
 | `remove_duplicate_edges()` | sparse | 0.02 ms |   0.03 ms |   0.11 ms |   0.44 ms |   1.90 ms |      – |
 | `remove_selfloops()`       | sparse | 0.15 ms |   0.97 ms |   3.85 ms |   19.6 ms |    112 ms |    1.3 |
 | `simplify()`               | sparse | 0.15 ms |   0.91 ms |   3.70 ms |   18.0 ms |   93.4 ms |    1.2 |
-| `upsert_edges()`           | sparse | 1.12 ms |   4.43 ms |   18.3 ms |   91.9 ms |    409 ms |    1.1 |
+| `upsert_edges()`           | sparse | 1.05 ms |   4.31 ms |   17.7 ms |   80.6 ms |    364 ms |    1.1 |
 | `upsert_nodes()`           | sparse | 0.32 ms |   1.03 ms |   3.67 ms |   16.8 ms |   81.4 ms |    1.1 |
 
 ### Graph Generators
@@ -601,7 +601,7 @@ time, 2 for quadratic. The arguments of each call are in `scripts/benchmarks/res
 | `current_flow_betweenness_centrality()`             | sparse   | 4.67 ms |  219 ms |    20 s |         |         |    3.3 |
 | `current_flow_betweenness_centrality_subset()`      | sparse   | 3.57 ms |  197 ms |    20 s |         |         |    3.3 |
 | `current_flow_closeness_centrality()`               | sparse   | 3.63 ms |  197 ms |    20 s |         |         |    3.3 |
-| `degree_centrality()`                               | sparse   | 0.15 ms | 0.43 ms | 1.65 ms | 6.94 ms | 32.8 ms |    1.1 |
+| `degree_centrality()`                               | sparse   | 0.14 ms | 0.39 ms | 1.59 ms | 6.57 ms | 31.7 ms |    1.1 |
 | `domirank_centrality()`                             | sparse   | 91.5 ms |  424 ms |  1.79 s |         |         |    1.0 |
 | `edge_betweenness_centrality()`                     | sparse   | 1.18 ms | 9.84 ms |  137 ms |  2.66 s |         |    2.1 |
 | `edge_betweenness_centrality_subset()`              | sparse   | 0.91 ms | 3.53 ms | 14.4 ms | 61.6 ms |  297 ms |    1.1 |
@@ -831,7 +831,7 @@ time, 2 for quadratic. The arguments of each call are in `scripts/benchmarks/res
 
 | Method                              | Graph     |     250 |   1,000 |   4,000 |  16,000 |  64,000 | Growth |
 | :---------------------------------- | :-------- | ------: | ------: | ------: | ------: | ------: | -----: |
-| `bipartite_modularity()`            | bipartite | 0.19 ms | 0.62 ms | 2.71 ms | 11.4 ms | 55.0 ms |    1.1 |
+| `bipartite_modularity()`            | bipartite | 0.10 ms | 0.24 ms | 0.92 ms | 4.03 ms | 20.9 ms |    1.2 |
 | `cmty_edge_btwns()`                 | sparse    |  184 ms |    13 s |         |         |         |    3.1 |
 | `cmty_fast_greedy()`                | sparse    | 0.52 ms | 1.51 ms | 6.14 ms | 29.0 ms |  137 ms |    1.1 |
 | `cmty_fast_label_propagation()`     | sparse    | 0.33 ms | 1.35 ms | 6.04 ms | 28.3 ms |  144 ms |    1.2 |
@@ -839,16 +839,16 @@ time, 2 for quadratic. The arguments of each call are in `scripts/benchmarks/res
 | `cmty_girvan_newman()`              | sparse    |  185 ms |    12 s |         |         |         |    3.0 |
 | `cmty_k_clique()`                   | sparse    | 0.39 ms | 3.53 ms | 43.5 ms |  680 ms |    11 s |    2.0 |
 | `cmty_l_eigenvec()`                 | sparse    | 14.9 ms |  818 ms |  > 60 s |         |         |    2.9 |
-| `cmty_label_propagation()`          | sparse    | 0.25 ms | 0.93 ms | 4.21 ms | 16.7 ms | 92.7 ms |    1.2 |
+| `cmty_label_propagation()`          | sparse    | 0.16 ms | 0.55 ms | 2.18 ms | 9.38 ms | 56.4 ms |    1.3 |
 | `cmty_leiden()`                     | sparse    | 1.98 ms | 6.38 ms | 27.6 ms |  119 ms |  538 ms |    1.1 |
 | `cmty_leiden_hierarchical()`        | sparse    | 3.90 ms | 12.3 ms | 49.6 ms |  217 ms |  972 ms |    1.1 |
 | `cmty_leiden_levels()`              | sparse    | 0.28 ms | 1.18 ms | 5.38 ms | 25.5 ms |  116 ms |    1.1 |
-| `cmty_louvain()`                    | sparse    | 0.29 ms | 1.16 ms | 4.73 ms | 20.9 ms | 96.4 ms |    1.1 |
+| `cmty_louvain()`                    | sparse    | 0.32 ms | 1.16 ms | 4.91 ms | 21.4 ms |  102 ms |    1.1 |
 | `cmty_louvain_levels()`             | sparse    | 0.23 ms | 0.92 ms | 4.33 ms | 20.1 ms | 96.3 ms |    1.1 |
 | `cmty_semisync_label_propagation()` | sparse    | 0.27 ms | 0.90 ms | 3.79 ms | 14.9 ms | 74.2 ms |    1.2 |
 | `cmty_stochastic_block_model()`     | sparse    |  873 ms |    15 s |         |         |         |    2.1 |
 | `cmty_walktrap()`                   | sparse    | 1.49 ms | 17.9 ms |  342 ms |  8.32 s |         |    2.3 |
-| `constant_potts_model()`            | sparse    | 0.16 ms | 0.56 ms | 2.39 ms | 9.98 ms | 46.6 ms |    1.1 |
+| `constant_potts_model()`            | sparse    | 0.05 ms | 0.16 ms | 0.60 ms | 2.60 ms | 15.0 ms |    1.3 |
 | `greedy_node_swap_bipartition()`    | sparse    | 0.66 ms | 16.1 ms |  246 ms |  4.53 s |         |    2.1 |
 | `greedy_source_expansion()`         | sparse    | 0.36 ms | 0.81 ms | 2.02 ms | 9.16 ms | 57.6 ms |    1.3 |
 | `harmonic_function()`               | sparse    | 0.51 ms | 2.04 ms | 7.98 ms | 32.6 ms |  149 ms |    1.1 |
@@ -856,9 +856,9 @@ time, 2 for quadratic. The arguments of each call are in `scripts/benchmarks/res
 | `kernighan_lin_bisection()`         | sparse    | 0.58 ms | 12.2 ms |  141 ms |  3.45 s |         |    2.3 |
 | `local_and_global_consistency()`    | sparse    | 0.90 ms | 2.44 ms | 10.3 ms | 43.9 ms |  201 ms |    1.1 |
 | `lukes_partitioning()`              | tree      | 0.14 ms | 0.54 ms | 2.12 ms | 9.54 ms | 43.6 ms |    1.1 |
-| `modularity()`                      | sparse    | 0.17 ms | 0.55 ms | 2.48 ms | 10.2 ms | 48.1 ms |    1.1 |
+| `modularity()`                      | sparse    | 0.05 ms | 0.15 ms | 0.59 ms | 2.67 ms | 14.0 ms |    1.2 |
 | `overlapping_modularity()`          | sparse    | 0.08 ms | 0.23 ms | 0.89 ms | 3.66 ms | 16.3 ms |    1.1 |
-| `partition_quality()`               | sparse    | 0.17 ms | 0.59 ms | 2.59 ms | 10.5 ms | 50.7 ms |    1.1 |
+| `partition_quality()`               | sparse    | 0.06 ms | 0.19 ms | 0.73 ms | 3.14 ms | 17.2 ms |    1.2 |
 | `spectral_modularity_bipartition()` | sparse    | 8.99 ms |  513 ms |    42 s |         |         |    3.2 |
 | `update_communities()`              | sparse    | 1.25 ms | 3.35 ms | 13.9 ms | 61.8 ms |  260 ms |    1.0 |
 
@@ -1012,9 +1012,9 @@ time, 2 for quadratic. The arguments of each call are in `scripts/benchmarks/res
 
 | Method            | Graph  |     250 |   1,000 |   4,000 |  16,000 |  64,000 | Growth |
 | :---------------- | :----- | ------: | ------: | ------: | ------: | ------: | -----: |
-| `bridges()`       | sparse | 0.06 ms | 0.17 ms | 1.84 ms | 2.82 ms | 43.7 ms |    2.0 |
-| `has_bridges()`   | sparse | 0.06 ms | 0.18 ms | 0.66 ms | 2.83 ms | 12.7 ms |    1.1 |
-| `local_bridges()` | sparse | 0.64 ms | 3.34 ms | 17.7 ms |  106 ms |  712 ms |    1.4 |
+| `bridges()`       | sparse | 0.02 ms | 0.04 ms | 0.14 ms | 0.45 ms | 1.94 ms |      – |
+| `has_bridges()`   | sparse | 0.02 ms | 0.03 ms | 0.11 ms | 0.44 ms | 1.75 ms |      – |
+| `local_bridges()` | sparse | 0.64 ms | 3.42 ms | 18.0 ms |  109 ms |  729 ms |    1.4 |
 | `node_vitality()` | sparse | 5.13 ms | 89.5 ms |  1.52 s |         |         |    2.0 |
 
 ### Connectivity and Flow
@@ -1048,7 +1048,7 @@ time, 2 for quadratic. The arguments of each call are in `scripts/benchmarks/res
 | `k_edge_augmentation()`         | sparse   |   0.54 ms |   2.34 ms |   8.96 ms |   40.4 ms |    220 ms |    1.2 |
 | `k_edge_components()`           | sparse   |   0.29 ms |   1.11 ms |   4.69 ms |   20.3 ms |   92.1 ms |    1.1 |
 | `k_edge_subgraphs()`            | sparse   |   0.15 ms |   0.60 ms |   2.59 ms |   11.7 ms |   57.9 ms |    1.2 |
-| `maximum_flow()`                | sparse   |   0.12 ms |   0.44 ms |   1.72 ms |   7.42 ms |   43.2 ms |    1.3 |
+| `maximum_flow()`                | sparse   |   0.05 ms |   0.21 ms |   0.61 ms |   2.04 ms |   11.1 ms |    1.2 |
 | `maximum_flow_value()`          | sparse   |   0.03 ms |   0.16 ms |   0.58 ms |   1.97 ms |   11.2 ms |    1.3 |
 | `minimum_cost_flow()`           | directed |   0.04 ms |   0.26 ms |   0.83 ms |   4.04 ms |   19.0 ms |    1.1 |
 | `minimum_cut()`                 | sparse   |   0.14 ms |   0.66 ms |   2.86 ms |   11.2 ms |   60.6 ms |    1.2 |
@@ -1201,7 +1201,7 @@ time, 2 for quadratic. The arguments of each call are in `scripts/benchmarks/res
 | `maximum_spanning_tree()`         | sparse   | 0.08 ms | 0.25 ms | 0.95 ms | 5.09 ms | 24.9 ms |    1.1 |
 | `minimum_branching()`             | directed | 0.16 ms | 0.52 ms | 2.04 ms | 9.06 ms | 44.7 ms |    1.2 |
 | `minimum_spanning_arborescence()` | directed | 0.44 ms | 1.63 ms | 6.71 ms | 29.3 ms |  155 ms |    1.2 |
-| `minimum_spanning_tree()`         | sparse   | 0.31 ms | 1.22 ms | 4.98 ms | 23.4 ms |  110 ms |    1.1 |
+| `minimum_spanning_tree()`         | sparse   | 0.11 ms | 0.44 ms | 1.66 ms | 7.23 ms | 37.3 ms |    1.2 |
 | `number_of_spanning_trees()`      | sparse   |  118 ms |    22 s |         |         |         |    3.8 |
 | `random_spanning_tree()`          | sparse   | 0.47 ms | 1.70 ms | 7.08 ms | 31.4 ms |  151 ms |    1.1 |
 | `steiner_tree()`                  | sparse   | 0.21 ms | 0.70 ms | 2.90 ms | 13.3 ms | 85.9 ms |    1.3 |
@@ -1226,17 +1226,17 @@ time, 2 for quadratic. The arguments of each call are in `scripts/benchmarks/res
 
 ### Assortativity
 
-| Method                                     | Graph  |       250 |   1,000 |   4,000 |  16,000 |  64,000 | Growth |
-| :----------------------------------------- | :----- | --------: | ------: | ------: | ------: | ------: | -----: |
-| `assortativity()`                          | sparse |   0.02 ms | 0.09 ms | 0.30 ms | 1.40 ms | 13.4 ms |    1.6 |
-| `assortativity_degree()`                   | sparse | < 0.01 ms | 0.02 ms | 0.06 ms | 0.39 ms | 1.39 ms |      – |
-| `assortativity_nominal()`                  | sparse |   0.05 ms | 0.20 ms | 0.73 ms | 3.33 ms | 23.6 ms |    1.4 |
-| `attribute_mixing_dict()`                  | sparse |   0.27 ms | 1.16 ms | 4.93 ms | 20.2 ms |  101 ms |    1.2 |
-| `attribute_mixing_matrix()`                | sparse |   0.28 ms | 1.22 ms | 5.03 ms | 20.5 ms |  102 ms |    1.2 |
-| `average_degree_connectivity()`            | sparse |   0.04 ms | 0.09 ms | 0.35 ms | 1.38 ms | 6.56 ms |    1.1 |
-| `degree_mixing_dict()`                     | sparse |   0.07 ms | 0.17 ms | 0.67 ms | 2.76 ms | 12.1 ms |    1.1 |
-| `degree_mixing_matrix()`                   | sparse |   0.08 ms | 0.18 ms | 0.71 ms | 2.79 ms | 12.1 ms |    1.1 |
-| `degree_pearson_correlation_coefficient()` | sparse |   0.08 ms | 0.17 ms | 0.71 ms | 2.75 ms | 12.1 ms |    1.1 |
+| Method                                     | Graph  |       250 |     1,000 |   4,000 |  16,000 |  64,000 | Growth |
+| :----------------------------------------- | :----- | --------: | --------: | ------: | ------: | ------: | -----: |
+| `assortativity()`                          | sparse |   0.02 ms |   0.09 ms | 0.30 ms | 1.40 ms | 13.4 ms |    1.6 |
+| `assortativity_degree()`                   | sparse | < 0.01 ms | < 0.01 ms | 0.02 ms | 0.07 ms | 0.31 ms |      – |
+| `assortativity_nominal()`                  | sparse |   0.05 ms |   0.20 ms | 0.73 ms | 3.33 ms | 23.6 ms |    1.4 |
+| `attribute_mixing_dict()`                  | sparse |   0.27 ms |   1.16 ms | 4.93 ms | 20.2 ms |  101 ms |    1.2 |
+| `attribute_mixing_matrix()`                | sparse |   0.28 ms |   1.22 ms | 5.03 ms | 20.5 ms |  102 ms |    1.2 |
+| `average_degree_connectivity()`            | sparse |   0.04 ms |   0.09 ms | 0.35 ms | 1.38 ms | 6.56 ms |    1.1 |
+| `degree_mixing_dict()`                     | sparse |   0.07 ms |   0.17 ms | 0.67 ms | 2.76 ms | 12.1 ms |    1.1 |
+| `degree_mixing_matrix()`                   | sparse |   0.08 ms |   0.18 ms | 0.71 ms | 2.79 ms | 12.1 ms |    1.1 |
+| `degree_pearson_correlation_coefficient()` | sparse |   0.08 ms |   0.17 ms | 0.71 ms | 2.75 ms | 12.1 ms |    1.1 |
 
 ### Spectral Analysis
 
