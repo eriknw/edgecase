@@ -76,7 +76,7 @@ and how far they scale:
 | [`cmty_louvain()`](../reference/Graph.cmty_louvain.qmd) | greedy modularity optimization with repeated aggregation | fast on very large graphs; uses edge weights |
 | [`cmty_leiden()`](../reference/Graph.cmty_leiden.qmd) | Louvain with a refinement step that guarantees connected communities | fast, usually the best default; uses edge weights; optional CPM objective |
 | [`cmty_fast_greedy()`](../reference/Graph.cmty_fast_greedy.qmd) | agglomerative modularity optimization (Clauset, Newman, and Moore) | fast |
-| [`cmty_l_eigenvec()`](../reference/Graph.cmty_l_eigenvec.qmd) | repeated splitting by the leading eigenvector of the modularity matrix | graphs of up to a couple of thousand nodes |
+| [`cmty_l_eigenvec()`](../reference/Graph.cmty_l_eigenvec.qmd) | repeated splitting by the leading eigenvector of the modularity matrix | graphs of up to tens of thousands of nodes |
 | [`cmty_walktrap()`](../reference/Graph.cmty_walktrap.qmd) | merging nodes that short random walks connect | graphs of up to about a thousand nodes |
 | [`cmty_edge_btwns()`](../reference/Graph.cmty_edge_btwns.qmd), [`cmty_girvan_newman()`](../reference/Graph.cmty_girvan_newman.qmd) | repeatedly removing the edge of highest betweenness | slow; graphs of a few hundred nodes |
 | [`cmty_label_propagation()`](../reference/Graph.cmty_label_propagation.qmd), [`cmty_fast_label_propagation()`](../reference/Graph.cmty_fast_label_propagation.qmd), [`cmty_semisync_label_propagation()`](../reference/Graph.cmty_semisync_label_propagation.qmd) | nodes repeatedly adopting the community most common among their neighbors | very fast; accept directed graphs; results vary with `seed=` |
