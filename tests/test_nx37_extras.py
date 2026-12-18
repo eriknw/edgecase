@@ -164,6 +164,20 @@ class TestSpectralModularityBipartition:
             assert left == expected, seed
             assert left | right == set(idx.values()) and not left & right
 
+    def test_matches_eigenvector_reference_on_large_graphs(self):
+        # From 400 nodes the leading eigenvector comes from the sparse eigensolver
+        for seed in range(4):
+            H = nx.planted_partition_graph(2 + seed, 500 // (2 + seed) + 1, 0.05, 0.005, seed=seed)
+            g, idx = _from_nx(H)
+            nodes = sorted(H)
+            w, v = np.linalg.eigh(nx.modularity_matrix(H, nodes))
+            x = v[:, np.argmax(w)]
+            if x[0] > 0:
+                x = -x
+            expected = {idx[nodes[i]] for i in range(len(x)) if x[i] < 0}
+            left, right = g.spectral_modularity_bipartition()
+            assert left == expected, seed
+
     def test_weights(self):
         # Heavy edges within {1, 2, 3} and {4, 5, 6}; the unweighted graph is a 6-cycle with
         # the chord A-E, which splits differently (a plain 6-cycle has a repeated leading
