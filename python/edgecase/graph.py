@@ -4514,7 +4514,7 @@ class Graph:
         Scrooge's and the Christmas party is Fred's, and the `SPIRITS` are all three spirits
         at once. The other three are one entity each: the firm of Scrooge and Marley, the last
         of the spirits with and without "the", and the Royal Exchange, which Dickens calls
-        "'Change". Drawn with Scrooge and Marley:
+        "’Change". Drawn with Scrooge and Marley:
 
         ```{python}
         same = pairs[[1, 2, 4]]
@@ -48255,7 +48255,7 @@ class Graph:
         """
         Build the clique graph: one node per maximal clique, linked when cliques overlap.
 
-        ![Maximal clique graph](../assets/graphs/clique-graph.light.svg){.lightbox fig-alt="Left: two triangles A, B, C and C, E, F sharing node C, plus a tail C to D; the three maximal cliques are tinted regions in the accent color, teal and violet, all overlapping at C. Right: the clique graph has one node per clique, labeled {A,B,C}, {C,D} and {C,E,F} in the same colors, and an edge for every pair that shares a node: all three pairs share C, named on each edge, so 3 edges." width="100%"}
+        ![Maximal clique graph](../assets/graphs/clique-graph.light.svg){.lightbox fig-alt="Left: two triangles A, B, C and C, E, F sharing node C, plus a tail C to D; the three maximal cliques are tinted regions in the accent color, teal and violet, all overlapping at C. Right: the clique graph has one node per clique, labeled with the cliques A, B, C; C, D; and C, E, F in the same colors, and an edge for every pair that shares a node: all three pairs share C, named on each edge, so 3 edges." width="100%"}
 
         Each maximal clique of this graph becomes a node, and two are joined when the cliques
         share at least one node. The clique graph shows how a network's tight groups overlap and
@@ -50406,7 +50406,7 @@ class Graph:
         """
         Count each node's edges by how many triangles they belong to.
 
-        ![Generalized degree](../assets/graphs/generalized-degree.light.svg){.lightbox fig-alt="Two triangles sharing the edge B–C, plus E hanging off D, with each edge labelled by the number of triangles it lies in. D's three edges, in accent, lie in 1, 1 and 0 triangles, so D maps to {0: 1, 1: 2}; the shared edge B–C lies in 2, giving B and C {1: 2, 2: 1}." width="100%"}
+        ![Generalized degree](../assets/graphs/generalized-degree.light.svg){.lightbox fig-alt="Two triangles sharing the edge B–C, plus E hanging off D, with each edge labelled by the number of triangles it lies in. D's three edges, in accent, lie in 1, 1 and 0 triangles, so D has one edge in no triangle and two in one; the shared edge B–C lies in 2, giving B and C two edges in one triangle and one edge in two." width="100%"}
 
         The generalized degree of a node (Hoang et al.) splits its degree by triangle
         membership: for each `k`, how many of its edges lie in exactly `k` triangles. A node
@@ -50646,7 +50646,7 @@ class Graph:
         """
         Count edges by the degrees of their two endpoints.
 
-        ![Degree mixing dict](../assets/graphs/degree-mixing-dict.light.svg){.lightbox fig-alt="The hub-and-leaf graph with each degree in a badge. The four accent edges join degree 1 to degree 3, and the hub edge C–D joins 3 to 3. Counting every edge from both ends gives {1: {3: 4}, 3: {1: 4, 3: 2}}." width="100%"}
+        ![Degree mixing dict](../assets/graphs/degree-mixing-dict.light.svg){.lightbox fig-alt="The hub-and-leaf graph with each degree in a badge. The four accent edges join degree 1 to degree 3, and the hub edge C–D joins 3 to 3. Counting every edge from both ends, degree 1 meets degree 3 four times, and degree 3 meets degree 1 four times and degree 3 twice." width="100%"}
 
         For every pair of degrees `(j, k)`, how many edges run from a node of degree `j` to a
         node of degree `k`. This joint degree distribution is the raw material of degree
@@ -50851,7 +50851,7 @@ class Graph:
         """
         Count edges by the attribute values of their two endpoints.
 
-        ![Attribute mixing dict](../assets/graphs/attribute-mixing-dict.light.svg){.lightbox fig-alt="Two triangles joined by one edge, with team x on A, B, C (teal) and team y on D, E, F (violet). Each triangle's three edges count from both ends, 6 within each team, and the one accent edge C–D links x to y once each way: {x: {x: 6, y: 1}, y: {x: 1, y: 6}}." width="100%"}
+        ![Attribute mixing dict](../assets/graphs/attribute-mixing-dict.light.svg){.lightbox fig-alt="Two triangles joined by one edge, with team x on A, B, C (teal) and team y on D, E, F (violet). Each triangle's three edges count from both ends, 6 within each team, and the one accent edge C–D links x to y once each way: x meets x 6 times and y once, and y meets x once and y 6 times." width="100%"}
 
         For every pair of values `(a, b)` of a categorical node attribute, how many edges run
         from a node with value `a` to a node with value `b`. This is the basis of homophily
@@ -75366,7 +75366,7 @@ class Graph:
         reuse_planner: bool = False,
     ) -> list[int]:
         r"""
-        Find path using ADA* (Anytime Dynamic A*) search algorithm.
+        Find path using ADA\* (Anytime Dynamic A\*) search algorithm.
 
         ![ADA* search](../assets/graphs/ada-star-search.light.svg){.lightbox fig-alt="A directed weighted graph with three routes from A to F, costing 4, 6, and 5. With epsilon 1.0 ADA* behaves like A* and returns the optimal path A, B, C, F, drawn in the accent color. The card gives its cost, 1 + 2 + 1 = 4." width="100%"}
 
@@ -75414,7 +75414,7 @@ class Graph:
             raises a `ValueError`.
         epsilon
             Suboptimality bound; should be at least `1.0`. Defaults to `1.0`, which finds an
-            optimal path (as plain A*). With `epsilon > 1.0`, the heuristic is inflated by this
+            optimal path (as plain A\*). With `epsilon > 1.0`, the heuristic is inflated by this
             factor: the search explores fewer nodes and the returned path costs at most `epsilon`
             times the optimum. Has no effect when `heuristic=` is `None`.
         weight_attr
@@ -83105,7 +83105,7 @@ class Graph:
         """
         Collapse each strongly connected component into a single node.
 
-        ![Condensation](../assets/graphs/condensation.light.svg){.lightbox fig-alt="Left: a directed graph whose strongly connected components are shaded: the cycle A, B, C (accent color), the two-way pair D, E (teal), and the single nodes F (violet) and G (gold). Right: the condensation has one node per component, labeled {A,B,C}, {D,E}, F and G, joined by the edges that ran between components, {A,B,C} to {D,E} and F to G; the result is acyclic." width="100%"}
+        ![Condensation](../assets/graphs/condensation.light.svg){.lightbox fig-alt="Left: a directed graph whose strongly connected components are shaded: the cycle A, B, C (accent color), the two-way pair D, E (teal), and the single nodes F (violet) and G (gold). Right: the condensation has one node per component, labeled with the sets A, B, C and D, E and the single nodes F and G, joined by the edges that ran between components, from the A, B, C node to the D, E node and from F to G; the result is acyclic." width="100%"}
 
         A strongly connected component (SCC) is a maximal group of nodes that can all reach one
         another. Replacing each SCC with one node, and keeping an edge between two components
@@ -92535,7 +92535,7 @@ class Graph:
         """
         Find the attracting components of a directed graph.
 
-        ![Attracting components](../assets/graphs/attracting-components.light.svg){.lightbox fig-alt="A directed graph: A points to B and to D, and B and C point to each other. A random walk that leaves A never comes back: it ends up circling B and C or stuck at D. Those are the attracting components, D in the accent color and B, C in teal, listed on the card as {D} and {B, C}; A, in neither, is faded." width="100%"}
+        ![Attracting components](../assets/graphs/attracting-components.light.svg){.lightbox fig-alt="A directed graph: A points to B and to D, and B and C point to each other. A random walk that leaves A never comes back: it ends up circling B and C or stuck at D. Those are the attracting components, D in the accent color and B, C in teal, listed on the card as the sets D and B, C; A, in neither, is faded." width="100%"}
 
         An attracting component is a strongly connected component with no edges leaving it:
         once a walk enters, it can never leave. They are the "sinks" of the condensation. In a
@@ -92828,7 +92828,7 @@ class Graph:
         """
         Find the connected component that contains a node.
 
-        ![Connected component of a node](../assets/graphs/node-connected-component.light.svg){.lightbox fig-alt="Two separate pieces, the path A, B, C and the edge D to E. Starting from A (outlined), everything reachable lies in its component, the tinted region in the accent color holding A, B and C; D and E are faded. The card shows {A, B, C}." width="100%"}
+        ![Connected component of a node](../assets/graphs/node-connected-component.light.svg){.lightbox fig-alt="Two separate pieces, the path A, B, C and the edge D to E. Starting from A (outlined), everything reachable lies in its component, the tinted region in the accent color holding A, B and C; D and E are faded. The card shows the set A, B, C." width="100%"}
 
         Returns every node reachable from `node` when edge direction is ignored (its weakly
         connected component on a directed graph). Use it to extract the part of a network a given
@@ -95538,7 +95538,7 @@ class Graph:
         r"""
         Find a tree decomposition and an upper bound on the treewidth.
 
-        ![Tree decomposition](../assets/graphs/tree-decomposition.light.svg){.lightbox fig-alt="Left: a five-node cycle A to E; the dashed accent chords B–E and C–E split it into three triangles. Right: the returned tree of bags, each bag a shaded box holding one triangle: {A,B,E}, {B,C,E}, and {C,D,E}, joined in a chain; neighboring bags share two nodes, and every cycle edge lies inside a bag. The largest bag has 3 nodes, so the card gives the width 3 − 1 = 2." width="100%"}
+        ![Tree decomposition](../assets/graphs/tree-decomposition.light.svg){.lightbox fig-alt="Left: a five-node cycle A to E; the dashed accent chords B–E and C–E split it into three triangles. Right: the returned tree of bags, each bag a shaded box holding one triangle: A, B, E, then B, C, E, then C, D, E, joined in a chain; neighboring bags share two nodes, and every cycle edge lies inside a bag. The largest bag has 3 nodes, so the card gives the width 3 − 1 = 2." width="100%"}
 
         A tree decomposition arranges the nodes into overlapping groups called *bags*, connected
         as a tree, so that every edge lies inside some bag and the bags containing any given
