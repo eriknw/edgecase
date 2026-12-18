@@ -2,9 +2,9 @@
 //!
 //! SimRank* (Yu et al., VLDBJ 2019) fixes the "zero-similarity" problem of the
 //! original SimRank by considering asymmetric in-link paths. PJsim (Nijhara
-//! et al., SIGMOD 2026) reformulates SimRank* as a Lyapunov equation and
-//! solves it exactly via Bartels-Stewart (real Schur decomposition), avoiding
-//! the iteration/tolerance trade-off of iterative solvers.
+//! et al., SIGMOD 2026) reformulates SimRank* as a Lyapunov equation, solved
+//! here directly (see `solve_pjsim`), avoiding the iteration/tolerance trade-off
+//! of iterative solvers.
 //!
 //! Also Panther (Zhang et al., KDD 2015): similarity as the share of random paths that two
 //! nodes both appear on, with the weighted random walks it samples.
@@ -22,8 +22,8 @@ use rustc_hash::FxHashMap;
 /// Returns a nested dict: `{node_a: {node_b: similarity}}`.
 ///
 /// Two solution methods are available:
-/// - `"closed_form"` (default): exact PJsim solver via the Bartels-Stewart
-///   algorithm (real Schur decomposition of the Lyapunov equation).
+/// - `"closed_form"` (default): the PJsim Lyapunov equation solved directly, by a
+///   symmetric eigendecomposition for an undirected graph and Smith's doubling otherwise.
 ///   O(n³) time, O(n²) space. No tolerance parameter needed.
 /// - `"iterative"`: fixed-point iteration of the SimRank* bilinear
 ///   recursion. O(K·n³) time where K = max_iterations.
@@ -40,7 +40,7 @@ use rustc_hash::FxHashMap;
 /// Rearranging gives the continuous Lyapunov equation:
 ///   X·S + S·Xᵀ = 2(1-C)·I     where X = I - C·Q   …(*)
 ///
-/// (*) is solved exactly by the Bartels-Stewart algorithm.
+/// (*) is solved by `solve_pjsim`.
 /// The raw solution is then normalized: S_norm[i,j] = S[i,j] / sqrt(S[i,i]*S[j,j]).
 #[pyfunction]
 #[pyo3(signature = (graph, importance_factor=0.8, max_iterations=100, tolerance=1e-6, method="closed_form"))]
@@ -204,17 +204,17 @@ fn build_transition_matrix(
     q
 }
 
-/// PJsim: solve the Lyapunov equation X·S + S·Xᵀ = 2(1-C)·I exactly
-/// using the Bartels-Stewart algorithm (real Schur decomposition).
+/// PJsim: solve the Lyapunov equation X·S + S·Xᵀ = 2(1-C)·I exactly, X = I - C·Q, then
+/// normalize: S_norm[i,j] = S[i,j] / sqrt(S[i,i] * S[j,j]).
 ///
-/// X = I - C·Q
-///
-/// Steps:
-/// 1. Compute real Schur decomposition: X = U·T·Uᵀ
-/// 2. Transform RHS: F = Uᵀ · [2(1-C)·I] · U
-/// 3. Solve T·Y + Y·Tᵀ = F  (quasi-triangular Lyapunov) by back-substitution
-/// 4. Recover S = U·Y·Uᵀ
-/// 5. Normalize: S_norm[i,j] = S[i,j] / sqrt(S[i,i] * S[j,j])
+/// An undirected walk is solved by a symmetric eigendecomposition (`solve_pjsim_symmetric`).
+/// Otherwise the Cayley transform with shift 1 turns the equation into the Stein equation
+/// S = A·S·Aᵀ + R, with A = (X + I)^-1·(X - I) = -C·(2I - C·Q)^-1·Q and
+/// R = 4(1-C)·(2I - C·Q)^-1·(2I - C·Q)^-T, solved by Smith's doubling. The eigenvalues of Q
+/// lie in the unit disk, so those of A have modulus at most C/(2-C) < 1 and each squaring of
+/// A doubles the number of terms summed. (The real Schur form of Bartels-Stewart needs QR
+/// iterations that can fail to converge when X is defective, as for a DAG, where Q is
+/// nilpotent.)
 fn solve_pjsim(q: &DMatrix<f64>, c: f64, n: usize) -> DMatrix<f64> {
     if n == 0 {
         return DMatrix::<f64>::zeros(0, 0);
@@ -223,134 +223,85 @@ fn solve_pjsim(q: &DMatrix<f64>, c: f64, n: usize) -> DMatrix<f64> {
         return DMatrix::from_element(1, 1, 1.0);
     }
 
-    let identity = DMatrix::<f64>::identity(n, n);
-
-    // X = I - C * Q
-    let x = &identity - q * c;
-
-    // Real Schur decomposition: X = U * T * U^T
-    let schur = nalgebra::Schur::new(x);
-    let (u, t) = schur.unpack();
-
-    // RHS in Schur basis: F = U^T * [2(1-C)*I] * U
     let rhs_coeff = 2.0 * (1.0 - c);
-    let f = &u.transpose() * (rhs_coeff * &identity) * &u;
+    if let Some(degrees) = symmetric_walk_degrees(q) {
+        return solve_pjsim_symmetric(q, &degrees, c, rhs_coeff);
+    }
 
-    // Solve the quasi-triangular Lyapunov equation: T*Y + Y*T^T = F
-    let y = solve_quasi_triangular_lyapunov(&t, &f);
-
-    // S = U * Y * U^T
-    let s = &u * y * u.transpose();
+    // 2I - C*Q is strictly diagonally dominant (the rows of Q sum to at most 1), so invertible
+    let shifted = DMatrix::<f64>::identity(n, n) * 2.0 - q * c;
+    let b = shifted
+        .lu()
+        .try_inverse()
+        .expect("2I - C*Q is strictly diagonally dominant");
+    let mut a = (&b * q) * -c;
+    let mut s = (&b * b.transpose()) * (2.0 * rhs_coeff);
+    for _ in 0..64 {
+        let step = &a * &s * a.transpose();
+        s += &step;
+        if step.amax() <= f64::EPSILON * 1e-2 * s.amax() {
+            break;
+        }
+        a = &a * &a;
+    }
 
     normalize_similarity(s, n)
 }
 
-/// Solve T*Y + Y*T^T = F where T is quasi-upper-triangular (real Schur form).
-///
-/// Column j equation: (T + T[j,j]*I) * Y[:,j] = F[:,j] - sum_{k>j} Y[:,k] * T[j,k]
-/// Since T is upper-triangular, T[j,k]=0 for k<j, so corrections come only from
-/// columns k>j. We solve from the last column backwards.
-fn solve_quasi_triangular_lyapunov(t: &DMatrix<f64>, f: &DMatrix<f64>) -> DMatrix<f64> {
-    let n = t.nrows();
-    let mut y = DMatrix::<f64>::zeros(n, n);
-
-    // Identify block structure (scan forward, then process backward)
-    let mut block_starts: Vec<(usize, usize)> = Vec::new(); // (start_col, block_size)
-    let mut j = 0;
-    while j < n {
-        if j + 1 < n && t[(j + 1, j)].abs() > 1e-12 {
-            block_starts.push((j, 2));
-            j += 2;
-        } else {
-            block_starts.push((j, 1));
-            j += 1;
-        }
-    }
-
-    // Solve backwards (last block first)
-    for &(col, bs) in block_starts.iter().rev() {
-        if bs == 1 {
-            let t_jj = t[(col, col)];
-
-            let mut rhs = f.column(col).clone_owned();
-            // Subtract contributions from already-solved columns k > col
-            for k in (col + 1)..n {
-                let t_jk = t[(col, k)];
-                if t_jk.abs() > 1e-15 {
-                    for i in 0..n {
-                        rhs[i] -= y[(i, k)] * t_jk;
-                    }
-                }
-            }
-
-            let a = t + DMatrix::<f64>::identity(n, n) * t_jj;
-            if let Some(sol) = nalgebra::LU::new(a).solve(&rhs) {
-                for i in 0..n {
-                    y[(i, col)] = sol[i];
-                }
-            }
-        } else {
-            // 2x2 block at (col, col+1)
-            let mut rhs0 = f.column(col).clone_owned();
-            let mut rhs1 = f.column(col + 1).clone_owned();
-
-            // Corrections from already-solved columns k > col+1
-            for k in (col + 2)..n {
-                let t_j0_k = t[(col, k)];
-                let t_j1_k = t[(col + 1, k)];
-                if t_j0_k.abs() > 1e-15 {
-                    for i in 0..n {
-                        rhs0[i] -= y[(i, k)] * t_j0_k;
-                    }
-                }
-                if t_j1_k.abs() > 1e-15 {
-                    for i in 0..n {
-                        rhs1[i] -= y[(i, k)] * t_j1_k;
-                    }
-                }
-            }
-
-            let t00 = t[(col, col)];
-            let t01 = t[(col, col + 1)];
-            let t10 = t[(col + 1, col)];
-            let t11 = t[(col + 1, col + 1)];
-
-            let mut a_big = DMatrix::<f64>::zeros(2 * n, 2 * n);
-            for i in 0..n {
-                for jj in 0..n {
-                    a_big[(i, jj)] = t[(i, jj)] + if i == jj { t00 } else { 0.0 };
-                }
-            }
-            // Column col of Y*T^T picks up Y[:,col+1]*T[col,col+1] (t01), and column col+1
-            // picks up Y[:,col]*T[col+1,col] (t10)
-            for i in 0..n {
-                a_big[(i, n + i)] = t01;
-            }
-            for i in 0..n {
-                a_big[(n + i, i)] = t10;
-            }
-            for i in 0..n {
-                for jj in 0..n {
-                    a_big[(n + i, n + jj)] = t[(i, jj)] + if i == jj { t11 } else { 0.0 };
-                }
-            }
-
-            let mut rhs_big = nalgebra::DVector::<f64>::zeros(2 * n);
-            for i in 0..n {
-                rhs_big[i] = rhs0[i];
-                rhs_big[n + i] = rhs1[i];
-            }
-
-            if let Some(sol) = nalgebra::LU::new(a_big).solve(&rhs_big) {
-                for i in 0..n {
-                    y[(i, col)] = sol[i];
-                    y[(i, col + 1)] = sol[n + i];
-                }
+/// The degrees d of the nodes when Q = D^-1 * A for a symmetric 0/1 matrix A (an undirected
+/// graph: row j of Q is 1/d_j on each neighbor of j), with d = 1 for a node with no
+/// neighbors, or `None` when Q isn't of that form.
+fn symmetric_walk_degrees(q: &DMatrix<f64>) -> Option<Vec<f64>> {
+    let n = q.nrows();
+    let degrees: Vec<f64> = (0..n)
+        .map(|j| (q.row(j).iter().filter(|&&v| v != 0.0).count() as f64).max(1.0))
+        .collect();
+    for j in 0..n {
+        for i in 0..n {
+            if (q[(j, i)] != 0.0) != (q[(i, j)] != 0.0) {
+                return None;
             }
         }
     }
+    Some(degrees)
+}
 
-    y
+/// PJsim for a walk on an undirected graph: Q = D^-1 * A is similar to the symmetric
+/// A' = D^-1/2 * A * D^-1/2, so X = I - C*Q = D^-1/2 * W * D^1/2 with W = I - C*A' = V*L*V^T.
+/// Writing S = D^-1/2 * V * Y * V^T * D^-1/2 turns the Lyapunov equation into
+/// L*Y + Y*L = 2(1-C) * V^T * D * V, solved entrywise; the eigenvalues of W lie in
+/// [1-C, 1+C], so the denominators stay positive.
+fn solve_pjsim_symmetric(q: &DMatrix<f64>, d: &[f64], c: f64, rhs_coeff: f64) -> DMatrix<f64> {
+    let n = q.nrows();
+    let sqrt_d: Vec<f64> = d.iter().map(|x| x.sqrt()).collect();
+    // A'[i,j] = Q[i,j] * sqrt(d_i / d_j)
+    let w = DMatrix::<f64>::from_fn(n, n, |i, j| {
+        let a = q[(i, j)] * sqrt_d[i] / sqrt_d[j];
+        if i == j {
+            1.0 - c * a
+        } else {
+            -c * a
+        }
+    });
+    let eig = crate::algorithms::eigen::symmetric_eigen(w);
+    let v = eig.eigenvectors;
+    let lambda = eig.eigenvalues;
+
+    let dv = DMatrix::<f64>::from_fn(n, n, |i, j| v[(i, j)] * d[i]);
+    let mut y = v.transpose() * dv;
+    for j in 0..n {
+        for i in 0..n {
+            y[(i, j)] *= rhs_coeff / (lambda[i] + lambda[j]);
+        }
+    }
+    let mut s = &v * y * v.transpose();
+    for j in 0..n {
+        for i in 0..n {
+            s[(i, j)] /= sqrt_d[i] * sqrt_d[j];
+        }
+    }
+
+    normalize_similarity(s, n)
 }
 
 /// Iterative SimRank* solver: fixed-point iteration of
