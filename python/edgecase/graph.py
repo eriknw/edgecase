@@ -75833,7 +75833,9 @@ class Graph:
         On a weighted graph (`Graph(weighted=True)`) it is the lowest total edge weight, found
         with Dijkstra's algorithm, returned as a `float`; edges without a weight count as `1.0`.
         `weighted=` overrides the graph's own setting. This is the same notion of "shortest"
-        that `shortest_path()` uses, so the two always agree.
+        that `shortest_path()` uses, so the two always agree. The search runs from both ends at
+        once and stops where the two sides meet, so on a large graph it usually visits far fewer
+        nodes than a search from `source=` alone.
 
         Directed graphs are followed in edge direction. A node is at distance `0` from itself.
 
@@ -75929,12 +75931,9 @@ class Graph:
         """
         source_id = self._resolve_node_id(source, auto_create=False)
         target_id = self._resolve_node_id(target, auto_create=False)
-        if weighted is None or self._use_weights(weighted) == self.is_weighted():
-            raw = rust.shortest_path_length(self._graph, source_id, target_id)
-            dist = None if raw is None else self._distances_out({0: raw})[0]
-        else:
-            found = rust.astar(self._graph, source_id, target_id, None, bool(weighted))
-            dist = None if found is None else self._as_number(found[0], bool(weighted))
+        use_weights = self._use_weights(weighted)
+        raw = rust.shortest_path_length(self._graph, source_id, target_id, use_weights)
+        dist = None if raw is None else self._as_number(raw, use_weights)
 
         if self._recording_depth == 0:
             s_lbl, t_lbl = self._node_label(source_id), self._node_label(target_id)
@@ -76617,7 +76616,7 @@ class Graph:
         600 km of Paris on a road network.
         """
         source_id = self._resolve_node_id(source, auto_create=False)
-        dist = self._distances_out(rust.multi_source_distances(self._graph, [source_id], cutoff))
+        dist = rust.multi_source_distances(self._graph, [source_id], cutoff)
 
         if return_dict:
             return dist
@@ -76865,7 +76864,7 @@ class Graph:
         three warehouses should serve each city on a road network.
         """
         source_ids = [self._resolve_node_id(s, auto_create=False) for s in sources]
-        dist = self._distances_out(rust.multi_source_distances(self._graph, source_ids, cutoff))
+        dist = rust.multi_source_distances(self._graph, source_ids, cutoff)
 
         if return_dict:
             return dist
