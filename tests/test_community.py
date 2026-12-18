@@ -204,6 +204,42 @@ class TestModularity:
     def test_edgeless_graph(self):
         assert ec.Graph().add_nodes(["A", "B"]).modularity([["A"], ["B"]]) == 0.0
 
+    def test_first_error_wins(self):
+        g = _two_triangles()
+        with pytest.raises(ValueError, match="more than one"):
+            g.modularity([["A", "B", "C", "A", "nope"], ["D", "E", "F"]])
+        with pytest.raises(ec.NodeNotFoundError, match="nope"):
+            g.modularity([["A", "B", "C", "nope", "A"], ["D", "E", "F"]])
+        for bad in (True, 1.5):
+            with pytest.raises(TypeError, match="must be int or str"):
+                g.modularity([["A", "B", "C", bad], ["D", "E", "F"]])
+        with pytest.raises(ec.NodeNotFoundError):
+            g.modularity([[-1, "A", "B", "C"], ["D", "E", "F"]])
+
+    def test_empty_groups_and_highlight(self):
+        g = _two_triangles()
+        assert g.modularity([[], ["A", "B", "C"], [], ["D", "E", "F"]]) == pytest.approx(5 / 14)
+        assert g.steps[-1].delta.node_groups == {
+            "A": 0, "B": 0, "C": 0, "D": 1, "E": 1, "F": 1
+        }  # fmt: skip
+
+    def test_sparse_node_ids(self):
+        # Most nodes deleted, so the IDs left are far apart
+        for seed in range(10):
+            rnd = random.Random(seed)
+            G = nx.gnp_random_graph(25, 0.2, seed=seed)
+            g = ec.Graph().add_nodes([f"x{i}" for i in range(300)])
+            for i in range(300):
+                if i % 12:
+                    g.delete_node(f"x{i}")
+            keep = [f"x{i}" for i in range(0, 300, 12)]
+            g.add_edges([(keep[u], keep[v]) for u, v in G.edges])
+            part = {n: rnd.randrange(3) for n in G.nodes}
+            groups = [x for x in ({n for n in G if part[n] == k} for k in range(3)) if x]
+            ours = g.modularity([[keep[n] for n in grp] for grp in groups])
+            assert ours == pytest.approx(nx.community.modularity(G, groups), abs=1e-12)
+            assert sorted(g.steps[-1].delta.node_groups) == sorted(keep)
+
 
 class TestCommunityDetection:
     @staticmethod
