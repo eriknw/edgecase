@@ -1665,6 +1665,22 @@ impl Graph {
             .unwrap_or(1.0)
     }
 
+    /// The adjacency lists: for each node, the far end of every edge leaving it, once per edge
+    /// (on an undirected graph each edge leaves both of its ends)
+    pub(crate) fn adjacency(&self) -> &FxHashMap<u64, Vec<u64>> {
+        &self.adjacency_list
+    }
+
+    /// The step costs of `get_edge_weight()` and each node's distinct predecessors, if the edge
+    /// index has already been built (building it costs more than one search between two nodes)
+    pub(crate) fn built_step_index(
+        &self,
+    ) -> Option<(&FxHashMap<(u64, u64), f64>, &FxHashMap<u64, Vec<u64>>)> {
+        self.edge_index
+            .get()
+            .map(|index| (&index.weight_by_pair, &index.predecessors))
+    }
+
     /// Combined strength of the tie from `from` to `to`: the sum of the weights of all edges
     /// joining them (parallel edges add up; undirected edges count in either orientation).
     /// 0.0 if there is no such edge.
