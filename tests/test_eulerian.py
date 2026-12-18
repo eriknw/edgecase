@@ -532,6 +532,45 @@ class TestEulerianPathAndEulerize:
             pairing = nx.min_weight_matching(K)
             assert added == pytest.approx(sum(dist[s][t] for s, t in pairing), rel=1e-12)
 
+    def test_eulerize_with_many_odd_nodes_stays_close_to_the_lightest_pairing(self):
+        # more than 20 odd nodes are paired approximately: sparse graphs, trees, grids with chords
+        for seed in range(30):
+            rnd = random.Random(seed)
+            n = rnd.randint(40, 160)
+            if seed % 3 == 0:
+                U = nx.gnp_random_graph(n, 3 / n, seed=seed)
+                U = U.subgraph(max(nx.connected_components(U), key=len))
+            elif seed % 3 == 1:
+                U = nx.random_labeled_tree(n, seed=seed)
+            else:
+                U = nx.grid_2d_graph(rnd.randint(4, 10), rnd.randint(4, 10))
+                U = nx.convert_node_labels_to_integers(U)
+                U.add_edges_from((rnd.randrange(len(U)), rnd.randrange(len(U))) for _ in range(20))
+                U.remove_edges_from(list(nx.selfloop_edges(U)))
+            U = nx.convert_node_labels_to_integers(nx.Graph(U))
+            for u, v in U.edges:
+                U[u][v]["weight"] = rnd.random() * 5
+            odd = [v for v, d in U.degree if d % 2]
+            if len(odd) <= 20:
+                continue
+            for weighted in (False, True):
+                g = ec.Graph(weighted=weighted).add_nodes([str(v) for v in U.nodes])
+                g.add_edges([(str(u), str(v), w) for u, v, w in U.edges(data="weight")])
+                walk = g.eulerize()
+                assert walk.is_eulerian()
+                edges = walk.get_edge_df()
+                added = edges.filter(eulerize_added=True)
+                for s, t, w in added.select(["source", "target", "weight"]).iter_rows():
+                    u, v = int(walk.get_label_from_id(s)), int(walk.get_label_from_id(t))
+                    assert U[u][v]["weight"] == w
+                cost = added["weight"].sum() if weighted else added.height
+                metric = "weight" if weighted else None
+                dist = dict(nx.all_pairs_dijkstra_path_length(U, weight=metric))
+                K = nx.Graph()
+                K.add_weighted_edges_from((s, t, dist[s][t]) for s in odd for t in odd if s < t)
+                best = sum(dist[s][t] for s, t in nx.min_weight_matching(K))
+                assert best * (1 - 1e-12) <= cost <= best * 1.35
+
     def test_eulerize_marks_duplicates_and_keeps_ids(self):
         house = (
             ec.Graph()
