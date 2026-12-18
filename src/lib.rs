@@ -474,6 +474,10 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m
     )?)?;
     m.add_function(wrap_pyfunction!(
+        algorithms::chordal::junction_tree_parts,
+        m
+    )?)?;
+    m.add_function(wrap_pyfunction!(
         algorithms::chordal::find_induced_nodes,
         m
     )?)?;
