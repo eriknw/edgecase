@@ -1,6 +1,6 @@
 //! Graph data structure and core operations
 
-use crate::algorithms::sparse_eigen::CsrMatrix;
+use crate::algorithms::sparse_eigen::{CsrMatrix, RankOneUpdate, SymmetricOperator};
 use crate::utils::Seed;
 use nalgebra as na;
 use pyo3::prelude::*;
@@ -5630,17 +5630,14 @@ impl Graph {
     /// # Arguments
     /// * `stretch` - Maximum distance approximation factor (must be >= 1.0)
     /// * `weight` - Optional edge attribute name to use as weight
-    /// * `seed` - Optional random seed for reproducibility
+    /// * `seed` - Accepted for compatibility; the greedy algorithm doesn't use it
     ///
     /// # Returns
     /// A new Graph with the same nodes but a subset of edges
     ///
     /// # Algorithm
-    /// Baswana-Sen randomized algorithm:
-    /// - Phase 1: Clustering nodes and selecting edges between clusters
-    /// - Phase 2: Connecting vertices to nearby clusters
-    /// - Expected time: O(km) where k = (stretch+1)//2, m = number of edges
-    /// - Sparsity: O(k × n^(1+1/k)) edges
+    /// The greedy spanner: edges in weight order, each kept unless the spanner so far joins its
+    /// ends within `stretch` times its weight, tested by a Dijkstra search cut off at that bound
     #[pyo3(signature = (stretch, weight=None, seed=None))]
     pub fn spanner(
         &self,
@@ -5649,7 +5646,7 @@ impl Graph {
         weight: Option<String>,
         seed: Option<Seed>,
     ) -> PyResult<Graph> {
-        let seed = seed.map(u64::from);
+        let _ = seed;
         // Validate input
         if stretch < 1.0 {
             return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
@@ -5664,86 +5661,88 @@ impl Graph {
             ));
         }
 
-        // For now, implement a simple greedy spanner algorithm
-        // This is simpler than Baswana-Sen but still gives good results
-
-        // Initialize RNG
-        let _rng = if let Some(s) = seed {
-            ChaCha8Rng::seed_from_u64(s)
-        } else {
-            ChaCha8Rng::from_entropy()
-        };
-
         // Initialize spanner with all nodes, no edges
         let mut spanner = Graph::new(false, false);
 
         // Copy all nodes
+        let mut index: FxHashMap<u64, usize> = FxHashMap::default();
         for (node_id, node) in &self.nodes {
+            index.insert(*node_id, index.len());
             let label = node.label.clone();
             let attrs = copy_attrs(py, &node.attributes);
             let node_obj = Node::new(*node_id, label, attrs);
             spanner.add_node(node_obj)?;
         }
 
-        // Build distance matrix in spanner (initially infinite)
-        // Preallocate with capacity n*n for all pairs
-        let n = self.nodes.len();
-        let mut spanner_distances = FxHashMap::with_capacity_and_hasher(n * n, Default::default());
-        for &u in self.nodes.keys() {
-            for &v in self.nodes.keys() {
-                if u == v {
-                    spanner_distances.insert((u, v), 0.0);
-                } else {
-                    spanner_distances.insert((u, v), f64::INFINITY);
-                }
-            }
-        }
-
         // The named attribute, which every edge must hold ("weight" falls back to the weight
         // field, where weighted graphs keep it); 1.0 for every edge without `weight_attr=`
         crate::utils::check_named_edge_weights(self, weight.as_deref(), "weight_attr")?;
-        let edge_weight_of = |e: &Edge| -> f64 {
-            match weight {
+        let weights: Vec<f64> = self
+            .edges
+            .iter()
+            .map(|e| match weight {
                 Some(ref w) => crate::utils::named_edge_weight(py, e, w).unwrap_or(1.0),
                 None => 1.0,
-            }
-        };
+            })
+            .collect();
+        if weights.iter().any(|&w| w < 0.0) {
+            return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
+                "spanner needs non-negative edge weights",
+            ));
+        }
 
-        // Collect and sort edges by weight
-        let mut sorted_edges = Vec::with_capacity(self.edges.len());
-        sorted_edges.extend(self.edges.iter());
-        sorted_edges.sort_by(|a, b| edge_weight_of(a).total_cmp(&edge_weight_of(b)));
+        // Edges by weight, in their own order on ties
+        let mut order: Vec<usize> = (0..self.edges.len()).collect();
+        order.sort_by(|&a, &b| weights[a].total_cmp(&weights[b]));
 
-        // Greedy spanner: add edge if it improves stretch
-        for edge in sorted_edges {
-            let u = edge.source;
-            let v = edge.target;
+        let n = index.len();
+        let mut adj: Vec<Vec<(usize, f64)>> = vec![Vec::new(); n];
+        let mut dist = vec![f64::INFINITY; n];
+        let mut reached: Vec<usize> = Vec::new();
+        let mut heap = std::collections::BinaryHeap::new();
+        for k in order {
+            let edge = &self.edges[k];
+            let edge_weight = weights[k];
+            let (u, v) = (index[&edge.source], index[&edge.target]);
+            let limit = stretch * edge_weight;
 
-            let edge_weight = edge_weight_of(edge);
-
-            // Check if this edge is needed (distance in spanner > stretch * edge_weight)
-            let current_dist = spanner_distances[&(u, v)];
-            if current_dist > stretch * edge_weight {
-                // Add edge to spanner
-                let attrs = copy_attrs(py, &edge.attributes);
-                let edge_obj = Edge::new(0, u, v, Some(edge_weight), attrs);
-                spanner.add_edge(edge_obj)?;
-
-                // Update distances using Floyd-Warshall-like update
-                // For each pair of nodes, check if going through this new edge improves distance
-                for &x in self.nodes.keys() {
-                    for &y in self.nodes.keys() {
-                        let dist_through_edge = spanner_distances[&(x, u)]
-                            .min(spanner_distances[&(x, v)])
-                            + edge_weight
-                            + spanner_distances[&(u, y)].min(spanner_distances[&(v, y)]);
-
-                        let current = spanner_distances[&(x, y)];
-                        if dist_through_edge < current {
-                            spanner_distances.insert((x, y), dist_through_edge);
+            // Distance from u to v in the spanner so far, by a Dijkstra search that stops once
+            // it passes the limit (anything beyond counts as infinite). The spanner's weights are
+            // finite and non-negative, so the distances order as their bit patterns do.
+            dist[u] = 0.0;
+            reached.push(u);
+            heap.push(std::cmp::Reverse((0f64.to_bits(), u)));
+            while let Some(std::cmp::Reverse((bits, x))) = heap.pop() {
+                let d = f64::from_bits(bits);
+                if d > dist[x] {
+                    continue;
+                }
+                if x == v || d > limit {
+                    break;
+                }
+                for &(y, w) in &adj[x] {
+                    let through = d + w;
+                    if through < dist[y] {
+                        if dist[y] == f64::INFINITY {
+                            reached.push(y);
                         }
+                        dist[y] = through;
+                        heap.push(std::cmp::Reverse((through.to_bits(), y)));
                     }
                 }
+            }
+            let current_dist = dist[v];
+            heap.clear();
+            for x in reached.drain(..) {
+                dist[x] = f64::INFINITY;
+            }
+
+            if current_dist > limit {
+                let attrs = copy_attrs(py, &edge.attributes);
+                let edge_obj = Edge::new(0, edge.source, edge.target, Some(edge_weight), attrs);
+                spanner.add_edge(edge_obj)?;
+                adj[u].push((v, edge_weight));
+                adj[v].push((u, edge_weight));
             }
         }
 
@@ -8667,7 +8666,7 @@ impl Graph {
             }
 
             // Try to split this group
-            if let Some((group1, group2)) = self.try_split_eigenvector(&group) {
+            if let Some((group1, group2)) = self.try_split_eigenvector(&group)? {
                 // Assign new community IDs
                 let comm1_id = *communities.get(&group1[0]).unwrap();
                 let comm2_id = next_community_id;
@@ -9535,202 +9534,101 @@ impl Graph {
         result
     }
 
-    /// Try to split a group of nodes using eigenvector method
-    /// Returns Some((group1, group2)) if split improves modularity, None otherwise
-    #[inline]
-    fn try_split_eigenvector(&self, nodes: &[u64]) -> Option<(Vec<u64>, Vec<u64>)> {
-        if nodes.len() <= 1 {
-            return None;
-        }
+    /// Try to split a group of nodes by the sign of the leading eigenvector of its
+    /// generalized modularity matrix. Returns the two sides if the split raises modularity,
+    /// None otherwise
+    fn try_split_eigenvector(&self, nodes: &[u64]) -> PyResult<Option<(Vec<u64>, Vec<u64>)>> {
+        // Entries this small are rounding noise around zero, so the eigenvector says nothing
+        // about those nodes (which side they would get depends on the arbitrary sign of the
+        // vector). They join whichever side gives the larger gain
+        const ZERO: f64 = 1e-9;
 
         let m = self.num_edges() as f64;
-        if m == 0.0 {
-            return None;
+        if nodes.len() <= 1 || m == 0.0 {
+            return Ok(None);
+        }
+        let b = self.group_modularity_matrix(nodes, m);
+
+        let Some((value, eigenvector)) = leading_eigenpair(&b)? else {
+            return Ok(None);
+        };
+        if value <= 1e-10 {
+            return Ok(None);
         }
 
-        // Create node index mapping
-        let _n = nodes.len();
-        let node_to_idx: FxHashMap<u64, usize> =
-            FxHashMap::from_iter(nodes.iter().enumerate().map(|(idx, &id)| (id, idx)));
+        // Split vector s of +1 and -1; sᵀ B^(g) s is 4m times the split's modularity gain
+        let mut bs = vec![0.0; nodes.len()];
+        let mut split = |zero_side: f64| {
+            let s: Vec<f64> = eigenvector
+                .iter()
+                .map(|&v| match v {
+                    v if v > ZERO => 1.0,
+                    v if v < -ZERO => -1.0,
+                    _ => zero_side,
+                })
+                .collect();
+            b.apply(&s, &mut bs);
+            let gain: f64 = s.iter().zip(&bs).map(|(x, y)| x * y).sum();
+            (s, gain)
+        };
+        let (mut s, mut gain) = split(1.0);
+        if eigenvector.iter().any(|v| v.abs() <= ZERO) {
+            let (other, other_gain) = split(-1.0);
+            if other_gain > gain {
+                (s, gain) = (other, other_gain);
+            }
+        }
+        // A one-sided s has zero gain, since the rows of B^(g) sum to zero
+        if gain <= 1e-8 || s.iter().all(|&x| x == s[0]) {
+            return Ok(None);
+        }
 
-        let n = nodes.len();
-
-        // Compute leading eigenvector using power iteration
-        let eigenvector = self.compute_leading_eigenvector(nodes, &node_to_idx, m)?;
-
-        // Split by sign of eigenvector
-        let mut group1 = Vec::with_capacity(n / 2);
-        let mut group2 = Vec::with_capacity(n / 2);
-
-        for (idx, &node_id) in nodes.iter().enumerate() {
-            if eigenvector[idx] >= 0.0 {
+        let (mut group1, mut group2) = (Vec::new(), Vec::new());
+        for (&node_id, &side) in nodes.iter().zip(&s) {
+            if side > 0.0 {
                 group1.push(node_id);
             } else {
                 group2.push(node_id);
             }
         }
-
-        // Check if split is valid (both groups non-empty)
-        if group1.is_empty() || group2.is_empty() {
-            return None;
-        }
-
-        // Check if split improves modularity:
-        // Create split vector: +1 for group1, -1 for group2
-        let n = nodes.len();
-        let mut s: Vec<f64> = vec![0.0; n];
-        for (idx, &node_id) in nodes.iter().enumerate() {
-            if group1.contains(&node_id) {
-                s[idx] = 1.0;
-            } else {
-                s[idx] = -1.0;
-            }
-        }
-
-        // Precompute degrees
-        let degrees: Vec<f64> = nodes.iter().map(|&id| self.degree(id) as f64).collect();
-
-        // Compute B^(g) matrix (same as used in eigenvector computation)
-        let mut b_matrix: Vec<Vec<f64>> = vec![vec![0.0; n]; n];
-        let inv_two_m = 1.0 / (2.0 * m);
-
-        for (i, &node_i) in nodes.iter().enumerate() {
-            // First compute row sum: Σ_k B_ik
-            let mut row_sum = 0.0;
-            for (k, &node_k) in nodes.iter().enumerate() {
-                let has_edge = self
-                    .adjacency_list
-                    .get(&node_i)
-                    .map(|neighbors| neighbors.contains(&node_k))
-                    .unwrap_or(false);
-                let a_ik = if has_edge { 1.0 } else { 0.0 };
-                let b_ik = a_ik - (degrees[i] * degrees[k] * inv_two_m);
-                row_sum += b_ik;
-            }
-
-            // Now compute B^(g)_ij = B_ij - δ_ij * row_sum
-            for (j, &node_j) in nodes.iter().enumerate() {
-                let has_edge = self
-                    .adjacency_list
-                    .get(&node_i)
-                    .map(|neighbors| neighbors.contains(&node_j))
-                    .unwrap_or(false);
-                let a_ij = if has_edge { 1.0 } else { 0.0 };
-                let b_ij = a_ij - (degrees[i] * degrees[j] * inv_two_m);
-
-                if i == j {
-                    b_matrix[i][j] = b_ij - row_sum;
-                } else {
-                    b_matrix[i][j] = b_ij;
-                }
-            }
-        }
-
-        // Compute B^(g) * s
-        let mut bs: Vec<f64> = vec![0.0; n];
-        for i in 0..n {
-            for j in 0..n {
-                bs[i] += b_matrix[i][j] * s[j];
-            }
-        }
-
-        // Compute s^T * B^(g) * s (the modularity contribution)
-        let mut mod_contribution = 0.0;
-        for i in 0..n {
-            mod_contribution += s[i] * bs[i];
-        }
-
-        // Accept split if modularity contribution is positive
-        if mod_contribution > 1e-8 {
-            Some((group1, group2))
-        } else {
-            None
-        }
+        Ok(Some((group1, group2)))
     }
 
-    /// Compute leading eigenvector of modularity matrix using nalgebra eigensolver
-    /// For a subgraph, we use the generalized modularity matrix:
-    /// B^(g)_ij = B_ij - δ_ij * Σ_k B_ik
-    /// This modification is essential for correct bisection (Newman 2006, Eq. 5)
-    ///
-    /// Uses a full symmetric eigendecomposition, taking the eigenvector of the
-    /// largest real eigenvalue (most positive).
-    fn compute_leading_eigenvector(
-        &self,
-        nodes: &[u64],
-        _node_to_idx: &FxHashMap<u64, usize>,
-        m: f64,
-    ) -> Option<Vec<f64>> {
+    /// Generalized modularity matrix of a group of nodes (Newman 2006, Eq. 5):
+    /// B^(g)_ij = B_ij - δ_ij Σ_k B_ik over the group, with B_ij = A_ij - k_i k_j / 2m.
+    /// Kept as the sparse part A_ij - δ_ij Σ_k B_ik plus the rank-one term -k kᵀ / 2m, so
+    /// applying it costs O(n + m) rather than O(n²)
+    fn group_modularity_matrix(&self, nodes: &[u64], m: f64) -> RankOneUpdate {
         let n = nodes.len();
-
-        // Precompute degrees for efficiency
+        let node_to_idx: FxHashMap<u64, usize> =
+            FxHashMap::from_iter(nodes.iter().enumerate().map(|(idx, &id)| (id, idx)));
         let degrees: Vec<f64> = nodes.iter().map(|&id| self.degree(id) as f64).collect();
+        let group_degree: f64 = degrees.iter().sum();
 
-        // Build B^(g) matrix for the subgraph using nalgebra DMatrix
-        let mut b_matrix = na::DMatrix::<f64>::zeros(n, n);
-
-        for (i, &node_i) in nodes.iter().enumerate() {
-            // First compute row sum: Σ_k B_ik
-            let mut row_sum = 0.0;
-            for (k, &node_k) in nodes.iter().enumerate() {
-                let has_edge = self
-                    .adjacency_list
-                    .get(&node_i)
-                    .map(|neighbors| neighbors.contains(&node_k))
-                    .unwrap_or(false);
-                let a_ik = if has_edge { 1.0 } else { 0.0 };
-                let b_ik = a_ik - (degrees[i] * degrees[k]) / (2.0 * m);
-                row_sum += b_ik;
+        let mut triplets = Vec::new();
+        let mut local: Vec<usize> = Vec::new();
+        for (i, &node_id) in nodes.iter().enumerate() {
+            // A_ij is 1 if j is a neighbor at all, however many parallel edges there are
+            local.clear();
+            if let Some(neighbors) = self.adjacency_list.get(&node_id) {
+                local.extend(
+                    neighbors
+                        .iter()
+                        .filter_map(|nbr| node_to_idx.get(nbr).copied()),
+                );
             }
-
-            // Now compute B^(g)_ij = B_ij - δ_ij * row_sum
-            for (j, &node_j) in nodes.iter().enumerate() {
-                let has_edge = self
-                    .adjacency_list
-                    .get(&node_i)
-                    .map(|neighbors| neighbors.contains(&node_j))
-                    .unwrap_or(false);
-                let a_ij = if has_edge { 1.0 } else { 0.0 };
-                let b_ij = a_ij - (degrees[i] * degrees[j]) / (2.0 * m);
-
-                if i == j {
-                    b_matrix[(i, j)] = b_ij - row_sum;
-                } else {
-                    b_matrix[(i, j)] = b_ij;
-                }
-            }
+            local.sort_unstable();
+            local.dedup();
+            triplets.extend(local.iter().map(|&j| (i, j, 1.0)));
+            let row_sum = local.len() as f64 - degrees[i] * group_degree / (2.0 * m);
+            triplets.push((i, i, -row_sum));
         }
 
-        // Compute eigenvalues and eigenvectors of the real symmetric matrix
-        let eigen = crate::algorithms::eigen::symmetric_eigen(b_matrix);
-
-        // Find the eigenvalue with the largest value
-        let eigenvalues = eigen.eigenvalues;
-        let eigenvectors = eigen.eigenvectors;
-
-        // Find index of maximum eigenvalue
-        let mut max_idx = 0;
-        let mut max_eigenvalue = eigenvalues[0];
-
-        for (i, &val) in eigenvalues.iter().enumerate() {
-            if val > max_eigenvalue {
-                max_eigenvalue = val;
-                max_idx = i;
-            }
+        RankOneUpdate {
+            base: CsrMatrix::from_triplets(n, triplets),
+            u: degrees,
+            scale: -1.0 / (2.0 * m),
         }
-
-        // Check if largest eigenvalue is positive
-        if max_eigenvalue <= 1e-10 {
-            return None;
-        }
-
-        // Extract the corresponding eigenvector
-        let eigenvector = eigenvectors.column(max_idx);
-
-        // Convert to Vec<f64>
-        let v: Vec<f64> = eigenvector.iter().copied().collect();
-
-        Some(v)
     }
 
     /// Each node's residual neighbors for a max-flow on `capacity`: the other end of every
@@ -10698,6 +10596,46 @@ pub(crate) fn normalize_eigenvector_sign(vector: &mut [f64]) {
 /// (eigenpairs as (value, vector), first two eigenvalues of the full spectrum)
 pub(crate) type SpectralPairs = (Vec<(f64, Vec<f64>)>, Vec<f64>);
 
+/// The largest eigenvalue of a symmetric matrix and a unit eigenvector for it (None if the
+/// matrix is empty). Uses the sparse solver on large matrices and the dense one otherwise,
+/// or when a sparse solve on a moderately sized matrix fails to converge
+pub(crate) fn leading_eigenpair<M: SymmetricOperator>(
+    matrix: &M,
+) -> PyResult<Option<(f64, Vec<f64>)>> {
+    use crate::algorithms::sparse_eigen::{
+        block_size, iteration_budget, symmetric_extremal_eigenpairs, Extremal, SubspaceOptions,
+    };
+
+    let n = matrix.n();
+    let mut options = SubspaceOptions::default();
+    if n >= SPARSE_SPECTRUM_MIN_NODES && block_size(1, &options) * 8 <= n {
+        if n <= DENSE_SPECTRUM_FALLBACK_MAX_NODES {
+            options.max_iter = iteration_budget(matrix, 1, &options);
+        }
+        if let Some(pairs) = symmetric_extremal_eigenpairs(matrix, 1, Extremal::Largest, &options) {
+            return Ok(pairs.into_iter().next());
+        }
+        if n > DENSE_SPECTRUM_FALLBACK_MAX_NODES {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "Sparse eigenvalue computation failed to converge",
+            ));
+        }
+    }
+    if n == 0 {
+        return Ok(None);
+    }
+    let eigen = crate::algorithms::eigen::symmetric_eigen(matrix.to_dense());
+    let lead = (0..n).fold(0, |best, j| {
+        if eigen.eigenvalues[j] > eigen.eigenvalues[best] {
+            j
+        } else {
+            best
+        }
+    });
+    let vector = eigen.eigenvectors.column(lead).iter().copied().collect();
+    Ok(Some((eigen.eigenvalues[lead], vector)))
+}
+
 /// Selected eigenpairs of a symmetric matrix plus its two leading eigenvalues
 ///
 /// Pairs are in output order (`descending` or ascending by eigenvalue). The second
@@ -10707,8 +10645,8 @@ pub(crate) type SpectralPairs = (Vec<(f64, Vec<f64>)>, Vec<f64>);
 /// eigenvalues use Chebyshev-filtered subspace iteration; everything else, and any
 /// sparse solve that fails to converge on a moderately sized matrix, uses the dense
 /// symmetric solver.
-pub(crate) fn spectral_symmetric(
-    matrix: &CsrMatrix,
+pub(crate) fn spectral_symmetric<M: SymmetricOperator>(
+    matrix: &M,
     which: &str,
     count: usize,
     descending: bool,
