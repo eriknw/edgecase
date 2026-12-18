@@ -439,7 +439,7 @@ documentation has 68 tasks compared in all, and the time of every method at grow
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/rich-iannone/edgecase/main/assets/readme/benchmarks.dark.svg">
-    <img src="https://raw.githubusercontent.com/rich-iannone/edgecase/main/assets/readme/benchmarks.light.svg" width="760" alt="A bar chart of the speed-up over NetworkX, on a log scale, of EdgeCase and igraph on 9 tasks. EdgeCase's speed-ups: Build from an edge list 1.3×, Connected components 4.0×, PageRank 6.5×, Distances from one node 0.98×, Triangles per node 9.2×, Average clustering 35×, k-core decomposition 13×, Louvain communities 62×, Exact betweenness 85×.">
+    <img src="https://raw.githubusercontent.com/rich-iannone/edgecase/main/assets/readme/benchmarks.light.svg" width="760" alt="A bar chart of the speed-up over NetworkX, on a log scale, of EdgeCase and igraph on 9 tasks. EdgeCase's speed-ups: Build from an edge list 1.3×, Connected components 4.0×, PageRank 6.5×, Distances from one node 2.3×, Triangles per node 9.2×, Average clustering 35×, k-core decomposition 13×, Louvain communities 62×, Exact betweenness 85×.">
   </picture>
 </p>
 
@@ -448,7 +448,7 @@ documentation has 68 tasks compared in all, and the time of every method at grow
 | Build from an edge list |  29.9 ms |  31.6 ms |  37.4 ms | 5.88 ms |                   1.3× |
 | Connected components    |  2.16 ms |  1.85 ms |  8.63 ms | 2.53 ms |                   4.0× |
 | PageRank                |  10.8 ms |  13.6 ms |  69.6 ms | 20.9 ms |                   6.5× |
-| Distances from one node |  8.92 ms |  9.02 ms |  8.73 ms | 2.01 ms |                  0.98× |
+| Distances from one node |  3.68 ms |  3.75 ms |  8.56 ms | 1.85 ms |                   2.3× |
 | Triangles per node      |  7.81 ms |  20.4 ms |  71.6 ms | 16.6 ms |                   9.2× |
 | Average clustering      |  9.82 ms |  23.2 ms |   346 ms | 5.02 ms |                    35× |
 | k-core decomposition    |  3.48 ms |  3.44 ms |  43.9 ms | 1.65 ms |                    13× |
