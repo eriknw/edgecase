@@ -26,6 +26,16 @@ pub struct Node {
     pub attributes: Option<Py<PyDict>>,
 }
 
+impl Node {
+    /// The label, or the ID when there's no label (or an empty one), for display
+    pub(crate) fn label_or_id(&self) -> String {
+        match &self.label {
+            Some(label) if !label.is_empty() => label.clone(),
+            _ => self.id.to_string(),
+        }
+    }
+}
+
 /// Shallow copy of an attributes dict, so a cloned node or edge (a derived graph, or the object
 /// `get_node()`/`get_edge()` returns) never shares its dict with the original
 pub(crate) fn copy_attrs(py: Python, attrs: &Option<Py<PyDict>>) -> Option<Py<PyDict>> {
@@ -697,6 +707,22 @@ impl Graph {
             .map_or(&[], |edges| edges.as_slice())
     }
 
+    /// The ID of a node given as an int ID or a label, or `None` if it isn't one: a bool,
+    /// another type, or an ID or label not in the graph
+    fn resolve_node(&self, node: &Bound<'_, PyAny>) -> Option<u64> {
+        use pyo3::types::{PyBool, PyInt, PyString};
+        if node.is_instance_of::<PyBool>() {
+            None
+        } else if node.is_instance_of::<PyInt>() {
+            let id: u64 = node.extract().ok()?;
+            self.nodes.contains_key(&id).then_some(id)
+        } else if let Ok(label) = node.downcast::<PyString>() {
+            self.node_labels.get(label.to_str().ok()?).copied()
+        } else {
+            None
+        }
+    }
+
     /// The node with this ID
     pub(crate) fn node_by_id(&self, node_id: u64) -> Option<&Node> {
         self.nodes.get(&node_id)
@@ -875,6 +901,70 @@ impl Graph {
         self.edge_creation_order.push(edge_id);
         self.push_edge(edge);
         edge_id
+    }
+}
+
+/// Slots for per-node tables, so a pass over the edges can count into a `Vec` instead of a hash
+/// map. With compact node IDs (the usual case) a node's slot is its ID; otherwise it's the
+/// node's rank among the sorted IDs.
+pub(crate) struct NodeSlots {
+    /// The length a per-node table needs
+    pub len: usize,
+    /// The sorted IDs and ID -> slot, only when the IDs are too sparse to index a table by ID
+    sparse: Option<(Vec<u64>, FxHashMap<u64, usize>)>,
+}
+
+impl NodeSlots {
+    pub(crate) fn new(graph: &Graph) -> Self {
+        let bound = graph.next_node_id as usize;
+        if bound <= 2 * graph.nodes.len() + 64 {
+            Self {
+                len: bound,
+                sparse: None,
+            }
+        } else {
+            let ids = graph.sorted_node_ids();
+            let slots = ids.iter().enumerate().map(|(i, &id)| (id, i)).collect();
+            Self {
+                len: ids.len(),
+                sparse: Some((ids, slots)),
+            }
+        }
+    }
+
+    /// The slot of a node in the graph
+    #[inline]
+    pub(crate) fn slot(&self, id: u64) -> usize {
+        match &self.sparse {
+            None => id as usize,
+            Some((_, slots)) => slots[&id],
+        }
+    }
+
+    /// The slot of `id`, or `None` if it can't be a node of the graph (in a table indexed by
+    /// ID, the slot of an ID that isn't a node's is simply never used)
+    #[inline]
+    pub(crate) fn get(&self, id: u64) -> Option<usize> {
+        match &self.sparse {
+            None => ((id as usize) < self.len).then_some(id as usize),
+            Some((_, slots)) => slots.get(&id).copied(),
+        }
+    }
+
+    /// Every node ID of `graph` (the graph these slots are for), in increasing order
+    pub(crate) fn sorted_ids(&self, graph: &Graph) -> Vec<u64> {
+        match &self.sparse {
+            None => {
+                let mut present = vec![false; self.len];
+                for &id in graph.nodes.keys() {
+                    present[id as usize] = true;
+                }
+                (0..self.len as u64)
+                    .filter(|&id| present[id as usize])
+                    .collect()
+            }
+            Some((ids, _)) => ids.clone(),
+        }
     }
 }
 
@@ -1202,6 +1292,111 @@ impl Graph {
     /// The label associated with the node ID, or None if the node has no label
     pub fn label_from_id(&self, node_id: u64) -> PyResult<Option<String>> {
         Ok(self.nodes.get(&node_id).and_then(|n| n.label.clone()))
+    }
+
+    /// The node ID of each of `nodes`, an int ID or a label, or `None` if any of them isn't
+    /// one: a bool, another type, or an ID or label not in the graph
+    pub fn resolve_node_ids(&self, nodes: Vec<Bound<'_, PyAny>>) -> Option<Vec<u64>> {
+        nodes.iter().map(|node| self.resolve_node(node)).collect()
+    }
+
+    /// A partition given as groups of nodes (int IDs or labels) as `{node ID: group}`, in the
+    /// order listed, with the nonempty groups numbered 0, 1, ...; or `None` if a node doesn't
+    /// resolve (see `resolve_node_ids()`) or is listed twice
+    pub fn membership_from_groups<'py>(
+        &self,
+        py: Python<'py>,
+        groups: Vec<Bound<'py, PyAny>>,
+    ) -> PyResult<Option<Bound<'py, PyDict>>> {
+        let slots = NodeSlots::new(self);
+        let mut seen = vec![false; slots.len];
+        let membership = PyDict::new(py);
+        let mut code = 0usize;
+        for group in &groups {
+            let mut empty = true;
+            for node in group.try_iter()? {
+                let Some(id) = self.resolve_node(&node?) else {
+                    return Ok(None);
+                };
+                if std::mem::replace(&mut seen[slots.slot(id)], true) {
+                    return Ok(None);
+                }
+                membership.set_item(id, code)?;
+                empty = false;
+            }
+            if !empty {
+                code += 1;
+            }
+        }
+        Ok(Some(membership))
+    }
+
+    /// `membership` (`{node ID: value}`) keyed by `labels_or_ids()` instead, in node ID order,
+    /// or `None` if a key isn't a node's ID
+    pub fn by_label_or_id<'py>(
+        &self,
+        py: Python<'py>,
+        membership: &Bound<'py, PyDict>,
+    ) -> PyResult<Option<Bound<'py, PyDict>>> {
+        let mut entries: Vec<(u64, Bound<'py, PyAny>)> = Vec::with_capacity(membership.len());
+        for (node, value) in membership.iter() {
+            let Ok(id) = node.extract::<u64>() else {
+                return Ok(None);
+            };
+            entries.push((id, value));
+        }
+        entries.sort_unstable_by_key(|&(id, _)| id);
+        let out = PyDict::new(py);
+        for (id, value) in entries {
+            let Some(node) = self.nodes.get(&id) else {
+                return Ok(None);
+            };
+            match &node.label {
+                Some(label) if !label.is_empty() => {
+                    out.set_item(pyo3::types::PyString::new(py, label), value)?
+                }
+                _ => out.set_item(id.to_string(), value)?,
+            }
+        }
+        Ok(Some(out))
+    }
+
+    /// The label of each node for display, falling back to the ID when it has no label (or an
+    /// empty one), or `None` if any ID isn't in the graph
+    pub fn labels_or_ids(&self, node_ids: Vec<u64>) -> Option<Vec<String>> {
+        node_ids
+            .iter()
+            .map(|id| self.nodes.get(id).map(|node| node.label_or_id()))
+            .collect()
+    }
+
+    /// `labels_or_ids()` for the two ends of each edge, or `None` if any ID isn't an edge's
+    pub fn edge_end_labels_or_ids(&self, edge_ids: Vec<u64>) -> Option<Vec<(String, String)>> {
+        let ends = |edge: &Edge| -> Option<(String, String)> {
+            let source = self.nodes.get(&edge.source)?.label_or_id();
+            Some((source, self.nodes.get(&edge.target)?.label_or_id()))
+        };
+        if self.edge_index.get().is_some() {
+            return edge_ids
+                .iter()
+                .map(|id| ends(self.edge_by_id(*id)?))
+                .collect();
+        }
+        // Without the index, one scan finds them all (building it would cost more)
+        let mut slots: FxHashMap<u64, Vec<usize>> = FxHashMap::default();
+        for (i, &id) in edge_ids.iter().enumerate() {
+            slots.entry(id).or_default().push(i);
+        }
+        let mut out: Vec<Option<(String, String)>> = vec![None; edge_ids.len()];
+        for edge in &self.edges {
+            if let Some(positions) = slots.get(&edge.id) {
+                let pair = ends(edge)?;
+                for &i in positions {
+                    out[i] = Some(pair.clone());
+                }
+            }
+        }
+        out.into_iter().collect()
     }
 
     /// The ID the next auto-assigned node will get (IDs of deleted nodes are never reused)
@@ -7572,8 +7767,6 @@ impl Graph {
     /// Newman, M.E.J. "Assortative mixing in networks" (2002)
     #[inline]
     pub fn assortativity_degree(&self) -> PyResult<f64> {
-        use rayon::prelude::*;
-
         let m = self.edges.len();
         if m == 0 {
             return Err(pyo3::exceptions::PyValueError::new_err(
@@ -7581,99 +7774,41 @@ impl Graph {
             ));
         }
 
-        // Calculate degrees for all nodes
-        // For undirected graphs, this is total degree
-        // For directed graphs, we use out-degree for source and in-degree for target
-
-        let (degree_source, degree_target): (Vec<f64>, Vec<f64>) = if self.directed {
-            // Directed: out-degree for source, in-degree for target
-            let n = self.nodes.len();
-            let mut out_degrees: FxHashMap<u64, usize> =
-                FxHashMap::with_capacity_and_hasher(n, Default::default());
-            let mut in_degrees: FxHashMap<u64, usize> =
-                FxHashMap::with_capacity_and_hasher(n, Default::default());
-
-            // Build degree maps
-            for edge in &self.edges {
-                *out_degrees.entry(edge.source).or_insert(0) += 1;
-                *in_degrees.entry(edge.target).or_insert(0) += 1;
-            }
-
-            // Build degree vectors with pre-allocated capacity
-            let mut sources: Vec<f64> = Vec::with_capacity(m);
-            let mut targets: Vec<f64> = Vec::with_capacity(m);
-
-            for edge in &self.edges {
-                // Use unchecked get since we know keys exist
-                sources.push(*out_degrees.get(&edge.source).unwrap() as f64);
-                targets.push(*in_degrees.get(&edge.target).unwrap() as f64);
-            }
-
-            (sources, targets)
+        // The degree at each end of an edge: the total degree on an undirected graph, and on a
+        // directed one the out-degree of the source and the in-degree of the target. The sums
+        // below add whole numbers, so they're exact in any order.
+        let slots = NodeSlots::new(self);
+        let mut out_degree = vec![0.0f64; slots.len];
+        let mut in_degree = if self.directed {
+            vec![0.0f64; slots.len]
         } else {
-            // Undirected: total degree for both ends
-            let n = self.nodes.len();
-            let mut degrees: FxHashMap<u64, usize> =
-                FxHashMap::with_capacity_and_hasher(n, Default::default());
-
-            // Build degree map
-            for edge in &self.edges {
-                *degrees.entry(edge.source).or_insert(0) += 1;
-                *degrees.entry(edge.target).or_insert(0) += 1;
+            Vec::new()
+        };
+        for edge in &self.edges {
+            out_degree[slots.slot(edge.source)] += 1.0;
+            if self.directed {
+                in_degree[slots.slot(edge.target)] += 1.0;
+            } else {
+                out_degree[slots.slot(edge.target)] += 1.0;
             }
-
-            // Build degree vectors with pre-allocated capacity
-            let mut sources: Vec<f64> = Vec::with_capacity(m);
-            let mut targets: Vec<f64> = Vec::with_capacity(m);
-
-            for edge in &self.edges {
-                // Use unchecked get since we know keys exist
-                sources.push(*degrees.get(&edge.source).unwrap() as f64);
-                targets.push(*degrees.get(&edge.target).unwrap() as f64);
-            }
-
-            (sources, targets)
+        }
+        let in_degree = if self.directed {
+            &in_degree
+        } else {
+            &out_degree
         };
 
-        // Compute sums in parallel for large graphs
         let m_f64 = m as f64;
-
-        let (num1, sum_x, sum_y, sum_x2, sum_y2) = if m >= 10000 {
-            // Parallel computation for large graphs
-            degree_source
-                .par_iter()
-                .zip(degree_target.par_iter())
-                .map(|(x, y)| (*x * *y, *x, *y, *x * *x, *y * *y))
-                .reduce(
-                    || (0.0, 0.0, 0.0, 0.0, 0.0),
-                    |acc, item| {
-                        (
-                            acc.0 + item.0,
-                            acc.1 + item.1,
-                            acc.2 + item.2,
-                            acc.3 + item.3,
-                            acc.4 + item.4,
-                        )
-                    },
-                )
-        } else {
-            // Sequential for small graphs
-            let mut num1: f64 = 0.0;
-            let mut sum_x: f64 = 0.0;
-            let mut sum_y: f64 = 0.0;
-            let mut sum_x2: f64 = 0.0;
-            let mut sum_y2: f64 = 0.0;
-
-            for (x, y) in degree_source.iter().zip(degree_target.iter()) {
-                num1 += x * y;
-                sum_x += x;
-                sum_y += y;
-                sum_x2 += x * x;
-                sum_y2 += y * y;
-            }
-
-            (num1, sum_x, sum_y, sum_x2, sum_y2)
-        };
+        let (mut num1, mut sum_x, mut sum_y, mut sum_x2, mut sum_y2) = (0.0, 0.0, 0.0, 0.0, 0.0);
+        for edge in &self.edges {
+            let x = out_degree[slots.slot(edge.source)];
+            let y = in_degree[slots.slot(edge.target)];
+            num1 += x * y;
+            sum_x += x;
+            sum_y += y;
+            sum_x2 += x * x;
+            sum_y2 += y * y;
+        }
 
         // Apply undirected/directed normalization (same as assortativity())
         let (numerator, denominator) = if !self.directed {
