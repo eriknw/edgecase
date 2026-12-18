@@ -660,6 +660,22 @@ class TestJunctionTree:
             assert cliques == nx_cliques
             assert joined == nx_joined
 
+    def test_larger_graphs_give_a_maximum_tree(self):
+        # Ties can be broken differently from NetworkX here, but the tree weighs the same
+        for seed in range(9):
+            rng = random.Random(seed)
+            n = rng.choice([60, 120, 200])
+            G = nx.gnm_random_graph(
+                n, int(n * rng.uniform(1, 1.6)), seed=seed, directed=seed % 3 == 0
+            )
+            g = ec.Graph(directed=G.is_directed()).add_nodes([str(v) for v in G])
+            g.add_edges([(str(u), str(v)) for u, v in G.edges()])
+            cliques, joined = junction_parts(g.junction_tree())
+            nx_cliques, nx_joined = nx_clique_tree_pairs(G)
+            assert cliques == nx_cliques
+            weight = lambda pairs: sum(len(a & b) for a, b in map(tuple, pairs))  # noqa: E731
+            assert len(joined) == len(nx_joined) and weight(joined) == weight(nx_joined)
+
     def test_running_intersection_and_shape(self):
         rng = random.Random(1)
         for _ in range(60):
