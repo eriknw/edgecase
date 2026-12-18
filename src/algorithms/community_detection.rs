@@ -4,9 +4,10 @@
 //! Edge weights are used on weighted graphs (`Graph(weighted=True)`; a missing weight counts
 //! as 1.0) and every edge counts 1.0 otherwise. Parallel edges add up.
 
-use crate::graph::Graph;
+use crate::graph::{Graph, NodeSlots};
 use crate::utils::Seed;
 use pyo3::prelude::*;
+use pyo3::types::PyDict;
 use rand::seq::SliceRandom;
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
@@ -216,63 +217,75 @@ fn membership_map(ids: &[u64], part: &[usize]) -> FxHashMap<u64, usize> {
 /// graphs), with resolution `gamma`. Matches NetworkX `community.modularity`.
 #[pyfunction]
 #[pyo3(signature = (graph, membership, resolution=1.0))]
-pub fn modularity(
-    graph: &Graph,
-    membership: FxHashMap<u64, usize>,
-    resolution: f64,
-) -> PyResult<f64> {
-    let mut inside: FxHashMap<usize, f64> = FxHashMap::default();
-    let mut out_tot: FxHashMap<usize, f64> = FxHashMap::default();
-    let mut in_tot: FxHashMap<usize, f64> = FxHashMap::default();
+pub fn modularity(graph: &Graph, membership: &Bound<'_, PyDict>, resolution: f64) -> PyResult<f64> {
+    // Each node's community in a table by node slot, the communities numbered 0..k in
+    // increasing order of their codes (which are usually 0..k already)
+    let slots = NodeSlots::new(graph);
+    let mut entries: Vec<(usize, usize)> = Vec::with_capacity(membership.len());
+    for (node, code) in membership.iter() {
+        let (node, code): (u64, usize) = (node.extract()?, code.extract()?);
+        if let Some(slot) = slots.get(node) {
+            entries.push((slot, code));
+        }
+    }
+    let top = entries.iter().map(|&(_, code)| code).max().unwrap_or(0);
+    let renumbered: Option<FxHashMap<usize, usize>> = (top > 2 * entries.len() + 64).then(|| {
+        let mut codes: Vec<usize> = entries.iter().map(|&(_, code)| code).collect();
+        codes.sort_unstable();
+        codes.dedup();
+        codes
+            .into_iter()
+            .enumerate()
+            .map(|(i, code)| (code, i))
+            .collect()
+    });
+    let k = renumbered.as_ref().map_or(top + 1, |codes| codes.len());
+    let mut community = vec![usize::MAX; slots.len];
+    for (slot, code) in entries {
+        community[slot] = renumbered.as_ref().map_or(code, |codes| codes[&code]);
+    }
+
+    let mut inside = vec![0.0; k];
+    let mut out_tot = vec![0.0; k];
+    let mut in_tot = vec![0.0; k];
+    // Communities with an edge end, the only ones the sums below take in
+    let mut touched = vec![false; k];
     let mut total = 0.0;
     let comm = |id: u64| -> PyResult<usize> {
-        membership.get(&id).copied().ok_or_else(|| {
-            pyo3::exceptions::PyValueError::new_err(format!(
+        match community[slots.slot(id)] {
+            usize::MAX => Err(pyo3::exceptions::PyValueError::new_err(format!(
                 "Node {} is not assigned to a community",
                 id
-            ))
-        })
+            ))),
+            c => Ok(c),
+        }
     };
     for e in graph.get_edges_internal() {
         let w = edge_weight(graph, e.weight);
         let (a, b) = (comm(e.source)?, comm(e.target)?);
         total += w;
-        *out_tot.entry(a).or_insert(0.0) += w;
-        *in_tot.entry(b).or_insert(0.0) += w;
+        out_tot[a] += w;
+        in_tot[b] += w;
+        touched[a] = true;
+        touched[b] = true;
         if a == b {
-            *inside.entry(a).or_insert(0.0) += w;
+            inside[a] += w;
         }
     }
     if total == 0.0 {
         return Ok(0.0);
     }
+    let communities = (0..k).filter(|&c| touched[c]);
     let q = if graph.is_directed() {
         let norm = 1.0 / (total * total);
-        out_tot
-            .keys()
-            .chain(in_tot.keys())
-            .collect::<FxHashSet<_>>()
-            .into_iter()
-            .map(|c| {
-                inside.get(c).unwrap_or(&0.0) / total
-                    - resolution
-                        * out_tot.get(c).unwrap_or(&0.0)
-                        * in_tot.get(c).unwrap_or(&0.0)
-                        * norm
-            })
+        communities
+            .map(|c| inside[c] / total - resolution * out_tot[c] * in_tot[c] * norm)
             .sum()
     } else {
         // Undirected: a community's degree total is its out + in endpoint weight
         let m2 = 2.0 * total;
-        out_tot
-            .keys()
-            .chain(in_tot.keys())
-            .collect::<FxHashSet<_>>()
-            .into_iter()
-            .map(|c| {
-                let d = out_tot.get(c).unwrap_or(&0.0) + in_tot.get(c).unwrap_or(&0.0);
-                inside.get(c).unwrap_or(&0.0) / total - resolution * (d / m2).powi(2)
-            })
+        communities
+            .map(|c| inside[c] / total - resolution * ((out_tot[c] + in_tot[c]) / m2).powi(2))
             .sum()
     };
     Ok(q)
