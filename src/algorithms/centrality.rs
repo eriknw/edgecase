@@ -1,7 +1,8 @@
 //! Centrality algorithms (PageRank, betweenness, etc.)
 
-use crate::graph::Graph;
+use crate::graph::{Graph, NodeSlots};
 use pyo3::prelude::*;
+use pyo3::types::PyDict;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 /// Calculate betweenness centrality for all nodes using Brandes' algorithm
@@ -1703,7 +1704,11 @@ pub fn incremental_closeness_centrality(
 /// `out_degree_centrality`.
 #[pyfunction]
 #[pyo3(signature = (graph, mode="all"))]
-pub fn degree_centrality(graph: &Graph, mode: &str) -> PyResult<FxHashMap<u64, f64>> {
+pub fn degree_centrality<'py>(
+    py: Python<'py>,
+    graph: &Graph,
+    mode: &str,
+) -> PyResult<Bound<'py, PyDict>> {
     let (count_in, count_out) = match mode {
         "all" | "total" => (true, true),
         "in" => (true, false),
@@ -1716,30 +1721,34 @@ pub fn degree_centrality(graph: &Graph, mode: &str) -> PyResult<FxHashMap<u64, f
         }
     };
 
-    let node_ids = graph.get_node_ids();
-    let n = node_ids.len();
-    let mut deg: FxHashMap<u64, f64> = node_ids.iter().map(|&id| (id, 0.0)).collect();
+    let slots = NodeSlots::new(graph);
+    let mut deg = vec![0.0f64; slots.len];
 
     // On undirected graphs both endpoints always count, whatever the mode
     let undirected = !graph.is_directed();
     for e in graph.get_edges_internal() {
         if count_out || undirected {
-            *deg.entry(e.source).or_insert(0.0) += 1.0;
+            deg[slots.slot(e.source)] += 1.0;
         }
         if count_in || undirected {
-            *deg.entry(e.target).or_insert(0.0) += 1.0;
+            deg[slots.slot(e.target)] += 1.0;
         }
     }
 
     // NetworkX convention: a single node has centrality 1
-    if n <= 1 {
-        return Ok(node_ids.iter().map(|&id| (id, 1.0)).collect());
+    let ids = slots.sorted_ids(graph);
+    let n = ids.len();
+    let scale = if n <= 1 { 0.0 } else { 1.0 / (n - 1) as f64 };
+    let out = PyDict::new(py);
+    for &id in &ids {
+        let score = if n <= 1 {
+            1.0
+        } else {
+            deg[slots.slot(id)] * scale
+        };
+        out.set_item(id, score)?;
     }
-    let scale = 1.0 / (n - 1) as f64;
-    for v in deg.values_mut() {
-        *v *= scale;
-    }
-    Ok(deg)
+    Ok(out)
 }
 
 /// Calculate betweenness centrality for all edges (Brandes' edge variant)
