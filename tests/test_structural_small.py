@@ -215,6 +215,27 @@ class TestAntichainWidth:
         G.add_edges_from((i, 100 + i) for i in range(0, 50, 7))
         assert _build(G).antichain_width() == 2
 
+    @pytest.mark.parametrize("seed", range(6))
+    def test_larger_dags_match_closure_matching(self, seed):
+        # Sparse DAGs over several bitset words, where the paths along the edges alone leave
+        # the matching on the closure with augmenting to do
+        rng = random.Random(seed)
+        n = rng.choice([70, 150, 260])
+        G = nx.DiGraph()
+        G.add_nodes_from(range(n))
+        order = list(range(n))
+        rng.shuffle(order)
+        for _ in range(rng.choice([n // 2, n, 2 * n])):
+            a, b = sorted(rng.sample(range(n), 2))
+            G.add_edge(order[a], order[b])
+        closure = nx.transitive_closure_dag(G)
+        B = nx.Graph()
+        B.add_nodes_from(("L", u) for u in G)
+        B.add_nodes_from(("R", u) for u in G)
+        B.add_edges_from((("L", u), ("R", v)) for u, v in closure.edges)
+        matching = nx.bipartite.hopcroft_karp_matching(B, top_nodes=[("L", u) for u in G])
+        assert _build(G).antichain_width() == n - len(matching) // 2
+
     def test_parallel_edges(self):
         g = ec.Graph(directed=True).add_nodes(list("ABC"))
         g.add_edges([("A", "B"), ("A", "B"), ("A", "C")])
