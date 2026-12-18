@@ -1,5 +1,6 @@
 import pytest
 import math
+import random
 
 
 # Check if NetworkX is available
@@ -1039,6 +1040,69 @@ class TestShortestPathLengths:
             nx_length = nx.shortest_path_length(nx_graph, "A", "C", weight="weight")
             assert abs(ec_length - nx_length) < 0.001
             assert abs(ec_length - 3.0) < 0.001
+
+
+def random_multigraph(seed, directed, weights):
+    """A random multigraph with self-loops, and the NetworkX graph of its cheapest steps.
+
+    `weights` is None for an unweighted graph, else the weights to draw from; a tenth of the
+    edges get no weight, which counts as 1.0.
+    """
+    rng = random.Random(seed)
+    n = rng.randint(2, 60)
+    g = Graph(directed=directed, weighted=weights is not None)
+    h = nx.DiGraph() if directed else nx.Graph()
+    for i in range(n):
+        g.add_node(str(i))
+        h.add_node(str(i))
+    for _ in range(rng.randint(0, 3 * n)):
+        u, v = str(rng.randrange(n)), str(rng.randrange(n))
+        w = None if weights is None or rng.random() < 0.1 else rng.choice(weights)
+        g.add_edge(u, v, weight=w)
+        cost = 1.0 if w is None else w
+        if not h.has_edge(u, v) or h[u][v]["weight"] > cost:
+            h.add_edge(u, v, weight=cost)
+    return rng, g, h
+
+
+@pytest.mark.parametrize("indexed", [False, True])
+@pytest.mark.parametrize("weights", [None, (1.0,), (0.5, 1.0, 2.0, 3.5)])
+@pytest.mark.parametrize("directed", [False, True])
+@pytest.mark.parametrize("seed", range(15))
+def test_two_node_searches_match_networkx(seed, directed, weights, indexed):
+    """The searches from both ends agree with NetworkX, whether or not the graph's edge index
+    (which supplies the backward steps on directed graphs) has been built."""
+    rng, g, h = random_multigraph(seed, directed, weights)
+    if indexed:
+        g.find_edge_ids("0", "1")
+    label = g.get_label_from_id
+    for _ in range(30):
+        s, t = str(rng.randrange(len(h))), str(rng.randrange(len(h)))
+        reachable = nx.has_path(h, s, t)
+        assert g.has_path(s, t) == reachable
+        length = g.shortest_path_length(s, t)
+        # `weighted=` against the graph's setting: hops on a weighted graph, and weights
+        # (all missing, so 1.0) on an unweighted one
+        other = g.shortest_path_length(s, t, weighted=weights is None)
+        found = g.bidirectional_dijkstra(s, t)
+        if not reachable:
+            assert length is None and other is None and found is None
+            continue
+        hops = nx.shortest_path_length(h, s, t)
+        if weights is None:
+            assert length == hops and isinstance(length, int)
+            assert other == hops and isinstance(other, float)
+        else:
+            assert length == pytest.approx(nx.shortest_path_length(h, s, t, weight="weight"))
+            assert isinstance(length, float)
+            assert other == hops and isinstance(other, int)
+        cost, path = found
+        steps = list(zip(path, path[1:]))
+        assert label(path[0]) == s and label(path[-1]) == t
+        assert cost == pytest.approx(length)
+        assert cost == pytest.approx(
+            sum(h[label(u)][label(v)]["weight"] for u, v in steps) if weights else len(steps)
+        )
 
 
 class TestDiameter:
