@@ -294,10 +294,10 @@ See `DOC_GRAPHICS_PLAN.md` at the repo root for the design system.
 
 ### `condensation()` — Condensation
 
-<img src="condensation.light.svg" alt="Left: a directed graph whose strongly connected components are shaded: the cycle A, B, C (accent color), the two-way pair D, E (teal), and the single nodes F (violet) and G (gold). Right: the condensation has one node per component, labeled {A,B,C}, {D,E}, F and G, joined by the edges that ran between components, {A,B,C} to {D,E} and F to G; the result is acyclic." width="570">
+<img src="condensation.light.svg" alt="Left: a directed graph whose strongly connected components are shaded: the cycle A, B, C (accent color), the two-way pair D, E (teal), and the single nodes F (violet) and G (gold). Right: the condensation has one node per component, labeled with the sets A, B, C and D, E and the single nodes F and G, joined by the edges that ran between components, from the A, B, C node to the D, E node and from F to G; the result is acyclic." width="570">
 
 ```markdown
-![Condensation](../assets/graphs/condensation.light.svg){.lightbox fig-alt="Left: a directed graph whose strongly connected components are shaded: the cycle A, B, C (accent color), the two-way pair D, E (teal), and the single nodes F (violet) and G (gold). Right: the condensation has one node per component, labeled {A,B,C}, {D,E}, F and G, joined by the edges that ran between components, {A,B,C} to {D,E} and F to G; the result is acyclic." width="100%"}
+![Condensation](../assets/graphs/condensation.light.svg){.lightbox fig-alt="Left: a directed graph whose strongly connected components are shaded: the cycle A, B, C (accent color), the two-way pair D, E (teal), and the single nodes F (violet) and G (gold). Right: the condensation has one node per component, labeled with the sets A, B, C and D, E and the single nodes F and G, joined by the edges that ran between components, from the A, B, C node to the D, E node and from F to G; the result is acyclic." width="100%"}
 ```
 
 ### `dag_to_branching()` — DAG to branching
@@ -462,10 +462,10 @@ See `DOC_GRAPHICS_PLAN.md` at the repo root for the design system.
 
 ### `tree_decomposition()` — Tree decomposition
 
-<img src="tree-decomposition.light.svg" alt="Left: a five-node cycle A to E; the dashed accent chords B–E and C–E split it into three triangles. Right: the returned tree of bags, each bag a shaded box holding one triangle: {A,B,E}, {B,C,E}, and {C,D,E}, joined in a chain; neighboring bags share two nodes, and every cycle edge lies inside a bag. The largest bag has 3 nodes, so the card gives the width 3 − 1 = 2." width="570">
+<img src="tree-decomposition.light.svg" alt="Left: a five-node cycle A to E; the dashed accent chords B–E and C–E split it into three triangles. Right: the returned tree of bags, each bag a shaded box holding one triangle: A, B, E, then B, C, E, then C, D, E, joined in a chain; neighboring bags share two nodes, and every cycle edge lies inside a bag. The largest bag has 3 nodes, so the card gives the width 3 − 1 = 2." width="570">
 
 ```markdown
-![Tree decomposition](../assets/graphs/tree-decomposition.light.svg){.lightbox fig-alt="Left: a five-node cycle A to E; the dashed accent chords B–E and C–E split it into three triangles. Right: the returned tree of bags, each bag a shaded box holding one triangle: {A,B,E}, {B,C,E}, and {C,D,E}, joined in a chain; neighboring bags share two nodes, and every cycle edge lies inside a bag. The largest bag has 3 nodes, so the card gives the width 3 − 1 = 2." width="100%"}
+![Tree decomposition](../assets/graphs/tree-decomposition.light.svg){.lightbox fig-alt="Left: a five-node cycle A to E; the dashed accent chords B–E and C–E split it into three triangles. Right: the returned tree of bags, each bag a shaded box holding one triangle: A, B, E, then B, C, E, then C, D, E, joined in a chain; neighboring bags share two nodes, and every cycle edge lies inside a bag. The largest bag has 3 nodes, so the card gives the width 3 − 1 = 2." width="100%"}
 ```
 
 ## set-ops
@@ -2678,10 +2678,10 @@ See `DOC_GRAPHICS_PLAN.md` at the repo root for the design system.
 
 ### `attribute_mixing_dict()` — Attribute mixing dict
 
-<img src="attribute-mixing-dict.light.svg" alt="Two triangles joined by one edge, with team x on A, B, C (teal) and team y on D, E, F (violet). Each triangle&#x27;s three edges count from both ends, 6 within each team, and the one accent edge C–D links x to y once each way: {x: {x: 6, y: 1}, y: {x: 1, y: 6}}." width="570">
+<img src="attribute-mixing-dict.light.svg" alt="Two triangles joined by one edge, with team x on A, B, C (teal) and team y on D, E, F (violet). Each triangle&#x27;s three edges count from both ends, 6 within each team, and the one accent edge C–D links x to y once each way: x meets x 6 times and y once, and y meets x once and y 6 times." width="570">
 
 ```markdown
-![Attribute mixing dict](../assets/graphs/attribute-mixing-dict.light.svg){.lightbox fig-alt="Two triangles joined by one edge, with team x on A, B, C (teal) and team y on D, E, F (violet). Each triangle's three edges count from both ends, 6 within each team, and the one accent edge C–D links x to y once each way: {x: {x: 6, y: 1}, y: {x: 1, y: 6}}." width="100%"}
+![Attribute mixing dict](../assets/graphs/attribute-mixing-dict.light.svg){.lightbox fig-alt="Two triangles joined by one edge, with team x on A, B, C (teal) and team y on D, E, F (violet). Each triangle's three edges count from both ends, 6 within each team, and the one accent edge C–D links x to y once each way: x meets x 6 times and y once, and y meets x once and y 6 times." width="100%"}
 ```
 
 ### `attribute_mixing_matrix()` — Attribute mixing matrix
@@ -2782,10 +2782,10 @@ See `DOC_GRAPHICS_PLAN.md` at the repo root for the design system.
 
 ### `degree_mixing_dict()` — Degree mixing dict
 
-<img src="degree-mixing-dict.light.svg" alt="The hub-and-leaf graph with each degree in a badge. The four accent edges join degree 1 to degree 3, and the hub edge C–D joins 3 to 3. Counting every edge from both ends gives {1: {3: 4}, 3: {1: 4, 3: 2}}." width="570">
+<img src="degree-mixing-dict.light.svg" alt="The hub-and-leaf graph with each degree in a badge. The four accent edges join degree 1 to degree 3, and the hub edge C–D joins 3 to 3. Counting every edge from both ends, degree 1 meets degree 3 four times, and degree 3 meets degree 1 four times and degree 3 twice." width="570">
 
 ```markdown
-![Degree mixing dict](../assets/graphs/degree-mixing-dict.light.svg){.lightbox fig-alt="The hub-and-leaf graph with each degree in a badge. The four accent edges join degree 1 to degree 3, and the hub edge C–D joins 3 to 3. Counting every edge from both ends gives {1: {3: 4}, 3: {1: 4, 3: 2}}." width="100%"}
+![Degree mixing dict](../assets/graphs/degree-mixing-dict.light.svg){.lightbox fig-alt="The hub-and-leaf graph with each degree in a badge. The four accent edges join degree 1 to degree 3, and the hub edge C–D joins 3 to 3. Counting every edge from both ends, degree 1 meets degree 3 four times, and degree 3 meets degree 1 four times and degree 3 twice." width="100%"}
 ```
 
 ### `degree_mixing_matrix()` — Degree mixing matrix
@@ -2838,10 +2838,10 @@ See `DOC_GRAPHICS_PLAN.md` at the repo root for the design system.
 
 ### `generalized_degree()` — Generalized degree
 
-<img src="generalized-degree.light.svg" alt="Two triangles sharing the edge B–C, plus E hanging off D, with each edge labelled by the number of triangles it lies in. D&#x27;s three edges, in accent, lie in 1, 1 and 0 triangles, so D maps to {0: 1, 1: 2}; the shared edge B–C lies in 2, giving B and C {1: 2, 2: 1}." width="570">
+<img src="generalized-degree.light.svg" alt="Two triangles sharing the edge B–C, plus E hanging off D, with each edge labelled by the number of triangles it lies in. D&#x27;s three edges, in accent, lie in 1, 1 and 0 triangles, so D has one edge in no triangle and two in one; the shared edge B–C lies in 2, giving B and C two edges in one triangle and one edge in two." width="570">
 
 ```markdown
-![Generalized degree](../assets/graphs/generalized-degree.light.svg){.lightbox fig-alt="Two triangles sharing the edge B–C, plus E hanging off D, with each edge labelled by the number of triangles it lies in. D's three edges, in accent, lie in 1, 1 and 0 triangles, so D maps to {0: 1, 1: 2}; the shared edge B–C lies in 2, giving B and C {1: 2, 2: 1}." width="100%"}
+![Generalized degree](../assets/graphs/generalized-degree.light.svg){.lightbox fig-alt="Two triangles sharing the edge B–C, plus E hanging off D, with each edge labelled by the number of triangles it lies in. D's three edges, in accent, lie in 1, 1 and 0 triangles, so D has one edge in no triangle and two in one; the shared edge B–C lies in 2, giving B and C two edges in one triangle and one edge in two." width="100%"}
 ```
 
 ### `global_efficiency()` — Global efficiency
@@ -3742,10 +3742,10 @@ See `DOC_GRAPHICS_PLAN.md` at the repo root for the design system.
 
 ### `attracting_components()` — Attracting components
 
-<img src="attracting-components.light.svg" alt="A directed graph: A points to B and to D, and B and C point to each other. A random walk that leaves A never comes back: it ends up circling B and C or stuck at D. Those are the attracting components, D in the accent color and B, C in teal, listed on the card as {D} and {B, C}; A, in neither, is faded." width="570">
+<img src="attracting-components.light.svg" alt="A directed graph: A points to B and to D, and B and C point to each other. A random walk that leaves A never comes back: it ends up circling B and C or stuck at D. Those are the attracting components, D in the accent color and B, C in teal, listed on the card as the sets D and B, C; A, in neither, is faded." width="570">
 
 ```markdown
-![Attracting components](../assets/graphs/attracting-components.light.svg){.lightbox fig-alt="A directed graph: A points to B and to D, and B and C point to each other. A random walk that leaves A never comes back: it ends up circling B and C or stuck at D. Those are the attracting components, D in the accent color and B, C in teal, listed on the card as {D} and {B, C}; A, in neither, is faded." width="100%"}
+![Attracting components](../assets/graphs/attracting-components.light.svg){.lightbox fig-alt="A directed graph: A points to B and to D, and B and C point to each other. A random walk that leaves A never comes back: it ends up circling B and C or stuck at D. Those are the attracting components, D in the accent color and B, C in teal, listed on the card as the sets D and B, C; A, in neither, is faded." width="100%"}
 ```
 
 ### `bipartite_modularity()` — Bipartite modularity
@@ -4070,10 +4070,10 @@ See `DOC_GRAPHICS_PLAN.md` at the repo root for the design system.
 
 ### `node_connected_component()` — Connected component of a node
 
-<img src="node-connected-component.light.svg" alt="Two separate pieces, the path A, B, C and the edge D to E. Starting from A (outlined), everything reachable lies in its component, the tinted region in the accent color holding A, B and C; D and E are faded. The card shows {A, B, C}." width="570">
+<img src="node-connected-component.light.svg" alt="Two separate pieces, the path A, B, C and the edge D to E. Starting from A (outlined), everything reachable lies in its component, the tinted region in the accent color holding A, B and C; D and E are faded. The card shows the set A, B, C." width="570">
 
 ```markdown
-![Connected component of a node](../assets/graphs/node-connected-component.light.svg){.lightbox fig-alt="Two separate pieces, the path A, B, C and the edge D to E. Starting from A (outlined), everything reachable lies in its component, the tinted region in the accent color holding A, B and C; D and E are faded. The card shows {A, B, C}." width="100%"}
+![Connected component of a node](../assets/graphs/node-connected-component.light.svg){.lightbox fig-alt="Two separate pieces, the path A, B, C and the edge D to E. Starting from A (outlined), everything reachable lies in its component, the tinted region in the accent color holding A, B and C; D and E are faded. The card shows the set A, B, C." width="100%"}
 ```
 
 ### `overlapping_modularity()` — Overlapping modularity
@@ -4192,10 +4192,10 @@ See `DOC_GRAPHICS_PLAN.md` at the repo root for the design system.
 
 ### `clique_graph()` — Maximal clique graph
 
-<img src="clique-graph.light.svg" alt="Left: two triangles A, B, C and C, E, F sharing node C, plus a tail C to D; the three maximal cliques are tinted regions in the accent color, teal and violet, all overlapping at C. Right: the clique graph has one node per clique, labeled {A,B,C}, {C,D} and {C,E,F} in the same colors, and an edge for every pair that shares a node: all three pairs share C, named on each edge, so 3 edges." width="570">
+<img src="clique-graph.light.svg" alt="Left: two triangles A, B, C and C, E, F sharing node C, plus a tail C to D; the three maximal cliques are tinted regions in the accent color, teal and violet, all overlapping at C. Right: the clique graph has one node per clique, labeled with the cliques A, B, C; C, D; and C, E, F in the same colors, and an edge for every pair that shares a node: all three pairs share C, named on each edge, so 3 edges." width="570">
 
 ```markdown
-![Maximal clique graph](../assets/graphs/clique-graph.light.svg){.lightbox fig-alt="Left: two triangles A, B, C and C, E, F sharing node C, plus a tail C to D; the three maximal cliques are tinted regions in the accent color, teal and violet, all overlapping at C. Right: the clique graph has one node per clique, labeled {A,B,C}, {C,D} and {C,E,F} in the same colors, and an edge for every pair that shares a node: all three pairs share C, named on each edge, so 3 edges." width="100%"}
+![Maximal clique graph](../assets/graphs/clique-graph.light.svg){.lightbox fig-alt="Left: two triangles A, B, C and C, E, F sharing node C, plus a tail C to D; the three maximal cliques are tinted regions in the accent color, teal and violet, all overlapping at C. Right: the clique graph has one node per clique, labeled with the cliques A, B, C; C, D; and C, E, F in the same colors, and an edge for every pair that shares a node: all three pairs share C, named on each edge, so 3 edges." width="100%"}
 ```
 
 ### `densest_subgraph()` — Densest subgraph
