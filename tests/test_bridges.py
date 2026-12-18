@@ -328,6 +328,40 @@ class TestBridgesParallelEdges:
         # iterative, so no recursion limit on long paths
         assert len(Graph().add_path_graph(20000).bridges()) == 19999
 
+    def test_multigraphs_with_sparse_ids_match_edge_removal(self):
+        for seed in range(30):
+            rnd = random.Random(seed)
+            g = Graph().add_nodes([f"x{i}" for i in range(200)])
+            for i in range(200):
+                if i % 10:  # leave the IDs far apart
+                    g.delete_node(f"x{i}")
+            keep = [f"x{i}" for i in range(0, 200, 10)]
+            M = nx.MultiGraph()
+            M.add_nodes_from(keep)
+            for _ in range(rnd.randint(5, 35)):
+                u, v = rnd.choice(keep), rnd.choice(keep)
+                for _ in range(1 + (rnd.random() < 0.15)):
+                    g.add_edge(u, v)
+                    M.add_edge(u, v)
+            expected = []
+            for e in g.get_edge_ids():
+                u, v = (g.get_label_from_id(x) for x in g.get_node_ids_by_edge_id(e))
+                H = M.copy()
+                H.remove_edge(u, v)
+                if nx.number_connected_components(H) > nx.number_connected_components(M):
+                    expected.append(e)
+            assert g.bridges() == sorted(expected)
+            assert g.has_bridges() == bool(expected)
+
+    @pytest.mark.parametrize("indexed", [False, True])
+    def test_steps_with_and_without_edge_index(self, indexed):
+        g = Graph().add_nodes(list("ABCDE"))
+        g.add_edges([("A", "B"), ("B", "C"), ("C", "A"), ("C", "D"), ("D", "E"), ("D", "E")])
+        if indexed:
+            g.find_edge_ids("A", "B")  # builds the edge index
+        assert g.bridges() == g.find_edge_ids("C", "D")
+        assert g.steps[-1].delta.edges_selected == [("C", "D")]
+
 
 # Local bridges, validated against NetworkX.
 
