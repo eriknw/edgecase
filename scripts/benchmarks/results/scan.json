@@ -263,7 +263,22 @@
         "upsert_edges"
       ],
       "load_start": 2.76
+    },
+    {
+      "date": "2026-12-18",
+      "methods": [
+        "antichain_width",
+        "cmty_l_eigenvec",
+        "junction_tree",
+        "second_order_centrality",
+        "simrank_star_similarity",
+        "simrank_star_similarity_pair",
+        "spectral_modularity_bipartition",
+        "transform_with_spanner",
+        "transitive_closure"
+      ],
+      "load_start": 3.33
     }
   ],
-  "load_end": 3.17
+  "load_end": 2.08
 }
