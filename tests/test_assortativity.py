@@ -579,6 +579,21 @@ def _cases():
             yield G, g, gw, rnd
 
 
+def test_assortativity_degree_matches_networkx_with_sparse_ids():
+    for seed in range(15):
+        rnd = random.Random(seed)
+        for directed in (False, True):
+            G = nx.gnp_random_graph(14, rnd.choice([0.2, 0.3, 0.45]), seed=seed, directed=directed)
+            g = ec.Graph(directed=directed).add_nodes([f"x{i}" for i in range(280)])
+            for i in range(280):
+                if i % 20:  # leave the IDs far apart
+                    g.delete_node(f"x{i}")
+            g.add_edges([(f"x{20 * u}", f"x{20 * v}") for u, v in G.edges])
+            ours = g.assortativity_degree()
+            ref = nx.degree_assortativity_coefficient(G, x="out", y="in")
+            assert (math.isnan(ours) and math.isnan(ref)) or ours == pytest.approx(ref)
+
+
 class TestDegreeAndAttributeMixing:
     def test_average_degree_connectivity(self):
         for G, g, gw, _ in _cases():
