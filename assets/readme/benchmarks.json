@@ -33,10 +33,10 @@
     {
       "task": "Distances from one node",
       "graph": "condmat (23,133 nodes, 93,439 edges)",
-      "edgecase": 0.008923957939259708,
-      "edgecase_1t": 0.009024290950037539,
-      "networkx": 0.008728542015887797,
-      "igraph": 0.0020145410671830177
+      "edgecase": 0.0036834169877693057,
+      "edgecase_1t": 0.0037468750961124897,
+      "networkx": 0.008562917006202042,
+      "igraph": 0.0018490409711375833
     },
     {
       "task": "Triangles per node",
