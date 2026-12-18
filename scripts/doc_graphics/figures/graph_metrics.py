@@ -598,7 +598,8 @@ def average_degree_connectivity(s: Scene) -> None:
 @figure("degree_mixing_dict", "graph-metrics", "Degree mixing dict",
         "The hub-and-leaf graph with each degree in a badge. The four accent edges join "
         "degree 1 to degree 3, and the hub edge C–D joins 3 to 3. Counting every edge from "
-        "both ends gives {1: {3: 4}, 3: {1: 4, 3: 2}}.")
+        "both ends, degree 1 meets degree 3 four times, and degree 3 meets degree 1 four "
+        "times and degree 3 twice.")
 def degree_mixing_dict(s: Scene) -> None:
     left, right = compute(s, "g", "g.degree_mixing_dict()")
     _hubs(s, left)
@@ -650,8 +651,8 @@ def _teams(s: Scene, box: Box) -> None:
 @figure("attribute_mixing_dict", "graph-metrics", "Attribute mixing dict",
         "Two triangles joined by one edge, with team x on A, B, C (teal) and team y on D, "
         "E, F (violet). Each triangle's three edges count from both ends, 6 within each "
-        "team, and the one accent edge C–D links x to y once each way: {x: {x: 6, y: 1}, "
-        "y: {x: 1, y: 6}}.")
+        "team, and the one accent edge C–D links x to y once each way: x meets x 6 times "
+        "and y once, and y meets x once and y 6 times.")
 def attribute_mixing_dict(s: Scene) -> None:
     left, right = compute(s, "g", 'g.attribute_mixing_dict("team")')
     _teams(s, left)
@@ -701,8 +702,8 @@ TRI_K = {("A", "B"): 1, ("A", "C"): 1, ("B", "C"): 2, ("B", "D"): 1, ("C", "D"):
 @figure("generalized_degree", "graph-metrics", "Generalized degree",
         "Two triangles sharing the edge B–C, plus E hanging off D, with each edge labelled "
         "by the number of triangles it lies in. D's three edges, in accent, lie in 1, 1 and "
-        "0 triangles, so D maps to {0: 1, 1: 2}; the shared edge B–C lies in 2, giving B "
-        "and C {1: 2, 2: 1}.")
+        "0 triangles, so D has one edge in no triangle and two in one; the shared edge B–C "
+        "lies in 2, giving B and C two edges in one triangle and one edge in two.")
 def generalized_degree(s: Scene) -> None:
     left, right = compute(s, "g", "g.generalized_degree()")
     d_edges = {e for e in TRI_EDGES if "D" in e}

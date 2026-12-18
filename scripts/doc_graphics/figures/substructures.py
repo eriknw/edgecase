@@ -511,8 +511,9 @@ BOWTIE_CLIQUES = [("ABC", "accent"), ("CD", "g2"), ("CEF", "g3")]
         "Left: two triangles A, B, C and C, E, F sharing node C, plus a tail C to D; the "
         "three maximal cliques are tinted regions in the accent color, teal and violet, "
         "all overlapping at C. Right: the clique graph has one node per clique, labeled "
-        "{A,B,C}, {C,D} and {C,E,F} in the same colors, and an edge for every pair that "
-        "shares a node: all three pairs share C, named on each edge, so 3 edges.")
+        "with the cliques A, B, C; C, D; and C, E, F in the same colors, and an edge for "
+        "every pair that shares a node: all three pairs share C, named on each edge, so 3 "
+        "edges.")
 def clique_graph(s: Scene) -> None:
     g = _ec_graph(list("ABCDEF"), BOWTIE_EDGES)
     cg = g.clique_graph()

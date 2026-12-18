@@ -204,7 +204,7 @@ ATTRACT_EDGES = [("A", "B"), ("B", "C"), ("C", "B"), ("A", "D")]
         "A directed graph: A points to B and to D, and B and C point to each other. A "
         "random walk that leaves A never comes back: it ends up circling B and C or stuck at "
         "D. Those are the attracting components, D in the accent color and B, C in teal, "
-        "listed on the card as {D} and {B, C}; A, in neither, is faded.")
+        "listed on the card as the sets D and B, C; A, in neither, is faded.")
 def attracting_components(s: Scene) -> None:
     import edgecase as ec
 
@@ -226,7 +226,7 @@ NCC_EDGES = [("A", "B"), ("B", "C"), ("D", "E")]
 @figure("node_connected_component", "communities", "Connected component of a node",
         "Two separate pieces, the path A, B, C and the edge D to E. Starting from A "
         "(outlined), everything reachable lies in its component, the tinted region in the "
-        "accent color holding A, B and C; D and E are faded. The card shows {A, B, C}.")
+        "accent color holding A, B and C; D and E are faded. The card shows the set A, B, C.")
 def node_connected_component(s: Scene) -> None:
     import edgecase as ec
 

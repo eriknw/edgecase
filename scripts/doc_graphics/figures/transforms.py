@@ -329,8 +329,9 @@ SCC_COLOR = {**dict.fromkeys("ABC", "accent"), **dict.fromkeys("DE", "g2"), "F":
         "Left: a directed graph whose strongly connected components are shaded: the cycle "
         "A, B, C (accent color), the two-way pair D, E (teal), and the single nodes F "
         "(violet) and G (gold). Right: the condensation has one node per component, labeled "
-        "{A,B,C}, {D,E}, F and G, joined by the edges that ran between components, "
-        "{A,B,C} to {D,E} and F to G; the result is acyclic.")
+        "with the sets A, B, C and D, E and the single nodes F and G, joined by the edges "
+        "that ran between components, from the A, B, C node to the D, E node and from F to "
+        "G; the result is acyclic.")
 def condensation(s: Scene) -> None:
     left, right = transform(s, "g", "g.condensation()")
     bend = {("D", "E"): 7, ("E", "D"): 7}
@@ -414,8 +415,8 @@ BAG_UNIT = 28  # one scale for the three mini triangles inside the bags
 @figure("tree_decomposition", "transforms", "Tree decomposition",
         "Left: a five-node cycle A to E; the dashed accent chords B–E and C–E split it into "
         "three triangles. Right: the returned tree of bags, each bag a shaded box holding "
-        "one triangle: {A,B,E}, {B,C,E}, and {C,D,E}, joined in a chain; neighboring bags "
-        "share two nodes, and every cycle edge lies inside a bag. The largest bag has 3 "
+        "one triangle: A, B, E, then B, C, E, then C, D, E, joined in a chain; neighboring "
+        "bags share two nodes, and every cycle edge lies inside a bag. The largest bag has 3 "
         "nodes, so the card gives the width 3 − 1 = 2.")
 def tree_decomposition(s: Scene) -> None:
     import edgecase as ec
