@@ -1,4 +1,0 @@
-task,section,dataset,nodes,edges,edgecase_s,edgecase_status,edgecase_value,edgecase_1t_s,edgecase_1t_status,networkx_s,networkx_status,networkx_value,igraph_s,igraph_status,igraph_value,check,networkx_agrees,igraph_agrees,note,load
-Distances from one node,Paths and distances,condmat,23133,93439,0.005376333021558821,ok,"21,363 items",0.005347833968698978,ok,0.011636625044047832,ok,"21,363 items",0.0025665831053629518,ok,"21,363 items",close,True,True,,3.65
-Weighted distances from one node,Paths and distances,condmat_w,23133,93439,0.009617957985028625,ok,"21,363 items",0.009585832944139838,ok,0.0936126250308007,ok,"21,363 items",0.009217958082444966,ok,"21,363 items",close,True,True,,3.67
-"Shortest path length, two nodes",Paths and distances,condmat,23133,93439,0.00012933299876749516,ok,9,0.00011141598224639893,ok,0.00010433304123580456,ok,9,0.002421207958832383,ok,9,close,True,True,,3.67

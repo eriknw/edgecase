@@ -203,7 +203,46 @@
         "topological_generations"
       ],
       "load_start": 3.67
+    },
+    {
+      "date": "2026-12-18",
+      "methods": [
+        "all_shortest_paths",
+        "all_topological_sorts",
+        "ancestors",
+        "antichain_width",
+        "barycenter",
+        "bfs_beam_edges",
+        "bfs_edges",
+        "bfs_layers",
+        "bfs_tree",
+        "biconnected_components",
+        "bidirectional_dijkstra",
+        "condensation",
+        "dag_longest_path",
+        "dag_longest_path_length",
+        "descendants",
+        "dfs_edges",
+        "dfs_labeled_edges",
+        "dfs_postorder_nodes",
+        "dfs_tree",
+        "ego_graph",
+        "generic_bfs_edges",
+        "has_path",
+        "is_biconnected",
+        "isolates",
+        "local_bridges",
+        "lowest_common_ancestor",
+        "multi_source_shortest_path",
+        "multi_source_shortest_path_length",
+        "reachability_index",
+        "shortest_path_length",
+        "single_source_shortest_path",
+        "single_source_shortest_path_length",
+        "topological_generations"
+      ],
+      "load_start": 2.44
     }
   ],
-  "load_end": 3.62
+  "load_end": 3.18
 }
