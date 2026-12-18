@@ -220,6 +220,8 @@ GROWTH = {
     # maximum cardinality search with the nodes bucketed by count
     "is_chordal_tree": (chain, lambda g, n: g.is_chordal()),
     "chordal_graph_cliques_tree": (chain, lambda g, n: g.chordal_graph_cliques()),
+    # each odd node searches only as far as its nearest unpaired odd nodes
+    "eulerize": (sparse, lambda g, n: g.eulerize()),
     # the VF2++ matching order, kept in ordered sets
     "is_isomorphic": (sparse, lambda g, n: g.is_isomorphic(twin(n))),
     "find_isomorphism": (sparse, lambda g, n: g.find_isomorphism(twin(n))),
