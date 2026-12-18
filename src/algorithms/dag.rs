@@ -140,22 +140,125 @@ pub fn antichain_width(graph: &Graph) -> PyResult<usize> {
         }
         below[v] = row;
     }
-    // Bipartite graph: left copy 0..n, right copy n..2n, u -> v for every comparable pair
+    // The matching starts from a maximum one on the arcs alone (a cover by disjoint paths),
+    // which often leaves little to do
     let mut adj: Vec<Vec<(usize, usize)>> = vec![Vec::new(); 2 * n];
-    for (u, row) in below.iter().enumerate() {
-        for (k, &word) in row.iter().enumerate() {
-            let mut bits = word;
-            while bits != 0 {
-                let v = k * 64 + bits.trailing_zeros() as usize;
-                adj[u].push((n + v, 0));
-                bits &= bits - 1;
-            }
-        }
+    for (u, out) in g.out.iter().enumerate() {
+        adj[u].extend(out.iter().map(|&(v, _)| (n + v, 0)));
     }
     let side: Vec<u8> = (0..2 * n).map(|i| u8::from(i >= n)).collect();
     let mate = crate::algorithms::matching_cover::hopcroft_karp(2 * n, &adj, &side);
-    let matched = mate[..n].iter().filter(|m| m.is_some()).count();
-    Ok(n - matched)
+    drop(adj);
+    let mut mate_l: Vec<usize> = mate[..n]
+        .iter()
+        .map(|m| m.map_or(NONE, |(v, _)| v - n))
+        .collect();
+    let mut mate_r = vec![NONE; n];
+    for (u, &v) in mate_l.iter().enumerate() {
+        if v != NONE {
+            mate_r[v] = u;
+        }
+    }
+    Ok(n - reach_matching(&below, &mut mate_l, &mut mate_r))
+}
+
+const NONE: usize = usize::MAX;
+
+/// The first `v >= from` with its bit set in `row` and clear in `skip`
+fn next_bit(row: &[u64], skip: &[u64], from: usize) -> Option<usize> {
+    let mut k = from / 64;
+    if k >= row.len() {
+        return None;
+    }
+    let mut bits = row[k] & !skip[k] & (u64::MAX << (from % 64));
+    loop {
+        if bits != 0 {
+            return Some(k * 64 + bits.trailing_zeros() as usize);
+        }
+        k += 1;
+        if k == row.len() {
+            return None;
+        }
+        bits = row[k] & !skip[k];
+    }
+}
+
+/// Hopcroft-Karp between two copies of the nodes, left `u` joined to right `v` when `rows[u]`
+/// has bit `v`, continuing from the matching in `mate_l` and `mate_r` (`NONE` where
+/// unmatched). The rows are read a word at a time, so the comparable pairs of a transitive
+/// closure (often most of the n^2) are never listed. Returns the size of the matching.
+fn reach_matching(rows: &[Vec<u64>], mate_l: &mut [usize], mate_r: &mut [usize]) -> usize {
+    let n = rows.len();
+    let words = n / 64 + 1;
+    let mut dist = vec![usize::MAX; n];
+    let mut met = vec![0u64; words];
+    loop {
+        // BFS layering from the free left nodes, meeting each right node once
+        let mut queue = VecDeque::new();
+        for u in 0..n {
+            dist[u] = if mate_l[u] == NONE { 0 } else { usize::MAX };
+            if mate_l[u] == NONE {
+                queue.push_back(u);
+            }
+        }
+        met.fill(0);
+        let mut found = false;
+        while let Some(u) = queue.pop_front() {
+            for k in 0..words {
+                let mut bits = rows[u][k] & !met[k];
+                met[k] |= bits;
+                while bits != 0 {
+                    let v = k * 64 + bits.trailing_zeros() as usize;
+                    bits &= bits - 1;
+                    match mate_r[v] {
+                        NONE => found = true,
+                        w if dist[w] == usize::MAX => {
+                            dist[w] = dist[u] + 1;
+                            queue.push_back(w);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        if !found {
+            break;
+        }
+        // DFS augmentations along the layering, each right node entered at most once
+        met.fill(0);
+        let mut it = vec![0usize; n];
+        for root in 0..n {
+            if mate_l[root] != NONE {
+                continue;
+            }
+            let mut stack = vec![root];
+            let mut chosen: Vec<usize> = Vec::new();
+            while let Some(&u) = stack.last() {
+                let Some(v) = next_bit(&rows[u], &met, it[u]) else {
+                    dist[u] = usize::MAX;
+                    stack.pop();
+                    chosen.pop();
+                    continue;
+                };
+                it[u] = v + 1;
+                let w = mate_r[v];
+                if w != NONE && dist[w] != dist[u] + 1 {
+                    continue;
+                }
+                met[v / 64] |= 1 << (v % 64);
+                chosen.push(v);
+                if w == NONE {
+                    for (&a, &b) in stack.iter().zip(&chosen) {
+                        mate_l[a] = b;
+                        mate_r[b] = a;
+                    }
+                    break;
+                }
+                stack.push(w);
+            }
+        }
+    }
+    mate_l.iter().filter(|&&v| v != NONE).count()
 }
 
 /// Longest path in a DAG and its length.
