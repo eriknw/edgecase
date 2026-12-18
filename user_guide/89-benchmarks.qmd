@@ -754,7 +754,7 @@ time, 2 for quadratic. The arguments of each call are in `scripts/benchmarks/res
 | :-------------------- | :----- | ------: | ------: | ------: | ------: | ------: | -----: |
 | `eulerian_circuit()`  | sparse | 0.03 ms | 0.09 ms | 0.32 ms | 1.32 ms | 6.78 ms |    1.2 |
 | `eulerian_path()`     | sparse | 0.05 ms | 0.15 ms | 0.57 ms | 2.43 ms | 11.8 ms |    1.1 |
-| `eulerize()`          | sparse | 1.89 ms | 9.74 ms |  107 ms |  1.76 s |         |    2.0 |
+| `eulerize()`          | sparse | 1.76 ms | 6.78 ms | 25.4 ms |  108 ms |  554 ms |    1.2 |
 | `has_eulerian_path()` | sparse | 0.06 ms | 0.15 ms | 0.55 ms | 2.41 ms | 11.9 ms |    1.2 |
 | `is_eulerian()`       | sparse | 0.03 ms | 0.09 ms | 0.33 ms | 1.32 ms | 5.93 ms |    1.1 |
 | `is_semieulerian()`   | sparse | 0.03 ms | 0.09 ms | 0.33 ms | 1.31 ms | 6.66 ms |    1.2 |
