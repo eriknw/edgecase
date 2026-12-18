@@ -131,9 +131,8 @@ include = [
     "python/edgecase/data/*.mtx.gz",
     "python/edgecase/data/*.json.gz",
 ]
-# Keep the docs site, its render cache and the figure scripts out of the sdist
+# Keep the docs site and the figure scripts out of the sdist
 exclude = [
-    { path = "_freeze/**/*", format = "sdist" },
     { path = "assets/**/*", format = "sdist" },
     { path = "data/**/*", format = "sdist" },
     { path = "great-docs/**/*", format = "sdist" },
