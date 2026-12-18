@@ -157,7 +157,14 @@
         "delete_edges_ws"
       ],
       "load_start": 3.07
+    },
+    {
+      "date": "2026-12-17",
+      "methods": [
+        "eulerize"
+      ],
+      "load_start": 2.43
     }
   ],
-  "load_end": 3.07
+  "load_end": 2.31
 }
