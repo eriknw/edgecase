@@ -140,6 +140,39 @@ fn chordality_breaker(
     None
 }
 
+/// The boolean form of `chordality_breaker()` from node 0, in O((V + E) log V) time: by Tarjan
+/// and Yannakakis, the numbered neighbors of each visited node form a clique for every node
+/// exactly when they all neighbor the most recently numbered of them.
+fn is_chordal_adj(adj: &[BTreeSet<usize>]) -> bool {
+    let n = adj.len();
+    if n == 0 {
+        return true;
+    }
+    let mut position = vec![usize::MAX; n];
+    let mut mcs = Mcs::new(n);
+    mcs.add(&(0..n).collect::<Vec<_>>());
+    position[0] = 0;
+    mcs.number(0, adj);
+    let mut step = 1;
+    while let Some(v) = mcs.next() {
+        let numbered = || {
+            adj[v]
+                .iter()
+                .copied()
+                .filter(|&w| position[w] != usize::MAX)
+        };
+        if let Some(latest) = numbered().max_by_key(|&w| position[w]) {
+            if numbered().any(|w| w != latest && !adj[latest].contains(&w)) {
+                return false;
+            }
+        }
+        position[v] = step;
+        step += 1;
+        mcs.number(v, adj);
+    }
+    true
+}
+
 fn components(adj: &[BTreeSet<usize>]) -> Vec<Vec<usize>> {
     let n = adj.len();
     let mut seen = vec![false; n];
@@ -173,9 +206,8 @@ pub fn is_chordal(graph: &Graph) -> PyResult<bool> {
     if g.ids.len() <= 3 {
         return Ok(true);
     }
-    let all: Vec<usize> = (0..g.ids.len()).collect();
     // MCS restarted per component is equivalent to the NetworkX single search with zero counts
-    Ok(chordality_breaker(&g.adj, &all, 0).is_none())
+    Ok(is_chordal_adj(&g.adj))
 }
 
 /// True if the graph on `0..n` with bitset adjacency `bits` has an odd hole: an induced cycle
@@ -266,8 +298,7 @@ pub fn is_perfect_graph(graph: &Graph) -> PyResult<bool> {
     if n < 5 {
         return Ok(true);
     }
-    let all: Vec<usize> = (0..n).collect();
-    if chordality_breaker(&g.adj, &all, 0).is_none() || is_bipartite_adj(&g.adj) {
+    if is_chordal_adj(&g.adj) || is_bipartite_adj(&g.adj) {
         return Ok(true);
     }
     let words = n / 64 + 1;
@@ -295,38 +326,127 @@ pub fn is_perfect_graph(graph: &Graph) -> PyResult<bool> {
 #[pyfunction]
 pub fn chordal_graph_cliques(graph: &Graph) -> PyResult<Vec<Vec<u64>>> {
     let g = Simple::new(graph)?;
-    let all: Vec<usize> = (0..g.ids.len()).collect();
-    if !all.is_empty() && chordality_breaker(&g.adj, &all, 0).is_some() {
+    if !is_chordal_adj(&g.adj) {
         return value_err("the graph is not chordal");
     }
+    Ok(maximal_cliques(&g.adj)
+        .into_iter()
+        .map(|clique| clique.into_iter().map(|x| g.ids[x]).collect())
+        .collect())
+}
+
+/// The maximal cliques of a chordal graph, each in ascending order
+fn maximal_cliques(adj: &[BTreeSet<usize>]) -> Vec<Vec<usize>> {
     let mut out = Vec::new();
     // One search and one set of marks serve every component, since each node is in just one
-    let mut numbered = vec![false; all.len()];
-    let mut mcs = Mcs::new(all.len());
-    for comp in components(&g.adj) {
+    let mut numbered = vec![false; adj.len()];
+    let mut mcs = Mcs::new(adj.len());
+    for comp in components(adj) {
         if comp.len() == 1 {
-            out.push(vec![g.ids[comp[0]]]);
+            out.push(comp);
             continue;
         }
         let first = comp[0];
         mcs.add(&comp);
         numbered[first] = true;
-        mcs.number(first, &g.adj);
+        mcs.number(first, adj);
         let mut current: BTreeSet<usize> = BTreeSet::from([first]);
         while let Some(v) = mcs.next() {
             let mut next: BTreeSet<usize> =
-                g.adj[v].iter().copied().filter(|&w| numbered[w]).collect();
+                adj[v].iter().copied().filter(|&w| numbered[w]).collect();
             next.insert(v);
             if !next.is_superset(&current) {
-                out.push(current.iter().map(|&x| g.ids[x]).collect());
+                out.push(current.into_iter().collect());
             }
             current = next;
             numbered[v] = true;
-            mcs.number(v, &g.adj);
+            mcs.number(v, adj);
         }
-        out.push(current.iter().map(|&x| g.ids[x]).collect());
+        out.push(current.into_iter().collect());
     }
-    Ok(out)
+    out
+}
+
+/// The parts of a junction tree: the maximal cliques of the graph made chordal by MCS-M, and
+/// the clique pairs a maximum spanning tree of the clique graph joins, each with the nodes the
+/// two share. The tree is Kruskal's over the pairs that share a node, taken in order and
+/// weighted by the shared count, with ties kept in that order.
+#[pyfunction]
+#[allow(clippy::type_complexity)]
+pub fn junction_tree_parts(
+    graph: &Graph,
+) -> PyResult<(Vec<Vec<u64>>, Vec<(usize, usize, Vec<u64>)>)> {
+    let mut g = Simple::new(graph)?;
+    let (chords, _) = mcs_m(&g.adj);
+    // Rebuilt in bulk, which is much faster than inserting the (often many) chords one by one
+    let mut extra = vec![Vec::new(); g.ids.len()];
+    for (a, b) in chords {
+        extra[a].push(b);
+        extra[b].push(a);
+    }
+    for (adj, more) in g.adj.iter_mut().zip(extra) {
+        if !more.is_empty() {
+            *adj = std::mem::take(adj).into_iter().chain(more).collect();
+        }
+    }
+    let cliques = maximal_cliques(&g.adj);
+    let c = cliques.len();
+    let mut containing: Vec<Vec<usize>> = vec![Vec::new(); g.ids.len()];
+    for (i, clique) in cliques.iter().enumerate() {
+        for &v in clique {
+            containing[v].push(i);
+        }
+    }
+    // (shared count, a, b) for each pair a < b, in order, counted through the shared nodes
+    let mut pairs: Vec<(u32, u32, u32)> = Vec::new(); // narrow, as there can be c^2 / 2
+    let mut shared = vec![0u32; c];
+    let mut touched = Vec::new();
+    for (a, clique) in cliques.iter().enumerate() {
+        for &v in clique {
+            let ids = &containing[v];
+            for &b in &ids[ids.partition_point(|&x| x <= a)..] {
+                if shared[b] == 0 {
+                    touched.push(b);
+                }
+                shared[b] += 1;
+            }
+        }
+        touched.sort_unstable();
+        for b in touched.drain(..) {
+            pairs.push((shared[b], a as u32, b as u32));
+            shared[b] = 0;
+        }
+    }
+    pairs.sort_by_key(|&(w, _, _)| std::cmp::Reverse(w)); // stable
+    let mut parent: Vec<usize> = (0..c).collect();
+    fn root(parent: &mut [usize], mut x: usize) -> usize {
+        while parent[x] != x {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        x
+    }
+    let mut joins = Vec::new();
+    for (a, b) in pairs.into_iter().map(|(_, a, b)| (a as usize, b as usize)) {
+        if joins.len() + 1 >= c {
+            break;
+        }
+        let (ra, rb) = (root(&mut parent, a), root(&mut parent, b));
+        if ra != rb {
+            parent[ra] = rb;
+            let common = cliques[a]
+                .iter()
+                .filter(|x| cliques[b].binary_search(x).is_ok())
+                .map(|&x| g.ids[x])
+                .collect();
+            joins.push((a, b, common));
+        }
+    }
+    let cliques = cliques
+        .into_iter()
+        .map(|clique| clique.into_iter().map(|x| g.ids[x]).collect())
+        .collect();
+    Ok((cliques, joins))
 }
 
 /// Minimal triangulation by MCS-M (Berry, Blair, Heggernes and Peyton): the fill edges to add,
@@ -334,11 +454,24 @@ pub fn chordal_graph_cliques(graph: &Graph) -> PyResult<Vec<Vec<u64>>> {
 #[pyfunction]
 pub fn complete_to_chordal(graph: &Graph) -> PyResult<(Vec<(u64, u64)>, Vec<(u64, usize)>)> {
     let g = Simple::new(graph)?;
-    let n = g.ids.len();
+    let (chords, alpha) = mcs_m(&g.adj);
+    Ok((
+        chords
+            .into_iter()
+            .map(|(a, b)| (g.ids[a], g.ids[b]))
+            .collect(),
+        (0..g.ids.len()).map(|v| (g.ids[v], alpha[v])).collect(),
+    ))
+}
+
+fn mcs_m(adj: &[BTreeSet<usize>]) -> (Vec<(usize, usize)>, Vec<usize>) {
+    let n = adj.len();
     let mut weight = vec![0usize; n];
     let mut unnumbered: Vec<usize> = (0..n).collect();
     let mut alpha = vec![0usize; n];
-    let mut chords: BTreeSet<(usize, usize)> = BTreeSet::new();
+    let mut chords: Vec<(usize, usize)> = Vec::new();
+    let mut best = vec![usize::MAX; n];
+    let mut buckets: Vec<Vec<usize>> = vec![Vec::new(); n + 1];
     for i in (1..=n).rev() {
         // first node of maximal weight in the remaining list
         let (pos, &z) = unnumbered
@@ -349,49 +482,49 @@ pub fn complete_to_chordal(graph: &Graph) -> PyResult<(Vec<(u64, u64)>, Vec<(u64
         unnumbered.remove(pos);
         alpha[z] = i;
         // bottleneck search: least possible maximum weight of internal nodes on a z-y path
-        // through unnumbered nodes
-        let mut best = vec![usize::MAX; n];
-        let mut heap = std::collections::BinaryHeap::new();
-        let open: FxHashSet<usize> = unnumbered.iter().copied().collect();
-        for &y in &g.adj[z] {
-            if open.contains(&y) && best[y] != 0 {
+        // through unnumbered nodes (those with no alpha yet). The values only grow along a
+        // path, so a queue of buckets by value replaces a heap.
+        best.fill(usize::MAX);
+        for &y in &adj[z] {
+            if alpha[y] == 0 {
                 best[y] = 0; // direct neighbor: no internal node
-                heap.push(std::cmp::Reverse((0usize, y)));
+                buckets[0].push(y);
             }
         }
-        while let Some(std::cmp::Reverse((b, u))) = heap.pop() {
-            if b > best[u] {
-                continue;
-            }
-            // u may serve as an internal node for its neighbors
-            let through = b.max(weight[u]);
-            for &y in &g.adj[u] {
-                if open.contains(&y) && through < best[y] {
-                    best[y] = through;
-                    heap.push(std::cmp::Reverse((through, y)));
+        let mut top = 0;
+        let mut b = 0;
+        while b <= top {
+            while let Some(u) = buckets[b].pop() {
+                if b > best[u] {
+                    continue;
+                }
+                // u may serve as an internal node for its neighbors
+                let through = b.max(weight[u]);
+                for &y in &adj[u] {
+                    if alpha[y] == 0 && through < best[y] {
+                        best[y] = through;
+                        buckets[through].push(y);
+                        top = top.max(through);
+                    }
                 }
             }
+            b += 1;
         }
         let mut update = Vec::new();
         for &y in &unnumbered {
-            if g.adj[z].contains(&y) {
+            if adj[z].contains(&y) {
                 update.push(y);
             } else if best[y] != usize::MAX && best[y] < weight[y] {
                 update.push(y);
-                chords.insert((z.min(y), z.max(y)));
+                chords.push((z.min(y), z.max(y)));
             }
         }
         for y in update {
             weight[y] += 1;
         }
     }
-    Ok((
-        chords
-            .into_iter()
-            .map(|(a, b)| (g.ids[a], g.ids[b]))
-            .collect(),
-        (0..n).map(|v| (g.ids[v], alpha[v])).collect(),
-    ))
+    chords.sort_unstable(); // each pair is found once, when its first end is numbered
+    (chords, alpha)
 }
 
 /// NetworkX's `find_induced_nodes`: the nodes of the induced paths between `s` and `t` in a
@@ -401,7 +534,7 @@ pub fn find_induced_nodes(graph: &Graph, s: u64, t: u64) -> PyResult<Vec<u64>> {
     let g = Simple::new(graph)?;
     let (si, ti) = (g.node(s)?, g.node(t)?);
     let all: Vec<usize> = (0..g.ids.len()).collect();
-    if g.ids.len() > 3 && chordality_breaker(&g.adj, &all, 0).is_some() {
+    if !is_chordal_adj(&g.adj) {
         return value_err("the graph is not chordal");
     }
     let mut h = g.adj.clone();
