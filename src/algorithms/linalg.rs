@@ -7,8 +7,10 @@
 //! Laplacian), parallel edges add up, and directed Laplacians use out-degrees. `weighted`
 //! selects each edge's `weight` (1.0 if missing) instead of 1.
 
-use crate::algorithms::sparse_eigen::CsrMatrix;
-use crate::graph::{normalize_eigenvector_sign, spectral_laplacian, spectral_symmetric, Graph};
+use crate::algorithms::sparse_eigen::{CsrMatrix, RankOneUpdate};
+use crate::graph::{
+    leading_eigenpair, normalize_eigenvector_sign, spectral_laplacian, spectral_symmetric, Graph,
+};
 use nalgebra as na;
 use pyo3::prelude::*;
 use rustc_hash::FxHashMap;
@@ -321,6 +323,60 @@ fn modularity_dense(
     b
 }
 
+/// The undirected modularity matrix of `modularity_dense()`, kept as the sparse adjacency
+/// matrix plus the rank-one term -k kᵀ / 2m
+fn modularity_operator(
+    graph: &Graph,
+    idx: &FxHashMap<u64, usize>,
+    weighted: bool,
+) -> RankOneUpdate {
+    let n = idx.len();
+    let mut triplets = Vec::new();
+    let mut k = vec![0.0; n];
+    for e in graph.get_edges_internal() {
+        let (s, t) = (idx[&e.source], idx[&e.target]);
+        let w = weight_of(e, weighted);
+        triplets.push((s, t, w));
+        k[s] += w;
+        if s != t {
+            triplets.push((t, s, w));
+            k[t] += w;
+        }
+    }
+    let two_m: f64 = k.iter().sum();
+    RankOneUpdate {
+        base: CsrMatrix::from_triplets(n, triplets),
+        u: k,
+        scale: if two_m > 0.0 { -1.0 / two_m } else { 0.0 },
+    }
+}
+
+/// Whether the modularity matrix is exactly zero, entry by entry as `modularity_dense()`
+/// computes it, without forming it
+fn modularity_is_zero(b: &RankOneUpdate) -> bool {
+    let n = b.u.len();
+    let two_m: f64 = b.u.iter().sum();
+    if two_m > 0.0 {
+        // Off the adjacency's nonzero pattern B_ij = -k_i k_j / 2m, so every pair of nodes
+        // with nonzero degree must be stored
+        let support = b.u.iter().filter(|&&k| k != 0.0).count();
+        let stored: usize = (0..n)
+            .filter(|&i| b.u[i] != 0.0)
+            .map(|i| b.base.row(i).filter(|&(j, _)| b.u[j] != 0.0).count())
+            .sum();
+        if stored < support * support {
+            return false;
+        }
+        (0..n).all(|i| {
+            b.base
+                .row(i)
+                .all(|(j, a)| a - b.u[i] * b.u[j] / two_m == 0.0)
+        })
+    } else {
+        (0..n).all(|i| b.base.row(i).all(|(_, a)| a == 0.0))
+    }
+}
+
 /// Modularity matrix B = A - k kᵀ / 2m (undirected) or A - k_out k_inᵀ / m (directed).
 #[pyfunction]
 #[pyo3(signature = (graph, weighted=false))]
@@ -446,20 +502,14 @@ pub fn spectral_modularity_bipartition(
     if ids.is_empty() {
         return Ok((Vec::new(), Vec::new(), 0.0));
     }
-    let b = modularity_dense(graph, &idx, weighted);
-    if b.iter().all(|&x| x == 0.0) {
+    let b = modularity_operator(graph, &idx, weighted);
+    if modularity_is_zero(&b) {
         // No edges: every eigenvector is as good as any other, so nothing is split off
         return Ok((Vec::new(), ids, 0.0));
     }
-    let eig = crate::algorithms::eigen::symmetric_eigen(b);
-    let lead = (0..ids.len()).fold(0, |best, j| {
-        if eig.eigenvalues[j] > eig.eigenvalues[best] {
-            j
-        } else {
-            best
-        }
-    });
-    let v = eig.eigenvectors.column(lead);
+    let Some((value, v)) = leading_eigenpair(&b)? else {
+        return Ok((Vec::new(), ids, 0.0));
+    };
     let tol = 1e-12;
     let sign = match v.iter().find(|x| x.abs() > tol) {
         Some(&x) if x > 0.0 => -1.0,
@@ -473,7 +523,7 @@ pub fn spectral_modularity_bipartition(
             second.push(id);
         }
     }
-    Ok((first, second, eig.eigenvalues[lead]))
+    Ok((first, second, value))
 }
 
 /// The magnetic Laplacian (Fanuel et al. 2018) as NetworkX builds it: with W' = (W + Wᵀ) / 2
