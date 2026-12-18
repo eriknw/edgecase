@@ -1285,6 +1285,24 @@ class TestDegreeMetrics:
                 nx_node = node_to_nx(G, node_id)
                 assert abs(ec_dc[node_id] - nx_dc[nx_node]) < 0.01
 
+    @pytest.mark.parametrize("directed", [False, True])
+    def test_degree_centrality_sparse_ids_in_id_order(self, directed):
+        G = Graph(directed=directed).add_nodes([f"x{i}" for i in range(240)])
+        for i in range(240):
+            if i % 12:  # leave the IDs far apart
+                G.delete_node(f"x{i}")
+        nx_graph = nx.gnp_random_graph(20, 0.25, seed=3, directed=directed)
+        G.add_edges([(f"x{12 * u}", f"x{12 * v}") for u, v in nx_graph.edges])
+        ids = [G.get_id_from_label(f"x{12 * v}") for v in range(20)]
+        modes = {"all": nx.degree_centrality}
+        if directed:
+            modes |= {"in": nx.in_degree_centrality, "out": nx.out_degree_centrality}
+        for mode, ref_fn in modes.items():
+            ours = G.degree_centrality(mode=mode, return_dict=True)
+            assert list(ours) == sorted(ids)
+            ref = ref_fn(nx_graph)
+            assert [ours[i] for i in ids] == pytest.approx([ref[v] for v in range(20)])
+
     def test_average_degree(self):
         """Test average degree."""
         G = Graph(directed=False)
