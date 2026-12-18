@@ -1,3 +1,5 @@
+import random
+
 import pytest
 from edgecase import Graph
 
@@ -274,6 +276,46 @@ class TestSpannerErrors:
             with pytest.raises(ValueError, match=f"no numeric '{name}' attribute"):
                 g.transform_with_spanner(stretch=2.0, weight_attr=name)
         assert g.transform_with_spanner(stretch=2.0, weight_attr="weight").count_edges() == 2
+
+    def test_negative_weight(self):
+        g = Graph().add_nodes(["A", "B"]).add_edges([("A", "B", {"w": -1.0})])
+        with pytest.raises(ValueError, match="non-negative"):
+            g.transform_with_spanner(stretch=2.0, weight_attr="w")
+
+
+class TestSpannerGreedy:
+    """The greedy spanner, against a direct version on NetworkX shortest paths."""
+
+    @pytest.mark.parametrize("seed", range(8))
+    def test_matches_reference(self, seed):
+        nx = pytest.importorskip("networkx")
+        rng = random.Random(seed)
+        n = rng.choice([10, 40, 120])
+        stretch = rng.choice([1.0, 1.5, 2.0, 3.0])
+        edges = [
+            (rng.randrange(n), rng.randrange(n), float(rng.randint(0, 5)))
+            for _ in range(int(n * rng.uniform(1, 4)))
+        ]
+        g = Graph().add_nodes([str(i) for i in range(n)])
+        g.add_edges([(str(u), str(v), {"w": w}) for u, v, w in edges])
+        kept = g.transform_with_spanner(stretch=stretch, weight_attr="w", seed=seed)
+
+        H = nx.MultiGraph()
+        H.add_nodes_from(range(n))
+        expected = []
+        for u, v, w in sorted(edges, key=lambda e: e[2]):
+            try:
+                d = nx.shortest_path_length(H, u, v, weight="weight")
+            except nx.NetworkXNoPath:
+                d = float("inf")
+            if d > stretch * w:
+                H.add_edge(u, v, weight=w)
+                expected.append((str(u), str(v)))
+        got = [
+            (kept.get_label_from_id(e.source), kept.get_label_from_id(e.target))
+            for e in map(kept.get_edge, kept.get_edge_ids(limit=None))
+        ]
+        assert got == expected
 
 
 class TestSpannerConnectivity:
