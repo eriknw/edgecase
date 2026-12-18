@@ -44725,11 +44725,12 @@ class Graph:
             overall (Frobenius-norm) change in the similarity matrix between two iterations
             falls below this value. Ignored by `"closed_form"`. Default is `1e-6`.
         method
-            Solver to use. `"closed_form"` (default) solves the PJsim Lyapunov equation exactly
-            in *O(n³)* time via Bartels-Stewart (real Schur decomposition), so no iteration
-            settings are needed. `"iterative"` uses fixed-point iteration in *O(K·n³)* time,
-            where `K` is the number of iterations performed; it converges to the same values and
-            is mainly useful for checking results or trading accuracy for an early stop.
+            Solver to use. `"closed_form"` (default) solves the PJsim Lyapunov equation in
+            *O(n³)* time, by a symmetric eigendecomposition for an undirected graph and by
+            Smith's doubling otherwise, so no iteration settings are needed. `"iterative"` uses
+            fixed-point iteration in *O(K·n³)* time, where `K` is the number of iterations
+            performed; it converges to the same values and is mainly useful for checking results
+            or trading accuracy for an early stop.
         return_dict
             If `True`, return the raw nested dict `{node_a: {node_b: sim}}` without modifying the
             graph. If `False` (default), store each node's similarities as the node attribute
@@ -44901,9 +44902,9 @@ class Graph:
             overall change in the similarity matrix between two iterations falls below this
             value. Ignored by `"closed_form"`. Default is `1e-6`.
         method
-            Solver to use. `"closed_form"` (default) solves the PJsim Lyapunov equation exactly
-            via Bartels-Stewart. `"iterative"` uses fixed-point iteration controlled by
-            `max_iter=` and `tol=`, and converges to the same value.
+            Solver to use. `"closed_form"` (default) solves the PJsim Lyapunov equation directly
+            (see `simrank_star_similarity()`). `"iterative"` uses fixed-point iteration
+            controlled by `max_iter=` and `tol=`, and converges to the same value.
 
         Returns
         -------
@@ -46584,8 +46585,9 @@ class Graph:
         Maximum cardinality search (Tarjan and Yannakakis, 1984) numbers the nodes one at a
         time, always picking the node with the most numbered neighbors; the graph is chordal
         exactly when, for every node, its previously numbered neighbors form a clique, in which
-        case the reverse order is a perfect elimination ordering. Results match NetworkX's
-        `is_chordal`.
+        case the reverse order is a perfect elimination ordering. It is enough to check that
+        they all neighbor the most recently numbered of them, so the test takes
+        $O((V + E) \log V)$ time. Results match NetworkX's `is_chordal`.
 
         See Also
         --------
@@ -47215,7 +47217,8 @@ class Graph:
         node `z` is visited, every unvisited `y` that can be reached from `z` through unvisited
         nodes of smaller weight than `y` gets its weight increased, and becomes a fill neighbor
         of `z` if not already adjacent. Here the reachability test is one bottleneck search per
-        visited node, $O(V E \log V)$ overall. The fill edges and the numbering match NetworkX's
+        visited node, with buckets in place of a heap since the bottleneck only grows along a
+        path, $O(V (V + E))$ overall. The fill edges and the numbering match NetworkX's
         `complete_to_chordal_graph` (which returns all-zero numbers for an already chordal
         graph; EdgeCase always returns the ordering).
 
@@ -47326,7 +47329,9 @@ class Graph:
         time. A spanning tree of the clique graph satisfies the running intersection property
         exactly when it has maximum total separator size (Jensen and Jensen, 1994), so
         Kruskal's algorithm on the clique pairs that share a node finds one. The cost is
-        dominated by the clique pairs, at most $O(c^2)$ for $c \le V$ cliques. NetworkX names
+        dominated by the clique pairs, at most $O(c^2)$ for $c \le V$ cliques, and by the fill,
+        which can grow with the square of the size: a random graph with twice as many edges as
+        nodes takes about a second at 4,000 nodes and half a minute at 16,000. NetworkX names
         nodes by their contents (sorted tuples), so equal separators on different tree edges
         share one node there; here every tree edge gets its own separator, which keeps the
         labels short and gives each separator exactly two neighbors. The cliques, and the
@@ -47386,39 +47391,26 @@ class Graph:
         """
         with self._no_recording():
             base = self.moral_graph() if self.is_directed() else self
-        chords, _ = rust.complete_to_chordal(base._graph)
-        cliques = rust.chordal_graph_cliques(rust.with_extra_edges(base._graph, chords))
-
-        # Clique pairs sharing a node, in NetworkX's order, weighted by the shared count
-        containing: dict[int, list[int]] = {}
-        for i, clique in enumerate(cliques):
-            for node in clique:
-                containing.setdefault(node, []).append(i)
-        pairs = sorted({(a, b) for ids in containing.values() for a in ids for b in ids if a < b})
-        sets = [set(c) for c in cliques]
-        clique_graph = Graph(weighted=True)
-        clique_graph.add_nodes(range(len(cliques)))
-        clique_graph.add_edges(
-            [(str(a), str(b), float(len(sets[a] & sets[b]))) for a, b in pairs]
-        )
-        tree = clique_graph._graph.kruskal_mst_edges(minimum=False, weight_attr=None)
+        # The clique pairs come in NetworkX's order, so ties in the tree are broken as there
+        cliques, joins = rust.junction_tree_parts(base._graph)
+        ids = self._graph.get_node_ids()
+        label = dict(zip(ids, self._node_labels(ids)))
 
         def members(ids) -> list[str]:
-            return [self._node_label(n) for n in sorted(ids)]
+            return [label[n] for n in ids]
 
         result = Graph()
         result.add_nodes(
             [(f"C{i + 1}", {"nodes": members(c)}) for i, c in enumerate(cliques)], type="clique"
         )
-        joins = [pairs[eid - 1] for eid in tree]
         result.add_nodes(
-            [(f"S{k + 1}", {"nodes": members(sets[a] & sets[b])}) for k, (a, b) in enumerate(joins)],
+            [(f"S{k + 1}", {"nodes": members(common)}) for k, (_, _, common) in enumerate(joins)],
             type="sepset",
         )
         result.add_edges(
             [
                 edge
-                for k, (a, b) in enumerate(joins)
+                for k, (a, b, _) in enumerate(joins)
                 for edge in ((f"C{a + 1}", f"S{k + 1}"), (f"S{k + 1}", f"C{b + 1}"))
             ]
         )
@@ -52089,7 +52081,7 @@ class Graph:
 
         Spectral optimization method using recursive bisection based on the leading eigenvector of
         the modularity matrix. Splits communities hierarchically when modularity improves. Best for
-        medium-sized graphs (< 20K nodes) with clear 2-way divisions and hierarchical structure.
+        graphs with clear 2-way divisions and hierarchical structure.
 
         The algorithm starts with every node in one community. It computes the leading eigenvector
         of the modularity matrix for that group and splits the nodes by the sign of their entry in
@@ -52135,12 +52127,24 @@ class Graph:
         Newman (2006) recast community detection as a linear-algebra problem: the modularity
         matrix $B_{ij} = A_{ij} - \dfrac{k_i k_j}{2m}$ measures each edge's contribution to
         modularity relative to a null model, and its leading eigenvector defines the split that
-        gains the most modularity in one binary cut. The implementation finds that eigenvector by
-        power iteration, partitions nodes by sign, and recurses on each side, refusing to split
-        whenever doing so would lower modularity. Each split costs $O(n^2)$, and the recursion
-        terminates only when the structure genuinely has hierarchical two-way divisions, so the
-        final community count can be smaller than what agglomerative methods produce. Use
-        `cmty_fast_greedy()` or `cmty_louvain()` beyond a few tens of thousands of nodes.
+        gains the most modularity in one binary cut. Splitting a group $g$ again uses the
+        generalized matrix $B^{(g)}_{ij} = B_{ij} - \delta_{ij} \sum_{k \in g} B_{ik}$ over the
+        group's nodes. The implementation partitions nodes by the sign of their entry and recurses
+        on each side, refusing to split whenever doing so would not raise modularity. A node whose
+        entry is zero (up to $10^{-9}$) is one the eigenvector says nothing about, so such nodes
+        go together to whichever side gains more.
+
+        The matrix is never formed: it is kept as the group's adjacency matrix with a diagonal
+        correction plus the rank-one term $-k k^T / 2m$, so multiplying a vector by it costs
+        $O(n + m)$. Groups of 400 nodes or more get their leading eigenvector from a sparse
+        iterative solver (Chebyshev-filtered subspace iteration) built on those products, and
+        smaller ones are fully diagonalized. A 16,000-node sparse graph takes a few seconds.
+        Groups that have broken into many small pieces have tightly clustered leading
+        eigenvalues, which slows the solver, so the time grows faster than the graph. The
+        recursion terminates only when the structure genuinely has hierarchical two-way
+        divisions, so the final community count can be smaller than what agglomerative methods
+        produce. Use `cmty_fast_greedy()` or `cmty_louvain()` on graphs of tens of thousands of
+        nodes.
 
         See Also
         --------
@@ -55384,8 +55388,12 @@ class Graph:
 
         Technical Notes
         ---------------
-        The modularity matrix is formed densely and fully diagonalized, $O(V^3)$ time. Nodes
-        whose entry is zero (up to $10^{-12}$) go to the second set, as in NetworkX's
+        The modularity matrix is never formed: it is kept as the adjacency matrix plus the
+        rank-one term $-k k^T / 2m$, so multiplying a vector by it costs $O(V + E)$. From 400
+        nodes the leading eigenvector comes from a sparse iterative solver (Chebyshev-filtered
+        subspace iteration) built on those products; smaller graphs are fully diagonalized,
+        $O(V^3)$ time. Nodes whose entry is zero (up to $10^{-12}$) go to the second set, as in
+        NetworkX's
         `spectral_modularity_bipartition`, which returns the same two sets but in an order that
         depends on the eigensolver's arbitrary sign; NetworkX also ignores edge weights, so use
         `weighted=False` to match it on weighted graphs. Parallel edges add up.
@@ -62949,8 +62957,8 @@ class Graph:
             has distance `1`. If `None` (default), follows whether the graph was created as
             weighted. Setting `weight_attr=` implies `True`.
         seed
-            Random seed for reproducibility. The algorithm has randomized components, so different
-            seeds may produce different spanners with the same stretch guarantee.
+            Accepted for compatibility with randomized spanner algorithms. The greedy algorithm used
+            here is deterministic, so every seed gives the same spanner.
 
         Returns
         -------
@@ -62961,19 +62969,22 @@ class Graph:
         Raises
         ------
         ValueError
-            If stretch < `1.0`, if graph is directed, or if `weight_attr=` names an attribute that
-            an edge lacks or holds as a non-number, or is combined with `weighted=False`.
+            If stretch < `1.0`, if graph is directed, if an edge weight is negative, or if
+            `weight_attr=` names an attribute that an edge lacks or holds as a non-number, or is
+            combined with `weighted=False`.
 
         Technical Notes
         ---------------
         A $t$-spanner is a subgraph $H \subseteq G$ that preserves every pairwise distance up to a
         multiplicative factor: $d_H(u, v) \le t \cdot d_G(u, v)$ for all node pairs. This
-        implementation uses a greedy scan that considers edges in weight order and admits each one
-        only when the current spanner cannot already reach its endpoints within the stretch bound,
-        costing $O(mn)$ time. The Baswana-Sen (2007) randomized algorithm attains the same guarantee
-        in expected linear time with a tighter sparsity bound but is trickier to implement. The
-        greedy variant here is chosen for clarity and determinism up to the tie-breaking controlled
-        by `seed=`. For unweighted graphs the resulting spanner holds $O(n^{1 + 1/k})$ edges with
+        implementation uses the greedy scan of Althöfer et al. (1993): it considers edges in weight
+        order (ties in edge order) and admits each one only when the current spanner cannot already
+        reach its endpoints within the stretch bound. Each test is a Dijkstra search in the spanner
+        that stops at the bound, so with a small stretch it stays near the edge, and a sparse graph
+        of 64,000 nodes takes a fraction of a second. The Baswana-Sen (2007) randomized algorithm
+        attains the same guarantee in expected linear time with a tighter sparsity bound, but the
+        greedy spanner is deterministic and usually sparser in practice. For unweighted graphs the
+        resulting spanner holds $O(n^{1 + 1/k})$ edges with
         $k = \lfloor(t + 1)/2\rfloor$, which is optimal assuming the Erdős girth conjecture.
         Weighted graphs may keep more edges but still dramatically fewer than
         the original.
@@ -66649,12 +66660,15 @@ class Graph:
         The implementation follows the analytical solution of Kermarrec et al. (2011), which
         recasts second-order centrality in terms of Metropolis-Hastings random walks. The
         graph is first balanced by adding self-loops so that all in-degrees agree, yielding a
-        transition matrix $P$; then for each node $i$, the linear system
-        $(I - Q_i)\,M[:, i] = \mathbf{1}$ (with $Q_i$ being $P$ with column $i$ zeroed) is
-        solved, and the centrality is read off as $\sqrt{\,2 \sum_j M_{ji} - n(n+1)\,}$.
-        Solving $n$ dense linear systems of size $n \times n$ puts the overall cost at
-        $O(n^3)$ time and $O(n^2)$ space, which is comfortable for graphs up to a few
-        thousand nodes but becomes the bottleneck beyond that.
+        transition matrix $P$. With $M$ the matrix of mean first-passage times (mean return
+        times on its diagonal), the centrality is $\sqrt{\,2 \sum_j M_{ji} - n(n+1)\,}$. The
+        paper finds each column of $M$ by solving $(I - Q_i)\,M[:, i] = \mathbf{1}$, with $Q_i$
+        being $P$ with column $i$ zeroed. Because the balanced $P$ is symmetric, its stationary
+        distribution is uniform and $\sum_j M_{ji} = n^2 Z_{ii}$, where
+        $Z = (I - P + J/n)^{-1}$ is the fundamental matrix of the walk; one Cholesky
+        factorization then yields every $Z_{ii}$. The cost is $O(n^3)$ time and $O(n^2)$ space,
+        which is comfortable for graphs up to a few thousand nodes but becomes the bottleneck
+        beyond that.
 
         The scale is inverted relative to most centrality measures: *lower* values indicate
         *more* central nodes, since the metric quantifies the consistency of return times
@@ -83408,9 +83422,13 @@ class Graph:
         left copy of each node `u` to a right copy of every `v` reachable from `u`, and find a
         maximum matching with Hopcroft-Karp. Each matched pair links two consecutive nodes of
         a chain, so the fewest chains, and with them the width, is `n` minus the matching's
-        size. The closure takes `O(n e / 64)` time and the matching `O(sqrt(n) r)`, where `r`
-        is the number of reachable pairs. This is how NetworkX's `antichain_width()` computes
-        it, and the results match.
+        size. The matching starts from a maximum one on the edges alone, a cover by disjoint
+        paths, and reads the reachable nodes straight from the bitsets, a word at a time, so
+        the reachable pairs, often most of the `n^2`, are never listed. The closure takes
+        `O(n e / 64)` time and `n^2 / 8` bytes, and the matching at most `O(sqrt(n) r)`, where
+        `r` is the number of reachable pairs; a 64,000-node DAG with 128,000 edges takes
+        about a tenth of a second and 0.75 GB.
+        This is how NetworkX's `antichain_width()` computes it, and the results match.
 
         See Also
         --------
