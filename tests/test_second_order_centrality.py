@@ -315,3 +315,22 @@ def test_second_order_centrality_return_types():
     result_self = graph.second_order_centrality()
 
     assert result_self is graph
+
+
+def test_second_order_centrality_matches_networkx():
+    import random
+
+    import networkx as nx
+
+    for seed in range(12):
+        rnd = random.Random(seed)
+        n = rnd.choice([3, 10, 40, 120])
+        G = nx.Graph((i, rnd.randrange(i)) for i in range(1, n))  # a random tree, so connected
+        G.add_edges_from((rnd.randrange(n), rnd.randrange(n)) for _ in range(n))
+        G.remove_edges_from(list(nx.selfloop_edges(G)))
+        g = Graph().add_nodes([str(v) for v in G])
+        g.add_edges([(str(u), str(v)) for u, v in G.edges])
+        ours = g.second_order_centrality(return_dict=True)
+        ref = nx.second_order_centrality(G, weight=None)
+        for v, value in ref.items():
+            assert ours[g.get_id_from_label(str(v))] == pytest.approx(value, rel=1e-9)
