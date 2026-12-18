@@ -37,33 +37,36 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       # `all` brings in NetworkX, igraph, SciPy and the rest that the user guide runs. Great Docs
-      # is pinned to the commit that built the committed freeze cache: Quarto keys each cached
-      # page on a hash of the `.qmd` that Great Docs generates, so a newer Great Docs misses the
-      # whole cache and runs every page. Move the pin and rebuild the cache locally together
+      # is pinned to a commit that renders the site with Quarto 2; move the pin with a look at
+      # the site
       - name: Install package and dependencies
         run: |
           python -m pip install --upgrade pip
           python -m pip install -e ".[all]"
-          python -m pip install git+https://github.com/posit-dev/great-docs.git@4232670877842d7c1489dbef72a076459e767229
+          python -m pip install git+https://github.com/posit-dev/great-docs.git@26379415d5a728b256b57a4bf48d7d518b9f730f
 
-      - name: Set up Quarto
-        uses: quarto-dev/quarto-actions/setup@v2
-
-      # Render the pages with several Quarto processes at once. Every page that runs code gets a
-      # fresh Jupyter kernel, whose TCP ports jupyter_client picks by binding to port 0 and
-      # releasing the socket, so two processes now and then hand their kernels the same port and
-      # one dies on startup. A build that fails that way runs again in one process, which starts
-      # one kernel at a time (a failed build saves no freeze cache, so it starts from scratch).
-      # `shell: bash` adds pipefail, without which the `if` would test tee's exit status and a
-      # failed build would pass
-      - name: Build docs
-        shell: bash
+      - name: Install Quarto 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # A release tag, bumped with a look at the site
+          Q2_TAG: v2.0.54
         run: |
-          if ! great-docs build --jobs auto 2>&1 | tee "$RUNNER_TEMP/build.log"; then
-            grep -q "Address already in use" "$RUNNER_TEMP/build.log" || exit 1
-            echo "::warning::Two Jupyter kernels were given the same port; building again in one process"
-            great-docs build
-          fi
+          cd "$RUNNER_TEMP"
+          gh release download "$Q2_TAG" --repo quarto-dev/q2 \
+            --pattern 'q2-*-linux_amd64.tar.gz' --pattern 'q2-*-linux_amd64.tar.gz.sha256'
+          sha256sum --check q2-*-linux_amd64.tar.gz.sha256
+          mkdir q2 && tar -xzf q2-*-linux_amd64.tar.gz -C q2
+          echo "$RUNNER_TEMP/q2" >> "$GITHUB_PATH"
+          q2/q2 --version
+
+      # Quarto 2 runs every page's code on each build, several pages at a time in one process
+      # (it has no freeze cache to reuse, and retries a kernel that loses its port to another)
+      - name: Build docs
+        # A hung render fails the job well before GitHub's six-hour limit
+        timeout-minutes: 30
+        env:
+          GREAT_DOCS_QUARTO: q2
+        run: great-docs build
 
       - name: Save docs artifact
         uses: actions/upload-artifact@v7
