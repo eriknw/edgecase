@@ -7,7 +7,7 @@ def to_adjacency_matrix(graph, nonedge: float = 0.0) -> tuple[list[list[float]],
     """Convert an EdgeCase Graph to an adjacency matrix.
 
     Returns an adjacency matrix representation of the graph along with the node IDs in the order
-    they appear in the matrix. The matrix value at position [i][j] represents the edge weight from
+    they appear in the matrix. The matrix value at position `[i][j]` represents the edge weight from
     node i to node j (or `1.0` for unweighted graphs), or the `nonedge=` value if no edge exists.
 
     Parameters
@@ -22,7 +22,7 @@ def to_adjacency_matrix(graph, nonedge: float = 0.0) -> tuple[list[list[float]],
     Returns
     -------
     tuple[list[list[float]], list[int]]
-        A tuple containing: (1) a matrix as a 2D list where matrix[i][j] is the edge weight from
+        A tuple containing: (1) a matrix as a 2D list where `matrix[i][j]` is the edge weight from
         node i to j, and (2) node_ids comprising a list of node IDs in the order they appear in the
         matrix.
 
@@ -35,7 +35,7 @@ def to_adjacency_matrix(graph, nonedge: float = 0.0) -> tuple[list[list[float]],
     Notes
     -----
     - for undirected graphs, the matrix is symmetric
-    - for directed graphs, matrix[i][j] represents edge from i to j
+    - for directed graphs, `matrix[i][j]` represents edge from i to j
     - self-loops appear on the diagonal
     - the rows and columns follow the returned `node_ids`, which aren't in sorted order
 
@@ -80,13 +80,13 @@ def from_adjacency_matrix(
     """Create an EdgeCase Graph from an adjacency matrix.
 
     Constructs a graph from a 2D matrix where non-zero values indicate edges. The value at
-    matrix[i][j] becomes the edge weight from node i to node j.
+    `matrix[i][j]` becomes the edge weight from node i to node j.
 
     Parameters
     ----------
     matrix
         A square 2D matrix (list of lists, numpy array, etc.) where: (1) non-zero values indicate
-        edges, (2) the value becomes the edge weight (for weighted graphs), and (3) matrix[i][j]
+        edges, (2) the value becomes the edge weight (for weighted graphs), and (3) `matrix[i][j]`
         represents an edge from node i to node j.
     directed
         If `True`, create a directed graph. If `False`, only the upper triangle is used for edge
