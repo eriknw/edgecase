@@ -451,98 +451,254 @@ pub fn has_eulerian_path(graph: &Graph, source: Option<u64>) -> PyResult<bool> {
     Ok(euler_start(graph, &ea, source)?.is_some())
 }
 
-/// Minimum-cost perfect matching of `k` items (k even) given a cost matrix.
-///
-/// Exact bitmask DP for k <= 20; beyond that, greedy pairing improved by 2-opt swaps (an
-/// approximation). Returns pairs of indices.
-fn min_cost_pairing(cost: &[Vec<f64>]) -> Vec<(usize, usize)> {
+/// Buffers for one shortest-path search after another. Each search puts back only what it
+/// touched, so a search that stops early costs only what it visited.
+struct Scratch {
+    dist: Vec<f64>,
+    pred: Vec<Option<(usize, u64)>>,
+    touched: Vec<usize>,
+    level: Vec<usize>,
+    next: Vec<usize>,
+    heap: std::collections::BinaryHeap<(std::cmp::Reverse<OrdF>, usize)>,
+}
+
+impl Scratch {
+    fn new(n: usize) -> Self {
+        Scratch {
+            dist: vec![f64::INFINITY; n],
+            pred: vec![None; n],
+            touched: Vec::new(),
+            level: Vec::new(),
+            next: Vec::new(),
+            heap: std::collections::BinaryHeap::new(),
+        }
+    }
+}
+
+/// Shortest-path searches over the edges of the graph being eulerized.
+struct PathSearch<'a> {
+    adj: &'a [Vec<(usize, u64)>],
+    weights: &'a [Vec<f64>],
+    weighted: bool,
+}
+
+impl PathSearch<'_> {
+    /// Shortest paths from `s` into `scr` (Dijkstra; ties keep the first predecessor found),
+    /// passing each node to `stop` as it is settled and ending once `stop` returns true.
+    /// Without weights every edge counts 1, and a search level by level, taking each level's
+    /// nodes from the largest index down, settles the nodes in the order the heap would, so
+    /// it finds the same predecessors.
+    fn run(&self, scr: &mut Scratch, s: usize, mut stop: impl FnMut(usize, f64) -> bool) {
+        use std::cmp::Reverse;
+        let Scratch {
+            dist,
+            pred,
+            touched,
+            level,
+            next,
+            heap,
+        } = scr;
+        for &v in touched.iter() {
+            dist[v] = f64::INFINITY;
+            pred[v] = None;
+        }
+        touched.clear();
+        dist[s] = 0.0;
+        touched.push(s);
+        if self.weighted {
+            heap.clear();
+            heap.push((Reverse(OrdF(0.0)), s));
+            while let Some((Reverse(OrdF(d)), v)) = heap.pop() {
+                if d > dist[v] {
+                    continue;
+                }
+                if stop(v, d) {
+                    break;
+                }
+                for (&(w, eid), &c) in self.adj[v].iter().zip(&self.weights[v]) {
+                    let nd = d + c;
+                    if nd < dist[w] {
+                        if dist[w].is_infinite() {
+                            touched.push(w);
+                        }
+                        dist[w] = nd;
+                        pred[w] = Some((v, eid));
+                        heap.push((Reverse(OrdF(nd)), w));
+                    }
+                }
+            }
+        } else {
+            level.clear();
+            level.push(s);
+            let mut d = 0.0;
+            'levels: while !level.is_empty() {
+                level.sort_unstable_by(|a, b| b.cmp(a));
+                next.clear();
+                for &v in level.iter() {
+                    if stop(v, d) {
+                        break 'levels;
+                    }
+                    for &(w, eid) in &self.adj[v] {
+                        if dist[w].is_infinite() {
+                            dist[w] = d + 1.0;
+                            pred[w] = Some((v, eid));
+                            touched.push(w);
+                            next.push(w);
+                        }
+                    }
+                }
+                std::mem::swap(level, next);
+                d += 1.0;
+            }
+        }
+    }
+}
+
+/// Up to this many odd nodes are paired exactly.
+const EXACT_PAIRING_MAX: usize = 20;
+
+/// How many of its nearest unpaired odd nodes each odd node's search looks for, past
+/// `EXACT_PAIRING_MAX`.
+const NEARBY: usize = 20;
+
+/// Minimum-cost perfect matching of `k` items (k even, at most `EXACT_PAIRING_MAX`) given a
+/// cost matrix, by a bitmask DP. Returns pairs of indices, sorted.
+fn exact_pairing(cost: &[Vec<f64>]) -> Vec<(usize, usize)> {
     let k = cost.len();
     if k == 0 {
         return Vec::new();
     }
-    if k <= 20 {
-        let full = (1usize << k) - 1;
-        let mut dp = vec![f64::INFINITY; 1 << k];
-        let mut choice = vec![(0usize, 0usize); 1 << k];
-        dp[0] = 0.0;
-        for mask in 0..=full {
-            if dp[mask].is_infinite() {
-                continue;
-            }
-            // lowest unpaired item is paired next
-            let Some(i) = (0..k).find(|&i| mask & (1 << i) == 0) else {
-                continue;
-            };
-            for j in (i + 1)..k {
-                if mask & (1 << j) == 0 {
-                    let nm = mask | (1 << i) | (1 << j);
-                    let c = dp[mask] + cost[i][j];
-                    if c < dp[nm] {
-                        dp[nm] = c;
-                        choice[nm] = (i, j);
-                    }
-                }
-            }
+    let full = (1usize << k) - 1;
+    let mut dp = vec![f64::INFINITY; 1 << k];
+    let mut choice = vec![(0usize, 0usize); 1 << k];
+    dp[0] = 0.0;
+    for mask in 0..=full {
+        if dp[mask].is_infinite() {
+            continue;
         }
-        let mut pairs = Vec::new();
-        let mut mask = full;
-        while mask != 0 {
-            let (i, j) = choice[mask];
-            pairs.push((i, j));
-            mask &= !((1 << i) | (1 << j));
-        }
-        pairs.sort_unstable();
-        return pairs;
-    }
-    // Greedy: cheapest available pair first
-    // Indices as u32 keep the k^2 / 2 candidates to 16 bytes each, and as no two are equal an
-    // unstable sort (which needs no buffer) gives the same order as a stable one
-    let mut cand: Vec<(f64, u32, u32)> = Vec::with_capacity(k * (k - 1) / 2);
-    for i in 0..k {
+        // lowest unpaired item is paired next
+        let Some(i) = (0..k).find(|&i| mask & (1 << i) == 0) else {
+            continue;
+        };
         for j in (i + 1)..k {
-            cand.push((cost[i][j], i as u32, j as u32));
-        }
-    }
-    cand.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then((a.1, a.2).cmp(&(b.1, b.2))));
-    let mut taken = vec![false; k];
-    let mut pairs: Vec<(usize, usize)> = Vec::new();
-    for (_, i, j) in cand {
-        let (i, j) = (i as usize, j as usize);
-        if !taken[i] && !taken[j] {
-            taken[i] = true;
-            taken[j] = true;
-            pairs.push((i, j));
-        }
-    }
-    // 2-opt: re-pair two pairs if that lowers the total
-    let mut improved = true;
-    while improved {
-        improved = false;
-        for a in 0..pairs.len() {
-            for b in (a + 1)..pairs.len() {
-                let (p, q) = pairs[a];
-                let (r, s) = pairs[b];
-                let now = cost[p][q] + cost[r][s];
-                let alt1 = cost[p][r] + cost[q][s];
-                let alt2 = cost[p][s] + cost[q][r];
-                if alt1 + 1e-12 < now && alt1 <= alt2 {
-                    pairs[a] = (p, r);
-                    pairs[b] = (q, s);
-                    improved = true;
-                } else if alt2 + 1e-12 < now {
-                    pairs[a] = (p, s);
-                    pairs[b] = (q, r);
-                    improved = true;
+            if mask & (1 << j) == 0 {
+                let nm = mask | (1 << i) | (1 << j);
+                let c = dp[mask] + cost[i][j];
+                if c < dp[nm] {
+                    dp[nm] = c;
+                    choice[nm] = (i, j);
                 }
             }
         }
     }
+    let mut pairs = Vec::new();
+    let mut mask = full;
+    while mask != 0 {
+        let (i, j) = choice[mask];
+        pairs.push((i, j));
+        mask &= !((1 << i) | (1 << j));
+    }
+    pairs.sort_unstable();
     pairs
 }
 
+/// A low-cost pairing of the odd nodes `odd` (more than `EXACT_PAIRING_MAX` of them) that
+/// never holds the cost of every pair. Each odd node searches only as far as its `NEARBY`
+/// nearest unpaired odd nodes; the pairs found are taken cheapest first while both ends are
+/// free, and the nodes left over search again, among themselves. Each round takes at least
+/// the cheapest pair it found, so the rounds come to an end. Two pairs are then re-paired
+/// whenever that lowers their total, among the pairs whose costs the searches found.
+/// Returns pairs of indices into `odd`, sorted.
+fn nearby_pairing(finder: &PathSearch, odd: &[usize], n: usize) -> Vec<(usize, usize)> {
+    use rayon::prelude::*;
+    const FREE: usize = usize::MAX;
+    let k = odd.len();
+    let mut index = vec![FREE; n];
+    for (i, &v) in odd.iter().enumerate() {
+        index[v] = i;
+    }
+    let mut partner = vec![FREE; k];
+    // Every pair cost found, and the pairs found for each odd node
+    let mut known: FxHashMap<(u32, u32), f64> = FxHashMap::default();
+    let mut found_for: Vec<Vec<u32>> = vec![Vec::new(); k];
+    let mut open: Vec<usize> = (0..k).collect();
+    while !open.is_empty() {
+        let wanted: Vec<bool> = (0..n)
+            .map(|v| index[v] != FREE && partner[index[v]] == FREE)
+            .collect();
+        let found: Vec<Vec<(f64, u32, u32)>> = open
+            .par_iter()
+            .map_init(
+                || Scratch::new(n),
+                |scr, &i| {
+                    let mut near = Vec::with_capacity(NEARBY);
+                    finder.run(scr, odd[i], |v, d| {
+                        if wanted[v] && v != odd[i] {
+                            let j = index[v];
+                            near.push((d, i.min(j) as u32, i.max(j) as u32));
+                        }
+                        near.len() >= NEARBY
+                    });
+                    near
+                },
+            )
+            .collect();
+        let mut cand: Vec<(f64, u32, u32)> = found.into_iter().flatten().collect();
+        cand.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then((a.1, a.2).cmp(&(b.1, b.2))));
+        for (d, i, j) in cand {
+            if let std::collections::hash_map::Entry::Vacant(slot) = known.entry((i, j)) {
+                slot.insert(d);
+                found_for[i as usize].push(j);
+                found_for[j as usize].push(i);
+            }
+            let (i, j) = (i as usize, j as usize);
+            if partner[i] == FREE && partner[j] == FREE {
+                partner[i] = j;
+                partner[j] = i;
+            }
+        }
+        open.retain(|&i| partner[i] == FREE);
+    }
+    let cost = |a: usize, b: usize| {
+        known
+            .get(&(a.min(b) as u32, a.max(b) as u32))
+            .copied()
+            .unwrap_or(f64::INFINITY)
+    };
+    // 2-opt: p's pair (p, q) and the pair (r, s) of a node r that p found
+    let mut improved = true;
+    while improved {
+        improved = false;
+        for p in 0..k {
+            for &r in &found_for[p] {
+                let (q, r) = (partner[p], r as usize);
+                if r == q {
+                    continue;
+                }
+                let s = partner[r];
+                let now = cost(p, q) + cost(r, s);
+                let alt1 = cost(p, r) + cost(q, s);
+                let alt2 = cost(p, s) + cost(q, r);
+                if alt1 + 1e-12 < now && alt1 <= alt2 {
+                    (partner[p], partner[r], partner[q], partner[s]) = (r, p, s, q);
+                    improved = true;
+                } else if alt2 + 1e-12 < now {
+                    (partner[p], partner[s], partner[q], partner[r]) = (s, p, r, q);
+                    improved = true;
+                }
+            }
+        }
+    }
+    (0..k)
+        .filter(|&i| i < partner[i])
+        .map(|i| (i, partner[i]))
+        .collect()
+}
+
 /// Eulerize an undirected graph: duplicate the fewest (or lightest) edges so that every node has
-/// even degree, pairing odd-degree nodes by a minimum-cost matching of their shortest-path
-/// distances and duplicating each pair's shortest path (the Chinese postman construction).
+/// even degree, pairing odd-degree nodes by a low-cost matching of their shortest-path
+/// distances (exact up to `EXACT_PAIRING_MAX` odd nodes, `nearby_pairing` beyond) and
+/// duplicating each pair's shortest path (the Chinese postman construction).
 ///
 /// Returns a new graph with the same nodes (IDs kept) and edges, plus the duplicates, which get
 /// the original edge's weight and a copy of its attributes with `eulerize_added = True`. Uses
@@ -553,7 +709,6 @@ fn min_cost_pairing(cost: &[Vec<f64>]) -> Vec<(usize, usize)> {
 pub fn eulerize(py: Python, graph: &Graph, weighted: bool) -> PyResult<(Graph, Vec<u64>)> {
     use crate::graph::{Edge, Node};
     use rayon::prelude::*;
-    use std::collections::BinaryHeap;
     if graph.is_directed() {
         return Err(pyo3::exceptions::PyValueError::new_err(
             "eulerize() requires an undirected graph",
@@ -600,79 +755,44 @@ pub fn eulerize(py: Python, graph: &Graph, weighted: bool) -> PyResult<(Graph, V
         .iter()
         .map(|a| a.iter().map(|(_, eid)| weight_of[eid]).collect())
         .collect();
-
-    // Shortest paths from `s` (Dijkstra; ties keep the first predecessor found), stopping once
-    // `target` is settled if there is one. Without weights every edge counts 1, and a search
-    // level by level, taking each level's nodes from the largest index down, visits the nodes
-    // in the order the heap would, so it finds the same predecessors.
-    let search = |s: usize, target: Option<usize>| {
-        let mut dist = vec![f64::INFINITY; n];
-        let mut pred: Vec<Option<(usize, u64)>> = vec![None; n];
-        dist[s] = 0.0;
-        if weighted {
-            let mut heap = BinaryHeap::new();
-            heap.push((std::cmp::Reverse(OrdF(0.0)), s));
-            while let Some((std::cmp::Reverse(OrdF(d)), v)) = heap.pop() {
-                if d > dist[v] {
-                    continue;
-                }
-                if Some(v) == target {
-                    break;
-                }
-                for (&(w, eid), &c) in ea.adj[v].iter().zip(&weights[v]) {
-                    let nd = d + c;
-                    if nd < dist[w] {
-                        dist[w] = nd;
-                        pred[w] = Some((v, eid));
-                        heap.push((std::cmp::Reverse(OrdF(nd)), w));
-                    }
-                }
-            }
-        } else {
-            let (mut level, mut next) = (vec![s], Vec::new());
-            let mut d = 0.0;
-            'levels: while !level.is_empty() {
-                level.sort_unstable_by(|a, b| b.cmp(a));
-                for &v in &level {
-                    if Some(v) == target {
-                        break 'levels;
-                    }
-                    for &(w, eid) in &ea.adj[v] {
-                        if dist[w].is_infinite() {
-                            dist[w] = d + 1.0;
-                            pred[w] = Some((v, eid));
-                            next.push(w);
-                        }
-                    }
-                }
-                std::mem::swap(&mut level, &mut next);
-                next.clear();
-                d += 1.0;
-            }
-        }
-        (dist, pred)
+    let finder = PathSearch {
+        adj: &ea.adj,
+        weights: &weights,
+        weighted,
     };
-    // The distances between odd nodes, searching from each in parallel; the paths are found
-    // again for just the pairs chosen, rather than kept for every odd node
-    let cost: Vec<Vec<f64>> = odd
-        .par_iter()
-        .map(|&s| {
-            let (dist, _) = search(s, None);
-            odd.iter().map(|&t| dist[t]).collect()
-        })
-        .collect();
-    let paths: Vec<Vec<u64>> = min_cost_pairing(&cost)
+    let pairs = if odd.len() <= EXACT_PAIRING_MAX {
+        // The distances between odd nodes, searching from each in parallel
+        let cost: Vec<Vec<f64>> = odd
+            .par_iter()
+            .map_init(
+                || Scratch::new(n),
+                |scr, &s| {
+                    finder.run(scr, s, |_, _| false);
+                    odd.iter().map(|&t| scr.dist[t]).collect()
+                },
+            )
+            .collect();
+        exact_pairing(&cost)
+    } else {
+        nearby_pairing(&finder, &odd, n)
+    };
+    // The paths are found again for just the pairs chosen, rather than kept for every odd node
+    let paths: Vec<Vec<u64>> = pairs
         .into_par_iter()
-        .map(|(a, b)| {
-            let (_, pred) = search(odd[a], Some(odd[b]));
-            let mut path = Vec::new();
-            let mut v = odd[b];
-            while let Some((p, eid)) = pred[v] {
-                path.push(eid);
-                v = p;
-            }
-            path
-        })
+        .map_init(
+            || Scratch::new(n),
+            |scr, (a, b)| {
+                let target = odd[b];
+                finder.run(scr, odd[a], |v, _| v == target);
+                let mut path = Vec::new();
+                let mut v = target;
+                while let Some((p, eid)) = scr.pred[v] {
+                    path.push(eid);
+                    v = p;
+                }
+                path
+            },
+        )
         .collect();
     let duplicates: Vec<u64> = paths.into_iter().flatten().collect();
 
