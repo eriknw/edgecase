@@ -798,12 +798,12 @@ mod tests {
 /// Algorithm:
 /// 1. Balance graph for Metropolis-Hastings random walk (add self-loops)
 /// 2. Create transition probability matrix P
-/// 3. For each node i, compute M[:, i] by solving: (I - Q_i) * M[:, i] = 1
-///    where Q_i is P with column i zeroed
+/// 3. The column sums of the mean first-passage matrix M, which the paper finds by solving
+///    (I - Q_i) * M[:, i] = 1 for each node i, equal n^2 Z_ii for the fundamental matrix
+///    Z = (I - P + J/n)^-1, read off one Cholesky factorization
 /// 4. Centrality = sqrt(2 * sum(M[:, i]) - n * (n + 1))
 ///
-/// Complexity: O(n^3) due to solving n linear systems of size n
-/// This makes it viable only for small to medium graphs (< 1000 nodes)
+/// Complexity: O(n^3) time and O(n^2) space, viable up to a few thousand nodes
 ///
 /// Note: Currently only supports unweighted graphs
 ///
@@ -817,7 +817,8 @@ mod tests {
 #[pyfunction]
 #[pyo3(signature = (graph))]
 pub fn second_order_centrality(graph: &Graph) -> PyResult<FxHashMap<u64, f64>> {
-    use nalgebra::{DMatrix, DVector};
+    use nalgebra::DMatrix;
+    use rayon::prelude::*;
 
     // Check if graph is directed
     if graph.is_directed() {
@@ -833,128 +834,100 @@ pub fn second_order_centrality(graph: &Graph) -> PyResult<FxHashMap<u64, f64>> {
         return Err(pyo3::exceptions::PyValueError::new_err("Empty graph"));
     }
 
-    // Check connectivity - use BFS from first node
-    {
-        let mut visited = vec![false; n];
-        let mut queue = std::collections::VecDeque::new();
-        queue.push_back(0);
-        visited[0] = true;
-        let mut count = 1;
-
-        while let Some(idx) = queue.pop_front() {
-            let node_id = node_ids[idx];
-            if let Ok(neighbors) = graph.neighbors(node_id) {
-                for neighbor_id in neighbors {
-                    if let Some(neighbor_idx) = node_ids.iter().position(|&id| id == neighbor_id) {
-                        if !visited[neighbor_idx] {
-                            visited[neighbor_idx] = true;
-                            queue.push_back(neighbor_idx);
-                            count += 1;
-                        }
-                    }
-                }
-            }
-        }
-
-        if count != n {
-            return Err(pyo3::exceptions::PyValueError::new_err(
-                "Graph is not connected",
-            ));
-        }
-    }
-
     // Create node_id to index mapping
     let node_to_idx: FxHashMap<u64, usize> = node_ids
         .iter()
         .enumerate()
         .map(|(idx, &node_id)| (node_id, idx))
         .collect();
+    let adjacency: Vec<Vec<usize>> = node_ids
+        .iter()
+        .map(|&id| {
+            graph
+                .neighbors(id)
+                .map(|nbrs| {
+                    nbrs.iter()
+                        .filter_map(|nb| node_to_idx.get(nb).copied())
+                        .collect()
+                })
+                .unwrap_or_default()
+        })
+        .collect();
 
-    // Build degree vector (unweighted)
-    let mut in_degree = vec![0; n];
-    for i in 0..n {
-        let node_id = node_ids[i];
-        if let Ok(neighbors) = graph.neighbors(node_id) {
-            in_degree[i] = neighbors.len();
-        }
-    }
-
-    let d_max = *in_degree.iter().max().unwrap_or(&0);
-
-    // Build transition probability matrix P
-    // Balance graph by adding self-loops to achieve equal in-degree
-    let mut p_matrix = DMatrix::<f64>::zeros(n, n);
-
-    for i in 0..n {
-        let node_id = node_ids[i];
-        let self_loop_weight = d_max - in_degree[i];
-
-        // Add self-loop if needed
-        if self_loop_weight > 0 {
-            p_matrix[(i, i)] = self_loop_weight as f64;
-        }
-
-        // Add edges to neighbors (weight 1.0 each)
-        if let Ok(neighbors) = graph.neighbors(node_id) {
-            for neighbor_id in neighbors {
-                if let Some(&j) = node_to_idx.get(&neighbor_id) {
-                    p_matrix[(i, j)] += 1.0;
-                }
-            }
-        }
-
-        // Normalize row to get transition probabilities
-        let row_sum = p_matrix.row(i).sum();
-        if row_sum > 0.0 {
-            for j in 0..n {
-                p_matrix[(i, j)] /= row_sum;
+    // Check connectivity - use BFS from first node
+    let mut visited = vec![false; n];
+    let mut queue = std::collections::VecDeque::from([0]);
+    visited[0] = true;
+    let mut count = 1;
+    while let Some(idx) = queue.pop_front() {
+        for &j in &adjacency[idx] {
+            if !visited[j] {
+                visited[j] = true;
+                queue.push_back(j);
+                count += 1;
             }
         }
     }
-
-    // Compute M matrix: M[:, i] = solve((I - Q_i), ones)
-    // where Q_i is P with column i zeroed
-    let identity = DMatrix::<f64>::identity(n, n);
-    let ones = DVector::<f64>::from_element(n, 1.0);
-    let mut m_matrix = DMatrix::<f64>::zeros(n, n);
-
-    for i in 0..n {
-        // Create Q_i: P with column i zeroed
-        let mut q_i = p_matrix.clone();
-        for j in 0..n {
-            q_i[(j, i)] = 0.0;
-        }
-
-        // Solve (I - Q_i) * m_col = ones
-        let system = &identity - &q_i;
-
-        // Use LU decomposition to solve the system
-        match system.lu().solve(&ones) {
-            Some(m_col) => {
-                for j in 0..n {
-                    m_matrix[(j, i)] = m_col[j];
-                }
-            }
-            None => {
-                return Err(pyo3::exceptions::PyValueError::new_err(
-                    "Failed to solve linear system (matrix may be singular)",
-                ));
-            }
-        }
+    if count != n {
+        return Err(pyo3::exceptions::PyValueError::new_err(
+            "Graph is not connected",
+        ));
+    }
+    if n == 1 {
+        return Ok(FxHashMap::from_iter([(node_ids[0], 0.0)]));
     }
 
-    // Compute second order centrality: sqrt(2 * sum(M[:, i]) - n * (n + 1))
-    let mut result = FxHashMap::default();
+    // Balance the walk with self-loops so every node has degree d_max: P = A' / d_max is then
+    // symmetric, its stationary distribution is uniform, and the column sums of the mean
+    // first-passage matrix M (with mean return times n on the diagonal) reduce to n^2 Z_ii,
+    // where Z = (I - P + J/n)^-1 is the fundamental matrix. Z is symmetric positive definite,
+    // so one Cholesky factorization replaces the n linear solves of the original method.
+    let d_max = adjacency.iter().map(Vec::len).max().unwrap_or(0) as f64;
     let n_f64 = n as f64;
-
-    for (i, &node_id) in node_ids.iter().enumerate().take(n) {
-        let m_sum: f64 = m_matrix.column(i).iter().sum();
-        let centrality = (2.0 * m_sum - n_f64 * (n_f64 + 1.0)).sqrt();
-
-        result.insert(node_id, centrality);
+    let mut k = DMatrix::<f64>::from_element(n, n, 1.0 / n_f64);
+    for (i, nbrs) in adjacency.iter().enumerate() {
+        k[(i, i)] += nbrs.len() as f64 / d_max;
+        for &j in nbrs {
+            k[(i, j)] -= 1.0 / d_max;
+        }
     }
+    let Some(chol) = k.cholesky() else {
+        return Err(pyo3::exceptions::PyValueError::new_err(
+            "Failed to solve linear system (matrix may be singular)",
+        ));
+    };
+    let l = chol.l_dirty().as_slice(); // column-major
 
-    Ok(result)
+    // Z_ii = |L^-1 e_i|^2, by forward substitution down the columns of L
+    let z_diag: Vec<f64> = (0..n)
+        .into_par_iter()
+        .map_init(
+            || vec![0.0; n],
+            |x, i| {
+                x[i..].fill(0.0);
+                x[i] = 1.0;
+                let mut norm = 0.0;
+                for c in i..n {
+                    let col = &l[c * n..(c + 1) * n];
+                    let xc = x[c] / col[c];
+                    norm += xc * xc;
+                    if xc != 0.0 {
+                        for (xr, &lr) in x[c + 1..].iter_mut().zip(&col[c + 1..]) {
+                            *xr -= xc * lr;
+                        }
+                    }
+                }
+                norm
+            },
+        )
+        .collect();
+
+    // Second order centrality: sqrt(2 * sum(M[:, i]) - n * (n + 1))
+    Ok(node_ids
+        .iter()
+        .zip(&z_diag)
+        .map(|(&id, &z)| (id, (2.0 * n_f64 * n_f64 * z - n_f64 * (n_f64 + 1.0)).sqrt()))
+        .collect())
 }
 
 /// Compute average neighbor degree for each node.
