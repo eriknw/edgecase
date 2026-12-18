@@ -110,27 +110,48 @@ class TestSimRankStarSimilarity:
             )
             assert result[p1][p2] == pytest.approx(expected, abs=1e-9)
 
-    def test_closed_form_matches_iterative_on_directed_graphs(self):
-        """Non-symmetric Q gives complex Schur blocks; both solvers must still agree."""
-        import random
-
+    @pytest.mark.parametrize("directed", [True, False])
+    def test_closed_form_matches_iterative(self, directed):
+        """Directed graphs, sparse ones near a DAG among them, and undirected ones with
+        isolated nodes and self-loops"""
         rng = random.Random(2)
-        for _ in range(30):
-            n = rng.randint(3, 8)
-            g = ec.Graph(directed=True)
+        for _ in range(40):
+            n = rng.randint(3, 30)
+            p = rng.choice([0.05, 0.1, 0.35])
+            g = ec.Graph(directed=directed)
             for i in range(n):
                 g.add_node(label=str(i))
             for u in range(n):
                 for v in range(n):
-                    if u != v and rng.random() < 0.35:
+                    if (u != v or rng.random() < 0.1) and rng.random() < p:
                         g.add_edge(str(u), str(v))
-            closed = g.simrank_star_similarity(return_dict=True)
+            closed = g.simrank_star_similarity(return_dict=True, importance_factor=0.9)
             iterative = g.simrank_star_similarity(
-                return_dict=True, method="iterative", max_iter=2000, tol=1e-13
+                return_dict=True,
+                importance_factor=0.9,
+                method="iterative",
+                max_iter=5000,
+                tol=1e-14,
             )
             for a, row in iterative.items():
                 for b, value in row.items():
                     assert closed[a].get(b, 0.0) == pytest.approx(value, abs=1e-9)
+
+    def test_dag_with_a_defective_walk(self):
+        # Q is nilpotent here, so I - C*Q has the single eigenvalue 1 (the real Schur form of
+        # Bartels-Stewart never converged on this graph)
+        edges = [(5, 13), (1, 12), (16, 9), (21, 15), (23, 20), (8, 18), (1, 22), (20, 5),
+                 (15, 12), (6, 11), (7, 2), (19, 7), (3, 17), (22, 11), (22, 13), (3, 1),
+                 (2, 22), (17, 8), (3, 14), (15, 4), (22, 14), (5, 18)]  # fmt: skip
+        g = ec.Graph(directed=True).add_nodes([str(i) for i in range(1, 26)])
+        g.add_edges([(str(u), str(v)) for u, v in edges])
+        closed = g.simrank_star_similarity(return_dict=True)
+        iterative = g.simrank_star_similarity(
+            return_dict=True, method="iterative", max_iter=2000, tol=1e-14
+        )
+        for a, row in iterative.items():
+            for b, value in row.items():
+                assert closed[a].get(b, 0.0) == pytest.approx(value, abs=1e-12)
 
     def test_default_storage_works_with_node_df(self, simple_directed):
         """return_dict=False stores records that get_node_df() can turn into a column."""
