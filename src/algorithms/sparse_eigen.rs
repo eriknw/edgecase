@@ -2,8 +2,8 @@
 //!
 //! Dense eigendecomposition costs O(n³) time and O(n²) memory even when only a
 //! handful of eigenvalues are wanted. This module computes the `k` largest or
-//! smallest eigenpairs of a symmetric CSR matrix with Chebyshev-filtered subspace
-//! iteration (Zhou & Saad, 2007):
+//! smallest eigenpairs of a symmetric CSR matrix, or of a CSR matrix plus a dense
+//! rank-one term, with Chebyshev-filtered subspace iteration (Zhou & Saad, 2007):
 //!
 //! 1. Keep an orthonormal block `X` of `k + guard` vectors.
 //! 2. Rayleigh-Ritz: diagonalize `Xᵀ A X` and rotate `X` onto the Ritz vectors.
@@ -11,7 +11,7 @@
 //! 4. Otherwise apply a Chebyshev polynomial of `A` that damps the unwanted interval
 //!    `[cut, upper]` and amplifies the wanted end, then re-orthonormalize. `cut` sits
 //!    between the largest Ritz value and the lowest eigenvalue the residuals see;
-//!    `upper` is a Lanczos estimate capped by the Gershgorin bound. The polynomial
+//!    `upper` is a Lanczos estimate capped by a Gershgorin bound. The polynomial
 //!    degree grows as iterations accumulate, so hard problems get stronger filters.
 //!
 //! Being a block method, it resolves repeated eigenvalues (up to the block size),
@@ -62,11 +62,6 @@ impl CsrMatrix {
             indices,
             values,
         }
-    }
-
-    /// Matrix dimension
-    pub fn n(&self) -> usize {
-        self.n
     }
 
     /// Iterate over `(col, value)` entries of row `i`
@@ -120,28 +115,109 @@ impl CsrMatrix {
         }
         (lower, upper)
     }
+}
 
-    /// `y = sign · A x` for a single vector
-    fn mul_vec(&self, sign: f64, x: &[f64], y: &mut [f64]) {
+/// A symmetric matrix as the solver sees it: mostly through products with vectors
+pub trait SymmetricOperator: Sync {
+    /// Matrix dimension
+    fn n(&self) -> usize;
+    /// Stored entries, for cost estimates
+    fn nnz(&self) -> usize;
+    /// `y = A x`
+    fn apply(&self, x: &[f64], y: &mut [f64]);
+    /// An interval containing every eigenvalue
+    fn spectrum_bounds(&self) -> (f64, f64);
+    /// Expand to a dense matrix
+    fn to_dense(&self) -> DMatrix<f64>;
+}
+
+impl SymmetricOperator for CsrMatrix {
+    fn n(&self) -> usize {
+        self.n
+    }
+
+    fn nnz(&self) -> usize {
+        self.values.len()
+    }
+
+    fn apply(&self, x: &[f64], y: &mut [f64]) {
         for (i, yi) in y.iter_mut().enumerate() {
             let mut acc = 0.0;
             for k in self.indptr[i]..self.indptr[i + 1] {
                 acc += self.values[k] * x[self.indices[k]];
             }
-            *yi = sign * acc;
+            *yi = acc;
         }
     }
 
-    /// `Y = sign · A X` for a block of column vectors
-    fn mul_block(&self, sign: f64, x: &DMatrix<f64>) -> DMatrix<f64> {
-        let n = self.n;
-        let mut y = DMatrix::<f64>::zeros(n, x.ncols());
-        y.as_mut_slice()
-            .par_chunks_mut(n)
-            .zip(x.as_slice().par_chunks(n))
-            .for_each(|(yc, xc)| self.mul_vec(sign, xc, yc));
-        y
+    fn spectrum_bounds(&self) -> (f64, f64) {
+        self.gershgorin_bounds()
     }
+
+    fn to_dense(&self) -> DMatrix<f64> {
+        CsrMatrix::to_dense(self)
+    }
+}
+
+/// `base + scale · u uᵀ`, a sparse matrix plus a dense rank-one term (such as the
+/// modularity matrix `A - k kᵀ / 2m`), applied without forming the dense matrix
+#[derive(Debug, Clone)]
+pub struct RankOneUpdate {
+    pub base: CsrMatrix,
+    pub u: Vec<f64>,
+    pub scale: f64,
+}
+
+impl SymmetricOperator for RankOneUpdate {
+    fn n(&self) -> usize {
+        self.base.n
+    }
+
+    fn nnz(&self) -> usize {
+        self.base.nnz() + 2 * self.base.n
+    }
+
+    fn apply(&self, x: &[f64], y: &mut [f64]) {
+        self.base.apply(x, y);
+        let coeff = self.scale * self.u.iter().zip(x).map(|(u, x)| u * x).sum::<f64>();
+        y.iter_mut().zip(&self.u).for_each(|(y, u)| *y += coeff * u);
+    }
+
+    fn spectrum_bounds(&self) -> (f64, f64) {
+        // Weyl: the rank-one term moves each eigenvalue by between 0 and scale · ‖u‖²
+        let (lower, upper) = self.base.gershgorin_bounds();
+        let shift = self.scale * self.u.iter().map(|u| u * u).sum::<f64>();
+        (lower + shift.min(0.0), upper + shift.max(0.0))
+    }
+
+    fn to_dense(&self) -> DMatrix<f64> {
+        let mut dense = self.base.to_dense();
+        for (j, &uj) in self.u.iter().enumerate() {
+            for (i, &ui) in self.u.iter().enumerate() {
+                dense[(i, j)] += self.scale * ui * uj;
+            }
+        }
+        dense
+    }
+}
+
+/// `y = sign · A x` for a single vector
+fn mul_vec<A: SymmetricOperator>(a: &A, sign: f64, x: &[f64], y: &mut [f64]) {
+    a.apply(x, y);
+    if sign != 1.0 {
+        y.iter_mut().for_each(|v| *v *= sign);
+    }
+}
+
+/// `Y = sign · A X` for a block of column vectors
+fn mul_block<A: SymmetricOperator>(a: &A, sign: f64, x: &DMatrix<f64>) -> DMatrix<f64> {
+    let n = a.n();
+    let mut y = DMatrix::<f64>::zeros(n, x.ncols());
+    y.as_mut_slice()
+        .par_chunks_mut(n)
+        .zip(x.as_slice().par_chunks(n))
+        .for_each(|(yc, xc)| mul_vec(a, sign, xc, yc));
+    y
 }
 
 /// Which end of the spectrum to compute
@@ -188,10 +264,10 @@ impl Default for SubspaceOptions {
 ///
 /// Used when a dense fallback is available: a stalled sparse solve should give up
 /// after spending roughly what the dense eigendecomposition would cost.
-pub fn iteration_budget(a: &CsrMatrix, k: usize, options: &SubspaceOptions) -> usize {
+pub fn iteration_budget<A: SymmetricOperator>(a: &A, k: usize, options: &SubspaceOptions) -> usize {
     let n = a.n() as f64;
     let b = block_size(k, options) as f64;
-    let nnz = a.values.len().max(a.n()) as f64;
+    let nnz = a.nnz().max(a.n()) as f64;
     let dense_flops = 10.0 * n * n * n;
     let per_iter_flops = (options.max_degree as f64 + 2.0) * 2.0 * nnz * b + 4.0 * n * b * b;
     ((dense_flops / per_iter_flops) as usize).clamp(50, options.max_iter)
@@ -208,8 +284,8 @@ pub fn block_size(k: usize, options: &SubspaceOptions) -> usize {
 /// ascending for `Smallest`), with unit eigenvectors. Returns `None` if the
 /// iteration does not converge within `options.max_iter`. Callers should use a
 /// dense solver when `block_size(k)` is not much smaller than `n`.
-pub fn symmetric_extremal_eigenpairs(
-    a: &CsrMatrix,
+pub fn symmetric_extremal_eigenpairs<A: SymmetricOperator>(
+    a: &A,
     k: usize,
     which: Extremal,
     options: &SubspaceOptions,
@@ -227,7 +303,7 @@ pub fn symmetric_extremal_eigenpairs(
     } else {
         1.0
     };
-    let (g_lower, g_upper) = a.gershgorin_bounds();
+    let (g_lower, g_upper) = a.spectrum_bounds();
     let (lower, g_upper) = if sign > 0.0 {
         (g_lower, g_upper)
     } else {
@@ -246,7 +322,7 @@ pub fn symmetric_extremal_eigenpairs(
 
     for iter in 0..options.max_iter {
         // Rayleigh-Ritz on span(X)
-        let bx = a.mul_block(sign, &x);
+        let bx = mul_block(a, sign, &x);
         let h = x.transpose() * &bx;
         let h = (&h + h.transpose()) * 0.5;
         let eig = crate::algorithms::eigen::symmetric_eigen(h);
@@ -292,7 +368,7 @@ pub fn symmetric_extremal_eigenpairs(
             chebyshev_filter(a, sign, &x, degree, lower, cut, upper)
         } else {
             // Ritz values already reach the top of the spectrum: shifted power step
-            x.clone() * upper - a.mul_block(sign, &x)
+            x.clone() * upper - mul_block(a, sign, &x)
         };
         x = orthonormalize(y);
     }
@@ -304,8 +380,8 @@ pub fn symmetric_extremal_eigenpairs(
 ///
 /// Uses the scaled three-term recurrence so values stay O(1) near `lower`, a lower
 /// bound of B's spectrum.
-fn chebyshev_filter(
-    a: &CsrMatrix,
+fn chebyshev_filter<A: SymmetricOperator>(
+    a: &A,
     sign: f64,
     x: &DMatrix<f64>,
     degree: usize,
@@ -319,10 +395,10 @@ fn chebyshev_filter(
     let tau = 2.0 / sigma;
 
     let mut prev = x.clone();
-    let mut cur = (a.mul_block(sign, x) - x * c) * (sigma / e);
+    let mut cur = (mul_block(a, sign, x) - x * c) * (sigma / e);
     for _ in 1..degree {
         let sigma_next = 1.0 / (tau - sigma);
-        let next = (a.mul_block(sign, &cur) - &cur * c) * (2.0 * sigma_next / e)
+        let next = (mul_block(a, sign, &cur) - &cur * c) * (2.0 * sigma_next / e)
             - &prev * (sigma * sigma_next);
         prev = cur;
         cur = next;
@@ -337,7 +413,11 @@ fn chebyshev_filter(
 /// of the significant residual vectors estimates the smallest eigenvalue among the
 /// contaminating components. Negligible residuals are dropped first: orthonormalizing
 /// them would inject rounding noise that carries components of every eigenvalue.
-fn residual_spectrum_min(a: &CsrMatrix, sign: f64, residuals: &DMatrix<f64>) -> Option<f64> {
+fn residual_spectrum_min<A: SymmetricOperator>(
+    a: &A,
+    sign: f64,
+    residuals: &DMatrix<f64>,
+) -> Option<f64> {
     let norms: Vec<f64> = residuals.column_iter().map(|c| c.norm()).collect();
     let largest = norms.iter().copied().fold(0.0, f64::max);
     let keep: Vec<usize> = (0..norms.len())
@@ -351,7 +431,7 @@ fn residual_spectrum_min(a: &CsrMatrix, sign: f64, residuals: &DMatrix<f64>) -> 
         residuals[(i, keep[j])]
     });
     let q = orthonormalize(r);
-    let h = q.transpose() * a.mul_block(sign, &q);
+    let h = q.transpose() * mul_block(a, sign, &q);
     let h = (&h + h.transpose()) * 0.5;
     SymmetricEigen::new(h)
         .eigenvalues
@@ -365,7 +445,7 @@ fn residual_spectrum_min(a: &CsrMatrix, sign: f64, residuals: &DMatrix<f64>) -> 
 /// Returns `θ_max + |β_m|`, the largest Ritz value plus the norm of the final
 /// Lanczos residual (Zhou & Li, 2011). Uses full reorthogonalization; a breakdown
 /// (invariant subspace) ends the run early.
-fn lanczos_upper_bound(a: &CsrMatrix, sign: f64, start: &[f64], steps: usize) -> f64 {
+fn lanczos_upper_bound<A: SymmetricOperator>(a: &A, sign: f64, start: &[f64], steps: usize) -> f64 {
     let n = a.n();
     let steps = steps.min(n).max(1);
 
@@ -376,7 +456,7 @@ fn lanczos_upper_bound(a: &CsrMatrix, sign: f64, start: &[f64], steps: usize) ->
     let mut w = vec![0.0; n];
 
     for j in 0..steps {
-        a.mul_vec(sign, &basis[j], &mut w);
+        mul_vec(a, sign, &basis[j], &mut w);
         let alpha: f64 = w.iter().zip(&basis[j]).map(|(x, y)| x * y).sum();
         alphas.push(alpha);
         for q in &basis {
@@ -633,6 +713,44 @@ mod tests {
         let small = symmetric_extremal_eigenpairs(&a, 2, Extremal::Smallest, &opts).unwrap();
         assert!(small.iter().all(|(v, _)| v.abs() < 1e-9));
         check_pairs(&a, &small, 1e-8);
+    }
+
+    #[test]
+    fn test_rank_one_update_matches_dense_solver() {
+        // A path's modularity matrix A - k kᵀ / 2m: the rank-one term makes it dense
+        let n = 500;
+        let mut t = Vec::new();
+        for i in 0..n - 1 {
+            t.push((i, i + 1, 1.0));
+            t.push((i + 1, i, 1.0));
+        }
+        let base = CsrMatrix::from_triplets(n, t);
+        let u = base.row_sums();
+        let b = RankOneUpdate {
+            base,
+            u,
+            scale: -1.0 / (2.0 * (n - 1) as f64),
+        };
+        let (lower, upper) = b.spectrum_bounds();
+        let mut dense: Vec<f64> = SymmetricEigen::new(b.to_dense())
+            .eigenvalues
+            .iter()
+            .copied()
+            .collect();
+        dense.sort_by(|x, y| x.total_cmp(y));
+        assert!(lower <= dense[0] && dense[n - 1] <= upper);
+
+        let large =
+            symmetric_extremal_eigenpairs(&b, 3, Extremal::Largest, &SubspaceOptions::default())
+                .unwrap();
+        for (i, (lambda, _)) in large.iter().enumerate() {
+            assert!((lambda - dense[n - 1 - i]).abs() < 1e-9);
+        }
+        let dense_matrix = b.to_dense();
+        for (lambda, vec) in &large {
+            let x = nalgebra::DVector::from_column_slice(vec);
+            assert!((&dense_matrix * &x - &x * *lambda).norm() < 1e-8);
+        }
     }
 
     #[test]
