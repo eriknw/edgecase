@@ -85845,7 +85845,10 @@ class Graph:
         Path lengths count hops, or total edge weight on a weighted graph
         (`Graph(weighted=True)`), unless `weighted=` says otherwise; with weights, the added
         edges have the smallest total weight. The pairing is exact for up to 20 odd-degree
-        nodes and a close approximation (greedy pairing improved by local swaps) beyond that.
+        nodes. Beyond that it is a close approximation: each odd node is paired among the
+        nearest other odd nodes, cheapest pairs first, and then pairs are swapped wherever that
+        lowers the total. Memory then grows with the size of the graph rather than with the
+        square of the number of odd nodes.
 
         The result is a new graph with the same nodes (IDs, labels and attributes kept) and
         edges, plus the duplicates. Each duplicate copies its original edge's weight and
