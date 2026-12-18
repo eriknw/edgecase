@@ -148,7 +148,7 @@ pairs
 ```
 
 Three of the six pairs are one entity each: the firm of Scrooge and Marley, the last of the
-spirits, and 'Change, the Royal Exchange, each written with and without a word or an apostrophe.
+spirits, and ’Change, the Royal Exchange, each written with and without a word or an apostrophe.
 The other three are not: Mr. and Mrs. Fezziwig, Scrooge's past and Fred's Christmas party, and one
 spirit and the three. Names that look nothing alike can name one entity too, which takes a reader,
 or embeddings (see [below](#finding-the-nodes-a-question-is-about)), to see.
