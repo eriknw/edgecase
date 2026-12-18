@@ -1572,6 +1572,36 @@ class Graph:
         edge = self.get_edge(edge_id)
         return (self._node_label(edge.source), self._node_label(edge.target))
 
+    def _node_labels(self, node_ids) -> list[str]:
+        """`_node_label()` of each node, in one call to the core."""
+        node_ids = list(node_ids)
+        try:
+            labels = self._graph.labels_or_ids(node_ids)
+        except (TypeError, OverflowError):
+            labels = None
+        if labels is None:  # an ID that isn't a node's: raise as `_node_label()` does
+            return [self._node_label(n) for n in node_ids]
+        return labels
+
+    def _edges_ends(self, edge_ids) -> list[tuple[str, str]]:
+        """`_edge_ends()` of each edge, in one call to the core."""
+        edge_ids = list(edge_ids)
+        try:
+            ends = self._graph.edge_end_labels_or_ids(edge_ids)
+        except (TypeError, OverflowError):
+            ends = None
+        if ends is None:  # an ID that isn't an edge's: raise as `_edge_ends()` does
+            return [self._edge_ends(e) for e in edge_ids]
+        return ends
+
+    def _resolve_node_ids(self, nodes) -> list[int]:
+        """`_resolve_node_id()` of each node (never creating one), in one call to the core."""
+        nodes = list(nodes)
+        ids = self._graph.resolve_node_ids(nodes)
+        if ids is None:  # raise the error `_resolve_node_id()` gives for the first bad node
+            return [self._resolve_node_id(n) for n in nodes]
+        return ids
+
     def _path_delta(self, paths: list[list[int]], **kw) -> StepDelta:
         """A StepDelta highlighting every node and edge on the given ID paths."""
         # dicts as ordered sets: each node and edge once, in order of first appearance
@@ -3835,7 +3865,7 @@ class Graph:
                 delta=StepDelta(
                     nodes_added=list(new_nodes),
                     edges_added=[(label(s), label(t)) for s, t, _ in added.values()],
-                    edges_mutated=[self._edge_ends(edge_id) for edge_id in merged],
+                    edges_mutated=self._edges_ends(merged),
                     attrs_changed=changed,
                 ),
                 narration=_upsert_narration("edge", len(added), len(merged)),
@@ -4260,9 +4290,9 @@ class Graph:
         listed_labels = [[self._node_label(node_id) for node_id in group] for group in listed]
         absorbed_labels = [self._node_label(n) for _, absorbed in merging for n in absorbed]
         survivor_labels = [self._node_label(survivor) for survivor, _ in plans]
-        removed_ends = [self._edge_ends(edge_id) for edge_id in sorted(gone_with_nodes)]
+        removed_ends = self._edges_ends(sorted(gone_with_nodes))
         added_ends = [tuple(self._node_label(n) for n in ends) for ends, _ in new_edges]
-        mutated_ends = [self._edge_ends(edge_id) for edge_id in updates]
+        mutated_ends = self._edges_ends(updates)
 
         with self._atomic():
             for (source, target), attrs in new_edges:
@@ -52527,19 +52557,21 @@ class Graph:
             if not raw:
                 raise ValueError(f"No node attribute named {communities!r}")
         elif isinstance(communities, dict):
-            raw = {self._resolve_node_id(k, auto_create=False): v for k, v in communities.items()}
+            raw = dict(zip(self._resolve_node_ids(communities), communities.values()))
         else:
-            raw = {}
-            for i, group in enumerate(communities):
-                for node in group:
-                    nid = self._resolve_node_id(node, auto_create=False)
-                    if nid in raw:
-                        label = self._node_label(nid)
-                        raise ValueError(
-                            f"Node {label!r} appears in more than one community; "
-                            f"modularity needs a partition"
-                        )
-                    raw[nid] = i
+            groups = [list(group) for group in communities]
+            # The nonempty groups are numbered in order, as the codes below would be
+            raw = self._graph.membership_from_groups(groups)
+            if raw is None:  # a node doesn't resolve or is listed twice: raise the first error
+                raw = {}
+                for i, group in enumerate(groups):
+                    for node in group:
+                        nid = self._resolve_node_id(node)
+                        if nid in raw:
+                            self._raise_overlap(nid)
+                        raw[nid] = i
+            elif len(raw) == self._graph.num_nodes():
+                return raw
         missing = [n for n in self.get_node_ids(limit=None) if raw.get(n) is None]
         if missing:
             shown = ", ".join(repr(self._node_label(n)) for n in missing[:5])
@@ -52548,6 +52580,21 @@ class Graph:
         # Community keys can be any hashable value; map them to integers
         codes: dict = {}
         return {n: codes.setdefault(v, len(codes)) for n, v in raw.items()}
+
+    def _groups_by_label(self, membership: dict[int, int]) -> dict[str, int]:
+        """A partition from `_membership_from()` keyed by node label, in node ID order, for
+        step logs."""
+        groups = self._graph.by_label_or_id(membership)
+        if groups is None:  # an ID that isn't a node's: raise as `_node_label()` does
+            return {self._node_label(n): c for n, c in sorted(membership.items())}
+        return groups
+
+    def _raise_overlap(self, node_id: int):
+        """Raise for a node listed in two communities of a partition."""
+        raise ValueError(
+            f"Node {self._node_label(node_id)!r} appears in more than one community; "
+            f"modularity needs a partition"
+        )
 
     def modularity(self, communities, resolution: float = 1.0) -> float:
         """
@@ -52705,7 +52752,7 @@ class Graph:
         q = rust.modularity(self._graph, membership, resolution)
 
         if self._recording_depth == 0:
-            groups = {self._node_label(n): c for n, c in sorted(membership.items())}
+            groups = self._groups_by_label(membership)
             k = len(set(membership.values()))
             arg = repr(communities) if isinstance(communities, str) else "communities"
             res = f", resolution={resolution!r}" if resolution != 1.0 else ""
@@ -52838,7 +52885,7 @@ class Graph:
         coverage, performance = rust.partition_quality(self._graph, membership)
 
         if self._recording_depth == 0:
-            groups = {self._node_label(n): c for n, c in sorted(membership.items())}
+            groups = self._groups_by_label(membership)
             k = len(set(membership.values()))
             arg = repr(communities) if isinstance(communities, str) else "communities"
             self._record_step(
@@ -52993,7 +53040,7 @@ class Graph:
         q = rust.constant_potts_model(self._graph, membership, resolution, weights)
 
         if self._recording_depth == 0:
-            groups = {self._node_label(n): c for n, c in sorted(membership.items())}
+            groups = self._groups_by_label(membership)
             k = len(set(membership.values()))
             arg = repr(communities) if isinstance(communities, str) else "communities"
             extra = f", resolution={resolution!r}" if resolution != 1.0 else ""
@@ -53347,7 +53394,7 @@ class Graph:
         )
 
         if self._recording_depth == 0:
-            groups = {self._node_label(n): c for n, c in sorted(membership.items())}
+            groups = self._groups_by_label(membership)
             k = len(set(membership.values()))
             arg = repr(communities) if isinstance(communities, str) else "communities"
             extra = ", top_nodes=top_nodes" if top_nodes is not None else ""
@@ -53371,7 +53418,7 @@ class Graph:
             self._graph.set_node_attr(node_id, attr_name, cid)
         self._computations.append((method, params, attr_name))
         if self._recording_depth == 0:
-            groups = {self._node_label(n): c for n, c in sorted(membership.items())}
+            groups = self._groups_by_label(membership)
             k = len(set(membership.values()))
             self._record_step(
                 KIND_METRIC,
@@ -86086,7 +86133,7 @@ class Graph:
                 KIND_QUERY,
                 "bridges",
                 "G.bridges()",
-                delta=StepDelta(edges_selected=[self._edge_ends(e) for e in result]),
+                delta=StepDelta(edges_selected=self._edges_ends(result)),
                 result=result,
                 narration=f"bridges() found {n} bridge{'s' if n != 1 else ''}.",
             )
@@ -91624,7 +91671,9 @@ class Graph:
                 "maximum_flow",
                 f"G.maximum_flow({args})",
                 delta=StepDelta(
-                    edge_metric_values={self._edge_ends(e): float(f) for e, f in flows.items()}
+                    edge_metric_values=dict(
+                        zip(self._edges_ends(flows), map(float, flows.values()))
+                    )
                 ),
                 result=flows,
                 narration=narration + ".",
@@ -96863,7 +96912,7 @@ class Graph:
                 KIND_QUERY,
                 "minimum_spanning_tree",
                 f"G.minimum_spanning_tree({', '.join(args)})",
-                delta=StepDelta(edges_selected=[self._edge_ends(e) for e in edge_ids]),
+                delta=StepDelta(edges_selected=self._edges_ends(edge_ids)),
                 narration=f"minimum_spanning_tree() kept {n} edge{'s' if n != 1 else ''}.",
             )
 
