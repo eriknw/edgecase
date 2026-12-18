@@ -631,7 +631,7 @@ time, 2 for quadratic. The arguments of each call are in `scripts/benchmarks/res
 | `percolation_centrality()`                          | sparse   | 1.13 ms | 12.9 ms |  207 ms |  4.26 s |         |    2.2 |
 | `percolation_threshold_analysis()`                  | sparse   | 9.95 ms | 39.5 ms |  166 ms |  756 ms |  4.70 s |    1.3 |
 | `prominent_group()`                                 | sparse   |  119 ms |  1.61 s |         |         |         |    1.9 |
-| `second_order_centrality()`                         | sparse   |  251 ms |  > 60 s |         |         |         |      – |
+| `second_order_centrality()`                         | sparse   | 1.00 ms | 36.5 ms |  3.75 s |         |         |    3.3 |
 | `subgraph_centrality()`                             | sparse   | 8.91 ms |  511 ms |    42 s |         |         |    3.2 |
 | `trophic_differences()`                             | dag      | 0.99 ms | 63.3 ms |  5.20 s |         |         |    3.2 |
 | `trophic_incoherence_parameter()`                   | dag      | 1.02 ms | 63.2 ms |  5.06 s |         |         |    3.2 |
@@ -718,7 +718,7 @@ time, 2 for quadratic. The arguments of each call are in `scripts/benchmarks/res
 | `random_edge_walk()`     | sparse   | 0.30 ms | 1.10 ms | 3.88 ms | 16.7 ms | 80.2 ms |    1.1 |
 | `random_walk()`          | sparse   | 0.24 ms | 0.89 ms | 3.40 ms | 14.2 ms | 64.6 ms |    1.1 |
 | `topological_sort()`     | dag      | 0.02 ms | 0.06 ms | 0.21 ms | 0.94 ms | 4.58 ms |      – |
-| `transitive_closure()`   | directed | 13.3 ms |  650 ms |    50 s |         |         |    3.1 |
+| `transitive_closure()`   | directed | 2.90 ms | 50.6 ms |  813 ms |         |         |    2.0 |
 | `transitive_reduction()` | dag      | 1.12 ms | 17.1 ms |  237 ms |  3.69 s |         |    2.0 |
 
 ### Directed Acyclic Graphs
@@ -729,7 +729,7 @@ time, 2 for quadratic. The arguments of each call are in `scripts/benchmarks/res
 | `all_pairs_all_lowest_common_ancestors()` | dag      |  395 ms |    25 s |         |         |         |    3.0 |
 | `all_pairs_lowest_common_ancestor()`      | dag      |  632 ms |    43 s |         |         |         |    3.0 |
 | `ancestors()`                             | sparse   | 0.09 ms | 0.31 ms | 1.21 ms | 4.91 ms | 23.2 ms |    1.1 |
-| `antichain_width()`                       | dag      | 0.14 ms | 1.20 ms | 15.9 ms |  291 ms |  > 8 GB |    2.1 |
+| `antichain_width()`                       | dag      | 0.07 ms | 0.22 ms | 1.01 ms | 7.88 ms | 90.0 ms |    1.8 |
 | `colliders()`                             | directed | 0.13 ms | 0.66 ms | 2.98 ms | 14.5 ms | 78.0 ms |    1.2 |
 | `condensation()`                          | directed | 0.12 ms | 0.39 ms | 1.43 ms | 5.65 ms | 26.5 ms |    1.1 |
 | `dag_longest_path()`                      | dag      | 0.18 ms | 0.65 ms | 2.65 ms | 11.0 ms | 50.8 ms |    1.1 |
@@ -820,7 +820,7 @@ time, 2 for quadratic. The arguments of each call are in `scripts/benchmarks/res
 | `is_complete_split_graph()`   | sparse | 0.10 ms | 0.50 ms | 2.11 ms | 8.86 ms | 64.7 ms |    1.4 |
 | `is_perfect_graph()`          | sparse |  4.40 s |         |         |         |         |      – |
 | `is_split_graph()`            | sparse | 0.11 ms | 0.57 ms | 2.48 ms | 10.6 ms | 67.2 ms |    1.3 |
-| `junction_tree()`             | sparse | 34.3 ms |  931 ms |  > 60 s |         |         |    2.4 |
+| `junction_tree()`             | sparse | 3.59 ms | 37.8 ms |  735 ms |    24 s |         |    2.5 |
 | `maximum_clique()`            | sparse | 0.14 ms | 0.52 ms | 2.11 ms | 8.55 ms | 36.9 ms |    1.1 |
 | `maximum_weight_clique()`     | sparse | 0.15 ms | 1.36 ms | 22.8 ms |  317 ms |  6.13 s |    2.1 |
 | `modular_decomposition()`     | sparse | 1.39 ms | 6.78 ms | 47.8 ms |  531 ms |  9.71 s |    2.1 |
@@ -838,7 +838,7 @@ time, 2 for quadratic. The arguments of each call are in `scripts/benchmarks/res
 | `cmty_fluid()`                      | sparse    | 0.30 ms | 1.10 ms | 5.64 ms | 20.0 ms | 88.3 ms |    1.1 |
 | `cmty_girvan_newman()`              | sparse    |  185 ms |    12 s |         |         |         |    3.0 |
 | `cmty_k_clique()`                   | sparse    | 0.39 ms | 3.53 ms | 43.5 ms |  680 ms |    11 s |    2.0 |
-| `cmty_l_eigenvec()`                 | sparse    | 14.9 ms |  818 ms |  > 60 s |         |         |    2.9 |
+| `cmty_l_eigenvec()`                 | sparse    | 13.0 ms |  110 ms |  543 ms |  3.64 s |         |    1.4 |
 | `cmty_label_propagation()`          | sparse    | 0.16 ms | 0.55 ms | 2.18 ms | 9.38 ms | 56.4 ms |    1.3 |
 | `cmty_leiden()`                     | sparse    | 1.98 ms | 6.38 ms | 27.6 ms |  119 ms |  538 ms |    1.1 |
 | `cmty_leiden_hierarchical()`        | sparse    | 3.90 ms | 12.3 ms | 49.6 ms |  217 ms |  972 ms |    1.1 |
@@ -859,7 +859,7 @@ time, 2 for quadratic. The arguments of each call are in `scripts/benchmarks/res
 | `modularity()`                      | sparse    | 0.05 ms | 0.15 ms | 0.59 ms | 2.67 ms | 14.0 ms |    1.2 |
 | `overlapping_modularity()`          | sparse    | 0.08 ms | 0.23 ms | 0.89 ms | 3.66 ms | 16.3 ms |    1.1 |
 | `partition_quality()`               | sparse    | 0.06 ms | 0.19 ms | 0.73 ms | 3.14 ms | 17.2 ms |    1.2 |
-| `spectral_modularity_bipartition()` | sparse    | 8.99 ms |  513 ms |    42 s |         |         |    3.2 |
+| `spectral_modularity_bipartition()` | sparse    | 8.69 ms | 9.08 ms | 28.3 ms |  158 ms |  640 ms |    1.0 |
 | `update_communities()`              | sparse    | 1.25 ms | 3.35 ms | 13.9 ms | 61.8 ms |  260 ms |    1.0 |
 
 ### Network Propagation
@@ -1005,8 +1005,8 @@ time, 2 for quadratic. The arguments of each call are in `scripts/benchmarks/res
 | `panther_similarity()`           | sparse | 0.26 ms | 1.08 ms | 4.74 ms | 20.1 ms | 86.9 ms |    1.1 |
 | `panther_vector_similarity()`    | sparse | 0.72 ms | 3.11 ms | 13.7 ms | 63.1 ms |  352 ms |    1.2 |
 | `simrank_similarity()`           | sparse | 41.9 ms |  1.52 s |         |         |         |    2.6 |
-| `simrank_star_similarity()`      | sparse |  292 ms |  > 60 s |         |         |         |      – |
-| `simrank_star_similarity_pair()` | sparse |  278 ms |  > 60 s |         |         |         |      – |
+| `simrank_star_similarity()`      | sparse | 26.5 ms |  987 ms |  > 60 s |         |         |    2.6 |
+| `simrank_star_similarity_pair()` | sparse | 10.9 ms |  636 ms |    57 s |         |         |    3.2 |
 
 ### Bridges and Connectivity
 
@@ -1130,7 +1130,7 @@ time, 2 for quadratic. The arguments of each call are in `scripts/benchmarks/res
 | `symmetric_difference()`     | sparse   |   0.02 ms |   0.06 ms |   0.23 ms |   0.88 ms |   4.17 ms |      – |
 | `tensor_product()`           | sparse   |   2.72 ms |   10.7 ms |   47.0 ms |    192 ms |    886 ms |    1.1 |
 | `transform_to_subgraph_ws()` | sparse   |   0.03 ms |   0.06 ms |   0.17 ms |   0.47 ms |   1.91 ms |      – |
-| `transform_with_spanner()`   | sparse   |    258 ms |      51 s |           |           |           |    3.8 |
+| `transform_with_spanner()`   | sparse   |   0.34 ms |   1.56 ms |   7.37 ms |   30.9 ms |    144 ms |    1.1 |
 | `union()`                    | sparse   |   0.17 ms |   0.51 ms |   2.74 ms |   11.4 ms |   75.0 ms |    1.4 |
 | `union_all()`                | sparse   |   0.16 ms |   0.49 ms |   2.09 ms |   10.3 ms |   72.8 ms |    1.4 |
 
