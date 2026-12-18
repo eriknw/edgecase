@@ -1,3 +1,5 @@
+import random
+
 import pytest
 import edgecase as ec
 
@@ -415,3 +417,54 @@ class TestLeadingEigenvectorEdgeCases:
         # Should split into communities
         num_communities = len(set(communities.values()))
         assert num_communities >= 1
+
+
+def _dense_reference(n, edges):
+    """Newman's recursive bisection with a dense eigensolver: nodes split by the sign of the
+    leading eigenvector of each group's generalized modularity matrix, those with an entry of
+    about zero on whichever side gains more, while a split gains modularity"""
+    np = pytest.importorskip("numpy")
+    a = np.zeros((n, n))
+    for u, v in edges:
+        a[u, v] = a[v, u] = 1
+    k = a.sum(1)
+    stack = [[i for i in range(n) if k[i] > 0]]
+    found = [[i] for i in range(n) if k[i] == 0]
+    while stack:
+        group = stack.pop()
+        b = a[np.ix_(group, group)] - np.outer(k[group], k[group]) / k.sum()
+        b -= np.diag(b.sum(1))
+        w, v = np.linalg.eigh(b)
+        x = v[:, np.argmax(w)]
+        splits = [np.where(x > 1e-9, 1.0, np.where(x < -1e-9, -1.0, side)) for side in (1, -1)]
+        s = max(splits, key=lambda s: s @ b @ s)
+        if len(group) == 1 or w.max() <= 1e-10 or s @ b @ s <= 1e-8 or abs(s.sum()) == len(s):
+            found.append(group)
+        else:
+            stack += [[i for i, si in zip(group, s) if si == side] for side in (1, -1)]
+    return {frozenset(c) for c in found}
+
+
+@pytest.mark.parametrize("seed", range(10))
+def test_matches_dense_reference(seed):
+    """Planted partitions, and sparse random graphs whose groups break into pieces (where
+    eigenvector entries of zero come up); from 400 nodes the sparse eigensolver is used"""
+    rnd = random.Random(seed)
+    n = [60, 150, 500, 800][seed % 4]
+    edges = set()
+    if seed % 2:
+        while len(edges) < n:
+            u, v = sorted(rnd.sample(range(n), 2))
+            edges.add((u, v))
+    else:
+        groups = rnd.randint(2, 8)
+        for u in range(n):
+            for v in range(u + 1, n):
+                if rnd.random() < (12 if u % groups == v % groups else 1) / n:
+                    edges.add((u, v))
+    g = ec.Graph().add_nodes([str(i) for i in range(n)])
+    g.add_edges([(str(u), str(v)) for u, v in sorted(edges)])
+    found = {}
+    for node, c in g.cmty_l_eigenvec(return_dict=True).items():
+        found.setdefault(c, set()).add(int(g.get_label_from_id(node)))
+    assert {frozenset(c) for c in found.values()} == _dense_reference(n, edges)
