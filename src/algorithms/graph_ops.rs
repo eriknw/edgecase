@@ -629,6 +629,11 @@ pub fn transitive_closure(graph: &Graph) -> PyResult<Graph> {
 
     let adj_list = graph.get_adjacency_list();
     let node_ids: Vec<u64> = graph.get_node_ids();
+    // The first arc between each ordered pair, whose attributes the closure keeps
+    let mut arcs: FxHashMap<(u64, u64), &Edge> = FxHashMap::default();
+    for e in graph.get_edges_internal() {
+        arcs.entry((e.source, e.target)).or_insert(e);
+    }
 
     // For each node, find all reachable nodes using BFS
     for &source in &node_ids {
@@ -662,10 +667,7 @@ pub fn transitive_closure(graph: &Graph) -> PyResult<Graph> {
         let new_source = node_map[&source];
         for &target in &visited {
             let new_target = node_map[&target];
-            let original = graph
-                .get_edges_internal()
-                .iter()
-                .find(|e| e.source == source && e.target == target);
+            let original = arcs.get(&(source, target));
             let edge = Edge {
                 id: 0,
                 source: new_source,
