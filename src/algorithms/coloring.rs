@@ -9,6 +9,7 @@
 //! - `greedy_color`: Greedy vertex coloring with multiple ordering strategies
 //! - `is_valid_coloring`: Verify a coloring is valid
 
+use crate::algorithms::csr::Csr;
 use crate::graph::Graph;
 use crate::utils::Seed;
 use pyo3::prelude::*;
@@ -114,39 +115,18 @@ pub fn greedy_color(
         return Python::with_gil(|py| Ok(PyDict::new(py).into()));
     }
 
-    // Build adjacency list (treating directed as undirected for coloring)
-    let mut adj_list: FxHashMap<u64, FxHashSet<u64>> =
-        FxHashMap::with_capacity_and_hasher(n, Default::default());
-
-    // Initialize empty sets for all nodes
-    for &node_id in &node_ids {
-        adj_list.insert(node_id, FxHashSet::default());
-    }
-
-    // Add outgoing edges
-    for &node_id in &node_ids {
-        if let Ok(out_neighbors) = graph.neighbors(node_id) {
-            for neighbor in out_neighbors {
-                if neighbor != node_id {
-                    // Skip self-loops
-                    adj_list.entry(node_id).or_default().insert(neighbor);
-                    // For undirected graphs or treating directed as undirected,
-                    // add reverse edge as well
-                    adj_list.entry(neighbor).or_default().insert(node_id);
-                }
-            }
-        }
-    }
-
-    // Get ordered list of nodes based on strategy
-    let ordered_nodes = order_nodes_by_strategy(&node_ids, &adj_list, strat, seed)?;
-
-    // Perform greedy coloring
     let coloring = match strat {
-        ColoringStrategy::SaturationLargestFirst => dsatur_coloring(&node_ids, &adj_list)?,
-        ColoringStrategy::IndependentSet => independent_set_coloring(&node_ids, &adj_list)?,
-        _ if use_interchange => interchange_coloring(&ordered_nodes, &adj_list),
-        _ => greedy_sequential_coloring(&ordered_nodes, &adj_list)?,
+        ColoringStrategy::SaturationLargestFirst => {
+            dsatur_coloring(&node_ids, &hashed_adjacency(graph, &node_ids))?
+        }
+        ColoringStrategy::IndependentSet => {
+            independent_set_coloring(&node_ids, &hashed_adjacency(graph, &node_ids))?
+        }
+        _ => {
+            let csr = Csr::ignoring_direction(graph);
+            let ordered = order_nodes(graph, &csr, &node_ids, strat, seed);
+            sequential_coloring(&csr, &ordered, use_interchange)
+        }
     };
 
     // Convert to Python dict
@@ -159,26 +139,44 @@ pub fn greedy_color(
     })
 }
 
-/// Order nodes according to the specified strategy
-fn order_nodes_by_strategy(
+/// Each node's neighbors, direction ignored and self-loops dropped, for the strategies that
+/// break ties in the order these sets list them
+fn hashed_adjacency(graph: &Graph, node_ids: &[u64]) -> FxHashMap<u64, FxHashSet<u64>> {
+    let mut adj_list: FxHashMap<u64, FxHashSet<u64>> =
+        FxHashMap::with_capacity_and_hasher(node_ids.len(), Default::default());
+    for &node_id in node_ids {
+        adj_list.insert(node_id, FxHashSet::default());
+    }
+    for &node_id in node_ids {
+        if let Ok(out_neighbors) = graph.neighbors(node_id) {
+            for neighbor in out_neighbors {
+                if neighbor != node_id {
+                    adj_list.entry(node_id).or_default().insert(neighbor);
+                    adj_list.entry(neighbor).or_default().insert(node_id);
+                }
+            }
+        }
+    }
+    adj_list
+}
+
+/// The order a fixed-order strategy colors the nodes in
+fn order_nodes(
+    graph: &Graph,
+    csr: &Csr,
     node_ids: &[u64],
-    adj_list: &FxHashMap<u64, FxHashSet<u64>>,
     strategy: ColoringStrategy,
     seed: Option<u64>,
-) -> PyResult<Vec<u64>> {
+) -> Vec<u64> {
     let mut ordered = node_ids.to_vec();
-
     match strategy {
-        ColoringStrategy::Arbitrary => {
-            // Keep original order
-        }
         ColoringStrategy::LargestFirst => {
             // Sort by degree descending
-            ordered.sort_by_key(|&node| Reverse(adj_list.get(&node).map(|s| s.len()).unwrap_or(0)));
+            let degree = |id: u64| csr.neighbors(csr.positions.get(id) as usize).len();
+            ordered.sort_by_key(|&id| Reverse(degree(id)));
         }
         ColoringStrategy::SmallestLast => {
-            // Smallest-last ordering: repeatedly remove min-degree node
-            ordered = smallest_last_ordering(node_ids, adj_list);
+            ordered = smallest_last_ordering(node_ids, &hashed_adjacency(graph, node_ids));
         }
         ColoringStrategy::Random => {
             // Shuffle randomly; sort first so a given seed gives the same order regardless of
@@ -192,12 +190,120 @@ fn order_nodes_by_strategy(
             };
             ordered.shuffle(&mut rng);
         }
-        ColoringStrategy::SaturationLargestFirst | ColoringStrategy::IndependentSet => {
-            // These use their own ordering internally
+        // Keep the original order (the other strategies don't color in a fixed order)
+        _ => {}
+    }
+    ordered
+}
+
+/// Greedy sequential coloring: each node in `ordered` takes the smallest color none of its
+/// neighbors has
+///
+/// With `interchange`, before a node opens a new color, try each pair of existing colors
+/// (a, b): take the Kempe chains, the connected components of the subgraph induced by nodes
+/// colored a or b, that contain the node's a-colored neighbors. If none of those chains
+/// contains a b-colored neighbor of the node, swapping a and b inside them keeps the coloring
+/// valid and leaves no neighbor with color a, so the node takes a and no new color is opened.
+fn sequential_coloring(csr: &Csr, ordered: &[u64], interchange: bool) -> FxHashMap<u64, usize> {
+    const NONE: u32 = u32::MAX;
+    let n = csr.len();
+    let mut color = vec![NONE; n];
+    // `seen[c] == step` while color c is taken by a neighbor of the step's node
+    let mut seen: Vec<usize> = Vec::new();
+    let mut in_chain = if interchange {
+        vec![false; n]
+    } else {
+        Vec::new()
+    };
+    let mut num_colors = 0u32;
+    for (step, &id) in ordered.iter().enumerate() {
+        let i = csr.positions.get(id) as usize;
+        for &j in csr.neighbors(i) {
+            let c = color[j as usize];
+            if c != NONE {
+                seen[c as usize] = step;
+            }
+        }
+        let mut c = (0..num_colors)
+            .find(|&c| seen[c as usize] != step)
+            .unwrap_or(num_colors);
+        if interchange && c == num_colors && num_colors >= 2 {
+            if let Some(freed) = try_interchange(csr, i, &mut color, &mut in_chain, num_colors) {
+                c = freed;
+            }
+        }
+        if c == num_colors {
+            num_colors += 1;
+            seen.push(usize::MAX);
+        }
+        color[i] = c;
+    }
+    // Inserted in coloring order, as the other strategies insert them
+    let mut coloring = FxHashMap::default();
+    for &id in ordered {
+        coloring.insert(id, color[csr.positions.get(id) as usize] as usize);
+    }
+    coloring
+}
+
+/// Try to free a color for `node` by swapping two colors along Kempe chains.
+/// Returns the freed color (already vacated around `node`), or None if no swap works.
+/// `in_chain` is all false, and is left so.
+fn try_interchange(
+    csr: &Csr,
+    node: usize,
+    color: &mut [u32],
+    in_chain: &mut [bool],
+    num_colors: u32,
+) -> Option<u32> {
+    let neighbors = csr.neighbors(node);
+    let mut chain: Vec<u32> = Vec::new();
+    let mut freed = None;
+    'pairs: for a in 0..num_colors {
+        for b in 0..num_colors {
+            if a == b {
+                continue;
+            }
+            // Kempe chains through the node's a-colored neighbors, in the {a, b} subgraph
+            for &v in &chain {
+                in_chain[v as usize] = false;
+            }
+            chain.clear();
+            for &v in neighbors {
+                if color[v as usize] == a {
+                    in_chain[v as usize] = true;
+                    chain.push(v);
+                }
+            }
+            let mut stack = chain.clone();
+            while let Some(current) = stack.pop() {
+                for &next in csr.neighbors(current as usize) {
+                    let c = color[next as usize];
+                    if (c == a || c == b) && !in_chain[next as usize] {
+                        in_chain[next as usize] = true;
+                        chain.push(next);
+                        stack.push(next);
+                    }
+                }
+            }
+            // Swapping is only useful if no b-colored neighbor would turn into a
+            let blocked = neighbors
+                .iter()
+                .any(|&v| color[v as usize] == b && in_chain[v as usize]);
+            if !blocked {
+                for &v in &chain {
+                    let c = &mut color[v as usize];
+                    *c = if *c == a { b } else { a };
+                }
+                freed = Some(a);
+                break 'pairs;
+            }
         }
     }
-
-    Ok(ordered)
+    for &v in &chain {
+        in_chain[v as usize] = false;
+    }
+    freed
 }
 
 /// Compute smallest-last ordering
@@ -242,133 +348,6 @@ fn smallest_last_ordering(node_ids: &[u64], adj_list: &FxHashMap<u64, FxHashSet<
     // Reverse to get smallest-last order (process in reverse removal order)
     result.reverse();
     result
-}
-
-/// Basic greedy sequential coloring
-fn greedy_sequential_coloring(
-    ordered_nodes: &[u64],
-    adj_list: &FxHashMap<u64, FxHashSet<u64>>,
-) -> PyResult<FxHashMap<u64, usize>> {
-    let mut coloring: FxHashMap<u64, usize> = FxHashMap::default();
-
-    for &node in ordered_nodes {
-        // Find colors used by neighbors
-        let mut neighbor_colors: FxHashSet<usize> = FxHashSet::default();
-        if let Some(neighbors) = adj_list.get(&node) {
-            for &neighbor in neighbors {
-                if let Some(&color) = coloring.get(&neighbor) {
-                    neighbor_colors.insert(color);
-                }
-            }
-        }
-
-        // Find smallest available color
-        let mut color = 0;
-        while neighbor_colors.contains(&color) {
-            color += 1;
-        }
-
-        coloring.insert(node, color);
-    }
-
-    Ok(coloring)
-}
-
-/// Greedy sequential coloring with color interchange (Kempe chain swaps)
-///
-/// Nodes are colored in `ordered_nodes` order with the smallest free color. When a node would
-/// need a brand-new color, try each pair of existing colors (a, b): take the Kempe chains, the
-/// connected components of the subgraph induced by nodes colored a or b, that contain the
-/// node's a-colored neighbors. If none of those chains contains a b-colored neighbor of the
-/// node, swapping a and b inside them keeps the coloring valid and leaves no neighbor with
-/// color a, so the node takes a and no new color is opened.
-fn interchange_coloring(
-    ordered_nodes: &[u64],
-    adj_list: &FxHashMap<u64, FxHashSet<u64>>,
-) -> FxHashMap<u64, usize> {
-    let mut coloring: FxHashMap<u64, usize> = FxHashMap::default();
-    let mut num_colors = 0;
-
-    for &node in ordered_nodes {
-        let neighbors = adj_list.get(&node);
-        let neighbor_colors: FxHashSet<usize> = neighbors
-            .into_iter()
-            .flatten()
-            .filter_map(|nb| coloring.get(nb).copied())
-            .collect();
-
-        let mut color = 0;
-        while neighbor_colors.contains(&color) {
-            color += 1;
-        }
-
-        if color == num_colors && num_colors >= 2 {
-            if let Some(freed) = try_interchange(node, adj_list, &mut coloring, num_colors) {
-                color = freed;
-            }
-        }
-
-        if color == num_colors {
-            num_colors += 1;
-        }
-        coloring.insert(node, color);
-    }
-
-    coloring
-}
-
-/// Try to free a color for `node` by swapping two colors along Kempe chains.
-/// Returns the freed color (already vacated around `node`), or None if no swap works.
-fn try_interchange(
-    node: u64,
-    adj_list: &FxHashMap<u64, FxHashSet<u64>>,
-    coloring: &mut FxHashMap<u64, usize>,
-    num_colors: usize,
-) -> Option<usize> {
-    let neighbors: Vec<u64> = adj_list.get(&node)?.iter().copied().collect();
-
-    for a in 0..num_colors {
-        for b in 0..num_colors {
-            if a == b {
-                continue;
-            }
-
-            // Kempe chains through the node's a-colored neighbors, in the {a, b} subgraph
-            let mut chain: FxHashSet<u64> = FxHashSet::default();
-            let mut stack: Vec<u64> = neighbors
-                .iter()
-                .copied()
-                .filter(|nb| coloring.get(nb) == Some(&a))
-                .collect();
-            chain.extend(stack.iter().copied());
-            while let Some(current) = stack.pop() {
-                for &next in adj_list.get(&current).into_iter().flatten() {
-                    let next_color = coloring.get(&next).copied();
-                    if (next_color == Some(a) || next_color == Some(b)) && chain.insert(next) {
-                        stack.push(next);
-                    }
-                }
-            }
-
-            // Swapping is only useful if no b-colored neighbor would turn into a
-            let blocked = neighbors
-                .iter()
-                .any(|nb| coloring.get(nb) == Some(&b) && chain.contains(nb));
-            if blocked {
-                continue;
-            }
-
-            for member in chain {
-                let c = coloring
-                    .get_mut(&member)
-                    .expect("chain members are colored");
-                *c = if *c == a { b } else { a };
-            }
-            return Some(a);
-        }
-    }
-
-    None
 }
 
 /// DSATUR (Degree of Saturation) algorithm
