@@ -16,6 +16,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 
 /// Ordering strategies for greedy coloring
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,16 +116,12 @@ pub fn greedy_color(
         return Python::with_gil(|py| Ok(PyDict::new(py).into()));
     }
 
+    let csr = Csr::ignoring_direction(graph);
     let coloring = match strat {
-        ColoringStrategy::SaturationLargestFirst => {
-            dsatur_coloring(&node_ids, &hashed_adjacency(graph, &node_ids))?
-        }
-        ColoringStrategy::IndependentSet => {
-            independent_set_coloring(&node_ids, &hashed_adjacency(graph, &node_ids))?
-        }
+        ColoringStrategy::SaturationLargestFirst => dsatur_coloring(&csr, &node_ids),
+        ColoringStrategy::IndependentSet => independent_set_coloring(&csr, &node_ids),
         _ => {
-            let csr = Csr::ignoring_direction(graph);
-            let ordered = order_nodes(graph, &csr, &node_ids, strat, seed);
+            let ordered = order_nodes(&csr, &node_ids, strat, seed);
             sequential_coloring(&csr, &ordered, use_interchange)
         }
     };
@@ -139,30 +136,25 @@ pub fn greedy_color(
     })
 }
 
-/// Each node's neighbors, direction ignored and self-loops dropped, for the strategies that
-/// break ties in the order these sets list them
-fn hashed_adjacency(graph: &Graph, node_ids: &[u64]) -> FxHashMap<u64, FxHashSet<u64>> {
-    let mut adj_list: FxHashMap<u64, FxHashSet<u64>> =
-        FxHashMap::with_capacity_and_hasher(node_ids.len(), Default::default());
-    for &node_id in node_ids {
-        adj_list.insert(node_id, FxHashSet::default());
+/// The nodes (as `Csr` positions) in the order a hash set of them lists them, which the
+/// strategies that pick their next node break ties in. Taking nodes out of the set leaves the
+/// rest in this order.
+fn hash_set_order(csr: &Csr, node_ids: &[u64]) -> Vec<u32> {
+    let set: FxHashSet<u64> = node_ids.iter().copied().collect();
+    set.into_iter().map(|id| csr.positions.get(id)).collect()
+}
+
+/// Each node's place in `listed`, by `Csr` position
+fn ranks(listed: &[u32]) -> Vec<usize> {
+    let mut rank = vec![0; listed.len()];
+    for (k, &i) in listed.iter().enumerate() {
+        rank[i as usize] = k;
     }
-    for &node_id in node_ids {
-        if let Ok(out_neighbors) = graph.neighbors(node_id) {
-            for neighbor in out_neighbors {
-                if neighbor != node_id {
-                    adj_list.entry(node_id).or_default().insert(neighbor);
-                    adj_list.entry(neighbor).or_default().insert(node_id);
-                }
-            }
-        }
-    }
-    adj_list
+    rank
 }
 
 /// The order a fixed-order strategy colors the nodes in
 fn order_nodes(
-    graph: &Graph,
     csr: &Csr,
     node_ids: &[u64],
     strategy: ColoringStrategy,
@@ -176,7 +168,7 @@ fn order_nodes(
             ordered.sort_by_key(|&id| Reverse(degree(id)));
         }
         ColoringStrategy::SmallestLast => {
-            ordered = smallest_last_ordering(node_ids, &hashed_adjacency(graph, node_ids));
+            ordered = smallest_last_ordering(csr, node_ids);
         }
         ColoringStrategy::Random => {
             // Shuffle randomly; sort first so a given seed gives the same order regardless of
@@ -307,42 +299,37 @@ fn try_interchange(
 }
 
 /// Compute smallest-last ordering
-/// Repeatedly removes the node with minimum degree from the remaining graph
-fn smallest_last_ordering(node_ids: &[u64], adj_list: &FxHashMap<u64, FxHashSet<u64>>) -> Vec<u64> {
-    let n = node_ids.len();
-    let mut result = Vec::with_capacity(n);
-    let mut remaining: FxHashSet<u64> = node_ids.iter().copied().collect();
+/// Repeatedly removes the node with minimum degree from the remaining graph (the first listed
+/// by `hash_set_order()` among ties)
+fn smallest_last_ordering(csr: &Csr, node_ids: &[u64]) -> Vec<u64> {
+    let listed = hash_set_order(csr, node_ids);
+    let rank = ranks(&listed);
 
-    // Track current degrees in remaining subgraph
-    let mut degrees: FxHashMap<u64, usize> = FxHashMap::default();
-    for &node in node_ids {
-        let deg = adj_list
-            .get(&node)
-            .map(|neighbors| neighbors.iter().filter(|n| remaining.contains(n)).count())
-            .unwrap_or(0);
-        degrees.insert(node, deg);
-    }
+    // Degrees in the remaining graph, and a heap of them where an entry is stale once its
+    // node is removed or its degree drops
+    let mut degree: Vec<usize> = (0..csr.len()).map(|i| csr.neighbors(i).len()).collect();
+    let mut removed = vec![false; csr.len()];
+    let mut heap: BinaryHeap<Reverse<(usize, usize)>> = listed
+        .iter()
+        .enumerate()
+        .map(|(k, &i)| Reverse((degree[i as usize], k)))
+        .collect();
 
-    while !remaining.is_empty() {
-        // Find node with minimum degree in remaining graph
-        let min_node = *remaining
-            .iter()
-            .min_by_key(|&&node| degrees.get(&node).unwrap_or(&usize::MAX))
-            .unwrap();
-
-        // Remove this node and update neighbor degrees
-        remaining.remove(&min_node);
-        if let Some(neighbors) = adj_list.get(&min_node) {
-            for &neighbor in neighbors {
-                if remaining.contains(&neighbor) {
-                    if let Some(deg) = degrees.get_mut(&neighbor) {
-                        *deg = deg.saturating_sub(1);
-                    }
-                }
+    let mut result = Vec::with_capacity(listed.len());
+    while let Some(Reverse((d, k))) = heap.pop() {
+        let i = listed[k] as usize;
+        if removed[i] || d != degree[i] {
+            continue;
+        }
+        removed[i] = true;
+        for &j in csr.neighbors(i) {
+            let j = j as usize;
+            if !removed[j] {
+                degree[j] -= 1;
+                heap.push(Reverse((degree[j], rank[j])));
             }
         }
-
-        result.push(min_node);
+        result.push(csr.ids[i]);
     }
 
     // Reverse to get smallest-last order (process in reverse removal order)
@@ -351,111 +338,95 @@ fn smallest_last_ordering(node_ids: &[u64], adj_list: &FxHashMap<u64, FxHashSet<
 }
 
 /// DSATUR (Degree of Saturation) algorithm
-/// Prioritizes nodes with the most differently-colored neighbors
-fn dsatur_coloring(
-    node_ids: &[u64],
-    adj_list: &FxHashMap<u64, FxHashSet<u64>>,
-) -> PyResult<FxHashMap<u64, usize>> {
-    let n = node_ids.len();
+/// Prioritizes nodes with the most differently-colored neighbors, then the most neighbors,
+/// then the last listed by `hash_set_order()`
+fn dsatur_coloring(csr: &Csr, node_ids: &[u64]) -> FxHashMap<u64, usize> {
+    let listed = hash_set_order(csr, node_ids);
+    let rank = ranks(&listed);
+    let n = listed.len();
+    let degree = |i: usize| csr.neighbors(i).len();
+
+    // The colors around each uncolored node (its saturation is how many), and a heap of
+    // saturations where an entry is stale once its node is colored or its saturation grows
+    let mut near: Vec<FxHashSet<usize>> = vec![FxHashSet::default(); n];
+    let mut colored = vec![false; n];
+    let mut heap: BinaryHeap<(usize, usize, usize)> = listed
+        .iter()
+        .enumerate()
+        .map(|(k, &i)| (0, degree(i as usize), k))
+        .collect();
+
     let mut coloring: FxHashMap<u64, usize> =
         FxHashMap::with_capacity_and_hasher(n, Default::default());
-    let mut uncolored: FxHashSet<u64> = node_ids.iter().copied().collect();
-
-    // Track saturation (number of different colors in neighborhood)
-    let mut saturation: FxHashMap<u64, FxHashSet<usize>> = FxHashMap::default();
-    for &node in node_ids {
-        saturation.insert(node, FxHashSet::default());
-    }
-
-    while !uncolored.is_empty() {
-        // Select node with maximum saturation, breaking ties by degree
-        let next_node = *uncolored
-            .iter()
-            .max_by(|&&a, &&b| {
-                let sat_a = saturation.get(&a).map(|s| s.len()).unwrap_or(0);
-                let sat_b = saturation.get(&b).map(|s| s.len()).unwrap_or(0);
-                let deg_a = adj_list.get(&a).map(|s| s.len()).unwrap_or(0);
-                let deg_b = adj_list.get(&b).map(|s| s.len()).unwrap_or(0);
-                sat_a.cmp(&sat_b).then(deg_a.cmp(&deg_b))
-            })
-            .unwrap();
-
-        // Find smallest available color
-        let neighbor_colors = saturation.get(&next_node).cloned().unwrap_or_default();
-        let mut color = 0;
-        while neighbor_colors.contains(&color) {
-            color += 1;
+    while let Some((saturation, _, k)) = heap.pop() {
+        let i = listed[k] as usize;
+        if colored[i] || saturation != near[i].len() {
+            continue;
         }
 
-        // Assign color
-        coloring.insert(next_node, color);
-        uncolored.remove(&next_node);
+        // Smallest color no neighbor has
+        let taken = std::mem::take(&mut near[i]);
+        let color = (0..).find(|c| !taken.contains(c)).unwrap();
+        coloring.insert(csr.ids[i], color);
+        colored[i] = true;
 
-        // Update saturation of uncolored neighbors
-        if let Some(neighbors) = adj_list.get(&next_node) {
-            for &neighbor in neighbors {
-                if uncolored.contains(&neighbor) {
-                    if let Some(sat) = saturation.get_mut(&neighbor) {
-                        sat.insert(color);
-                    }
-                }
+        for &j in csr.neighbors(i) {
+            let j = j as usize;
+            if !colored[j] && near[j].insert(color) {
+                heap.push((near[j].len(), degree(j), rank[j]));
             }
         }
     }
 
-    Ok(coloring)
+    coloring
 }
 
 /// Independent set based coloring
 /// Finds independent sets and assigns each set a unique color
-fn independent_set_coloring(
-    node_ids: &[u64],
-    adj_list: &FxHashMap<u64, FxHashSet<u64>>,
-) -> PyResult<FxHashMap<u64, usize>> {
+fn independent_set_coloring(csr: &Csr, node_ids: &[u64]) -> FxHashMap<u64, usize> {
+    const NONE: usize = usize::MAX;
+    let n = csr.len();
     let mut coloring: FxHashMap<u64, usize> = FxHashMap::default();
-    let mut uncolored: FxHashSet<u64> = node_ids.iter().copied().collect();
+    // The uncolored nodes, as `hash_set_order()` lists them, and how many uncolored neighbors
+    // each has
+    let mut uncolored = hash_set_order(csr, node_ids);
+    let mut degree: Vec<usize> = (0..n).map(|i| csr.neighbors(i).len()).collect();
+    let mut color = vec![NONE; n];
+    // `excluded[i] == c` once node i can't join the set colored c
+    let mut excluded = vec![NONE; n];
     let mut current_color = 0;
 
     while !uncolored.is_empty() {
-        // Find a maximal independent set among uncolored nodes
+        // Find a maximal independent set among uncolored nodes, preferring high-degree ones
+        let mut candidates = uncolored.clone();
+        candidates.sort_by_key(|&i| Reverse(degree[i as usize]));
         let mut independent_set: FxHashSet<u64> = FxHashSet::default();
-        let mut excluded: FxHashSet<u64> = FxHashSet::default();
-
-        // Sort uncolored by degree (prefer high-degree nodes first)
-        let mut candidates: Vec<u64> = uncolored.iter().copied().collect();
-        candidates.sort_by_key(|&node| {
-            Reverse(
-                adj_list
-                    .get(&node)
-                    .map(|neighbors| neighbors.iter().filter(|n| uncolored.contains(n)).count())
-                    .unwrap_or(0),
-            )
-        });
-
-        for node in candidates {
-            if !excluded.contains(&node) {
-                independent_set.insert(node);
-                excluded.insert(node);
-
-                // Exclude all neighbors
-                if let Some(neighbors) = adj_list.get(&node) {
-                    for &neighbor in neighbors {
-                        excluded.insert(neighbor);
-                    }
+        for &i in &candidates {
+            let i = i as usize;
+            if excluded[i] != current_color {
+                independent_set.insert(csr.ids[i]);
+                excluded[i] = current_color;
+                for &j in csr.neighbors(i) {
+                    excluded[j as usize] = current_color;
                 }
             }
         }
 
         // Assign current color to all nodes in independent set
         for node in independent_set {
+            let i = csr.positions.get(node) as usize;
             coloring.insert(node, current_color);
-            uncolored.remove(&node);
+            color[i] = current_color;
+            for &j in csr.neighbors(i) {
+                degree[j as usize] -= 1;
+            }
         }
+        uncolored.retain(|&i| color[i as usize] == NONE);
 
         current_color += 1;
     }
 
-    Ok(coloring)
+    coloring
 }
 
 /// Check if a coloring is valid (no adjacent nodes share a color)
@@ -717,13 +688,9 @@ mod tests {
 
     #[test]
     fn test_smallest_last_ordering() {
-        let mut adj_list: FxHashMap<u64, FxHashSet<u64>> = FxHashMap::default();
-        adj_list.insert(1, [2, 3].iter().copied().collect());
-        adj_list.insert(2, [1, 3].iter().copied().collect());
-        adj_list.insert(3, [1, 2].iter().copied().collect());
-
-        let nodes = vec![1, 2, 3];
-        let ordering = smallest_last_ordering(&nodes, &adj_list);
+        let graph = create_test_graph();
+        let csr = Csr::ignoring_direction(&graph);
+        let ordering = smallest_last_ordering(&csr, &graph.get_node_ids());
         assert_eq!(ordering.len(), 3);
     }
 }
