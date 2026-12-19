@@ -4760,6 +4760,14 @@ class Graph:
             If an endpoint is `None`, an edge gives its weight twice, or `nodes=` lists a label
             more than once.
 
+        Technical Notes
+        ---------------
+        A list of plain `(source, target)` tuples of strings and integers, the most common
+        kind of edge list, is read and built in one pass in compiled code. Anything else
+        (weights, attribute dicts, other kinds of labels, lists instead of tuples, or an
+        iterable that isn't a list) goes a general way that builds the same graph more slowly,
+        so a large unweighted edge list loads quickest as a list of tuples.
+
         See Also
         --------
         add_edges : Add an edge list to an existing graph.
@@ -4895,69 +4903,89 @@ class Graph:
         def clean(attrs: dict) -> Optional[dict]:
             return {k: v for k, v in attrs.items() if v is not None} or None
 
-        # Each edge's ends as positions among the nodes, which are the nodes= labels and then
-        # every other endpoint in order of first appearance
-        position = {label: i for i, label in enumerate(node_attrs)}
-        source_at, target_at, weights, edge_attrs = [], [], [], []
-        for item in edges:
-            if type(item) is tuple and len(item) == 2:
-                # a plain (source, target) pair, the usual item, needs no parsing
-                source, target = item
-                weight = attrs = None
-            else:
-                if not isinstance(item, (tuple, list)) and hasattr(item, "tolist"):
-                    # a NumPy row: its columns share one dtype, so a weighted array holds the
-                    # endpoints as floats
-                    item = [
-                        int(v) if k < 2 and isinstance(v, float) and v.is_integer() else v
-                        for k, v in enumerate(item.tolist())
-                    ]
-                source, target, weight, attrs = _parse_edge_item(item)
-                if "weight" in attrs:
-                    attrs = dict(attrs)
-                    weight = attrs.pop("weight")
-                    if weight is not None and not _is_number(weight):
-                        raise TypeError(
-                            f"the weight of edge {(source, target)!r} must be a number; "
-                            f"got {weight!r}"
-                        )
-                attrs = clean(attrs)
-            if source is None or target is None:
-                raise ValueError(f"an edge endpoint can't be None; got {(source, target)!r}")
-            s = source if type(source) is str else str(source)
-            t = target if type(target) is str else str(target)
-            source_at.append(position.setdefault(s, len(position)))
-            target_at.append(position.setdefault(t, len(position)))
-            weights.append(None if weight is None else float(weight))
-            edge_attrs.append(attrs)
-        has_weights = any(weight is not None for weight in weights)
-        if weighted is None:
-            weighted = has_weights
-
-        graph = cls(directed=directed, weighted=weighted, graph_name=graph_name)
-        labels = list(position)
         node_attributes = [clean(attrs) for attrs in node_attrs.values()]
-        first = graph._graph.next_node_id
-        graph._graph.add_nodes_from(
-            labels,
-            node_attributes + [None] * (len(labels) - len(node_attrs))
-            if any(node_attributes) else None,
-        )
-        graph._graph.add_edges_from(
-            [first + i for i in source_at],
-            [first + i for i in target_at],
-            weights if has_weights else None,
-            edge_attrs if any(edge_attrs) else None,
-        )
-        typecode = "I" if len(labels) <= 2**32 else "Q"
-        pairs = LabelPairs(labels, array(typecode, source_at), array(typecode, target_at))
+
+        # A list of plain (source, target) pairs of strings or integers, the usual input, is
+        # read in Rust
+        fast = None
+        if type(edges) is list:
+            graph = cls(
+                directed=directed,
+                weighted=False if weighted is None else weighted,
+                graph_name=graph_name,
+            )
+            fast = graph._graph._add_label_pairs(
+                edges, list(node_attrs), node_attributes if any(node_attributes) else None
+            )
+        if fast is not None:
+            labels, source_at, target_at = fast
+            typecode = "I" if len(labels) <= 2**32 else "Q"
+            pairs = LabelPairs(labels, array(typecode, source_at), array(typecode, target_at))
+            n_edges = len(edges)
+        else:
+            # Each edge's ends as positions among the nodes, which are the nodes= labels and then
+            # every other endpoint in order of first appearance
+            position = {label: i for i, label in enumerate(node_attrs)}
+            source_at, target_at, weights, edge_attrs = [], [], [], []
+            for item in edges:
+                if type(item) is tuple and len(item) == 2:
+                    # a plain (source, target) pair, the usual item, needs no parsing
+                    source, target = item
+                    weight = attrs = None
+                else:
+                    if not isinstance(item, (tuple, list)) and hasattr(item, "tolist"):
+                        # a NumPy row: its columns share one dtype, so a weighted array holds the
+                        # endpoints as floats
+                        item = [
+                            int(v) if k < 2 and isinstance(v, float) and v.is_integer() else v
+                            for k, v in enumerate(item.tolist())
+                        ]
+                    source, target, weight, attrs = _parse_edge_item(item)
+                    if "weight" in attrs:
+                        attrs = dict(attrs)
+                        weight = attrs.pop("weight")
+                        if weight is not None and not _is_number(weight):
+                            raise TypeError(
+                                f"the weight of edge {(source, target)!r} must be a number; "
+                                f"got {weight!r}"
+                            )
+                    attrs = clean(attrs)
+                if source is None or target is None:
+                    raise ValueError(f"an edge endpoint can't be None; got {(source, target)!r}")
+                s = source if type(source) is str else str(source)
+                t = target if type(target) is str else str(target)
+                source_at.append(position.setdefault(s, len(position)))
+                target_at.append(position.setdefault(t, len(position)))
+                weights.append(None if weight is None else float(weight))
+                edge_attrs.append(attrs)
+            has_weights = any(weight is not None for weight in weights)
+            if weighted is None:
+                weighted = has_weights
+
+            graph = cls(directed=directed, weighted=weighted, graph_name=graph_name)
+            labels = list(position)
+            first = graph._graph.next_node_id
+            graph._graph.add_nodes_from(
+                labels,
+                node_attributes + [None] * (len(labels) - len(node_attrs))
+                if any(node_attributes) else None,
+            )
+            graph._graph.add_edges_from(
+                [first + i for i in source_at],
+                [first + i for i in target_at],
+                weights if has_weights else None,
+                edge_attrs if any(edge_attrs) else None,
+            )
+            typecode = "I" if len(labels) <= 2**32 else "Q"
+            pairs = LabelPairs(labels, array(typecode, source_at), array(typecode, target_at))
+            n_edges = len(source_at)
 
         def count(n: int, noun: str) -> str:
             return f"<{n} {noun}{'' if n == 1 else 's'}>"
 
         # (a list of more than 15 edges can't have a repr of 60 characters or fewer)
         shown = repr(edges) if isinstance(edges, list) and len(edges) <= 15 else ""
-        args = shown if 0 < len(shown) <= 60 else count(len(source_at), "edge")
+        args = shown if 0 < len(shown) <= 60 else count(n_edges, "edge")
         if directed:
             args += ", directed=True"
         if nodes is not None:
@@ -11112,39 +11140,49 @@ class Graph:
         type: str | None,
         label_fn: Callable[[int, int], str] | None = None,
         node_attrs: list[dict] | None = None,
+        labels: list[str] | None = None,
     ) -> list[int]:
         """Add `n` nodes for a structural generator and return their IDs in order.
 
-        With `label=True` each node is labelled `label_fn(node_id, index)`, by default its own
-        ID as a string, so labels match IDs even after deletions. Every label is checked against
-        the graph first, so a clash raises `ValueError` before any node is added. Edges must be
-        wired by the returned IDs, not by label, so that `label=False` works. `node_attrs`, if
-        given, holds one dict of extra attributes per node (e.g. a planted community).
+        With `label=True` each node is labelled `labels[index]` or `label_fn(node_id, index)`,
+        by default its own ID as a string, so labels match IDs even after deletions. Every label
+        is checked against the graph first, so a clash raises `ValueError` before any node is
+        added. Edges must be wired by the returned IDs, not by label, so that `label=False`
+        works. `node_attrs`, if given, holds one dict of extra attributes per node (e.g. a
+        planted community).
         """
         start = self._graph.next_node_id
         ids = list(range(start, start + n))
-        labels: list[str | None] = [None] * n
-        if label:
-            labels = [label_fn(nid, i) if label_fn else str(nid) for i, nid in enumerate(ids)]
-            taken = [lbl for lbl in labels if self._graph.has_node_label(lbl)]
-            if taken or len(set(labels)) < n:
-                raise ValueError(
-                    f"Generated label(s) {taken or labels} already exist in the graph; "
-                    f"pass label=False or relabel the existing nodes"
-                )
+        if not label:
+            labels = None
+        elif label_fn:
+            labels = [label_fn(nid, i) for i, nid in enumerate(ids)]
         attributes = None
         if type or node_attrs is not None:
             base = {"type": type} if type else {}
             extra = node_attrs if node_attrs is not None else [None] * n
             attributes = [{**base, **more} if more else dict(base) or None for more in extra]
-        self._graph.add_nodes_from(labels, attributes)
+        taken = self._graph._add_generated_nodes(n, label, labels, attributes)
+        if taken is not None:
+            raise ValueError(
+                f"Generated label(s) {taken or labels} already exist in the graph; "
+                f"pass label=False or relabel the existing nodes"
+            )
         return ids
 
     def _add_path_edges(self, node_ids: list[int], rel: str | None) -> None:
         self._add_edges_by_ids(node_ids[:-1], node_ids[1:], rel)
 
-    def _add_generated_edges(self, node_ids: list[int], pairs, rel: str | None) -> None:
+    def _add_generated_edges(
+        self, node_ids: list[int] | dict[int, int], pairs, rel: str | None
+    ) -> None:
         """Add an edge for each `(i, j)` index pair, from `node_ids[i]` to `node_ids[j]`."""
+        if not isinstance(pairs, (list, rust.IndexPairs)):
+            pairs = list(pairs)
+        if isinstance(node_ids, list) and self._graph._add_index_edges(
+            node_ids, pairs, rel or None
+        ):
+            return
         sources, targets = [], []
         for i, j in pairs:
             sources.append(node_ids[i])
@@ -11933,21 +11971,15 @@ class Graph:
             raise ValueError("Grid must have at least 1 row and 1 column")
 
         with self._compound("add_grid_2d", f"G.add_grid_2d(rows={rows}, cols={cols})"):
-            # Nodes row by row, labelled "(row,col)"
-            ids = self._add_generated_nodes(
-                rows * cols, label, type, label_fn=lambda _, idx: f"({idx // cols},{idx % cols})"
-            )
-            pairs = []
-            for i in range(rows):
-                for j in range(cols):
-                    current = i * cols + j
-                    # Connect to right neighbor (if exists)
-                    if j < cols - 1:
-                        pairs.append((current, current + 1))
-                    # Connect to bottom neighbor (if exists)
-                    if i < rows - 1:
-                        pairs.append((current, current + cols))
-            self._add_generated_edges(ids, pairs, rel)
+            # Nodes row by row, labelled "(row,col)" (joining each row's head to each column's
+            # tail is much faster than formatting every label)
+            labels = None
+            if label:
+                tails = [f"{j})" for j in range(cols)]
+                labels = [head + tail for head in (f"({i}," for i in range(rows)) for tail in tails]
+            ids = self._add_generated_nodes(rows * cols, label, type, labels=labels)
+            # Each cell's edge to its right neighbor, then the one to the cell below
+            self._add_generated_edges(ids, rust.grid_2d_edges(rows, cols), rel)
         return self
 
     def add_prism_graph(
@@ -23412,8 +23444,9 @@ class Graph:
         spectral gap a large `d`-regular graph can have, so the result mixes random walks and
         spreads information about as fast as possible for its degree. Most candidates pass, so
         few retries are needed. It is NetworkX's `random_regular_expander_graph()`. Each test
-        computes all `n` eigenvalues, which takes time proportional to `n^3`, so the method
-        suits graphs of up to a few thousand nodes.
+        finds the extreme adjacency eigenvalues by sparse subspace iteration (all `n`
+        eigenvalues, in time proportional to `n^3`, below 400 nodes), which takes about a
+        second for 30,000 nodes and `d=4`.
 
         In a directed graph every edge points from the earlier-created node to the later one.
         The graph is appended without touching or connecting to existing nodes, and the whole
@@ -30900,7 +30933,11 @@ class Graph:
         ---------------
         For node $v$, a node $u > v$ belongs to the coset when an isomorphism search of the
         graph onto itself succeeds with every node below $v$ fixed and $v$ sent to $u$ (each
-        enforced by a unique color, which color refinement propagates). The product of the
+        enforced by a unique color, which color refinement propagates). Most searches are never
+        run: only a $u$ that color refinement (with the nodes below $v$ fixed) leaves in $v$'s
+        class can qualify, and taking $v$ from the last node down, the automorphisms already
+        found fix every node below $v$, so a node they carry $v$ to is in the coset without a
+        search, and a failed search rules out every node they carry $u$ to. The product of the
         coset sizes is the order of the automorphism group, by the orbit-stabilizer theorem.
         NetworkX's `ISMAGS.analyze_symmetry()` returns the same cosets for the nodes it
         reaches, though its partition-based search can miss members (on the Petersen graph it
@@ -31761,10 +31798,12 @@ class Graph:
         and that eigenvalue is below `2 sqrt(d - 1) + epsilon`, as NetworkX's
         `is_regular_expander()` does.
 
-        The eigenvalues are computed exactly from the dense adjacency matrix, in time
-        proportional to `n^3`, so the check suits graphs of up to a few thousand nodes. The
-        graph must be undirected and simple, and edge weights are ignored. The whole graph is
-        checked and the current selection is ignored.
+        Only the two largest and two smallest eigenvalues are needed. From 400 nodes up they
+        are found by sparse subspace iteration, accurate to about `1e-11` times `d`, which
+        takes about a second for 30,000 nodes and `d=4`; smaller graphs have their whole
+        spectrum computed from the dense adjacency matrix. The graph must be undirected and
+        simple, and edge weights are ignored. The whole graph is checked and the current
+        selection is ignored.
 
         Checking for expansion is useful for:
 
@@ -48798,9 +48837,11 @@ class Graph:
         count (e.g., a star from a path). Directed motifs are always named `"motif_<size>_<key>"`.
         Classes that do not occur are omitted from the result.
 
-        Every combination of `size=` nodes is checked, so the cost grows roughly as `n^3` for
-        `size=3` and `n^4` for `size=4`. This is fine for graphs with a few hundred nodes but
-        becomes slow on large graphs. Edge weights are ignored.
+        The connected groups are grown outward from each node along its edges (the ESU
+        algorithm of Wernicke, 2006), so each counted group is visited once and no other
+        combination of nodes is looked at. The cost follows the number of groups: it stays low
+        on large sparse graphs and rises on dense graphs and around high-degree hubs, where
+        groups multiply, the more so for `size=4`. Edge weights are ignored.
 
         Parameters
         ----------
@@ -52554,8 +52595,12 @@ class Graph:
 
         return self
 
-    def _membership_from(self, communities) -> dict[int, int]:
-        """Normalize a partition given as an attribute name, a dict, or a list of groups."""
+    def _partition_from(
+        self, communities, labelled: bool = False
+    ) -> tuple[dict[int, int], dict[str, int] | None]:
+        """Normalize a partition given as an attribute name, a dict, or a list of groups. With
+        `labelled`, a list of groups also gives the partition as `_groups_by_label()` would
+        (else `None`)."""
         if isinstance(communities, str):
             raw = self.get_node_attrs(communities)
             if not raw:
@@ -52565,8 +52610,8 @@ class Graph:
         else:
             groups = [list(group) for group in communities]
             # The nonempty groups are numbered in order, as the codes below would be
-            raw = self._graph.membership_from_groups(groups)
-            if raw is None:  # a node doesn't resolve or is listed twice: raise the first error
+            found = self._graph.membership_from_groups(groups, labelled)
+            if found is None:  # a node doesn't resolve or is listed twice: raise the first error
                 raw = {}
                 for i, group in enumerate(groups):
                     for node in group:
@@ -52574,8 +52619,10 @@ class Graph:
                         if nid in raw:
                             self._raise_overlap(nid)
                         raw[nid] = i
-            elif len(raw) == self._graph.num_nodes():
-                return raw
+            else:
+                raw, by_label = found
+                if len(raw) == self._graph.num_nodes():
+                    return raw, by_label
         missing = [n for n in self.get_node_ids(limit=None) if raw.get(n) is None]
         if missing:
             shown = ", ".join(repr(self._node_label(n)) for n in missing[:5])
@@ -52583,10 +52630,10 @@ class Graph:
             raise ValueError(f"Every node must be assigned to a community; missing {shown}{more}")
         # Community keys can be any hashable value; map them to integers
         codes: dict = {}
-        return {n: codes.setdefault(v, len(codes)) for n, v in raw.items()}
+        return {n: codes.setdefault(v, len(codes)) for n, v in raw.items()}, None
 
     def _groups_by_label(self, membership: dict[int, int]) -> dict[str, int]:
-        """A partition from `_membership_from()` keyed by node label, in node ID order, for
+        """A partition from `_partition_from()` keyed by node label, in node ID order, for
         step logs."""
         groups = self._graph.by_label_or_id(membership)
         if groups is None:  # an ID that isn't a node's: raise as `_node_label()` does
@@ -52752,11 +52799,12 @@ class Graph:
         [Communities](../user-guide/communities.qmd#measuring-the-quality-of-a-partition) explains
         why a higher modularity doesn't mean a partition is closer to the truth.
         """
-        membership = self._membership_from(communities)
+        membership, groups = self._partition_from(communities, self._recording_depth == 0)
         q = rust.modularity(self._graph, membership, resolution)
 
         if self._recording_depth == 0:
-            groups = self._groups_by_label(membership)
+            if groups is None:
+                groups = self._groups_by_label(membership)
             k = len(set(membership.values()))
             arg = repr(communities) if isinstance(communities, str) else "communities"
             res = f", resolution={resolution!r}" if resolution != 1.0 else ""
@@ -52885,11 +52933,12 @@ class Graph:
         [Communities](../user-guide/communities.qmd#measuring-the-quality-of-a-partition) explains
         why coverage and performance are best read together.
         """
-        membership = self._membership_from(communities)
+        membership, groups = self._partition_from(communities, self._recording_depth == 0)
         coverage, performance = rust.partition_quality(self._graph, membership)
 
         if self._recording_depth == 0:
-            groups = self._groups_by_label(membership)
+            if groups is None:
+                groups = self._groups_by_label(membership)
             k = len(set(membership.values()))
             arg = repr(communities) if isinstance(communities, str) else "communities"
             self._record_step(
@@ -53034,7 +53083,7 @@ class Graph:
         [Communities](../user-guide/communities.qmd#resolution) explains how the Constant Potts
         Model avoids the resolution limit, and how to choose its resolution.
         """
-        membership = self._membership_from(communities)
+        membership, groups = self._partition_from(communities, self._recording_depth == 0)
         weights = None
         if node_weight_attr is not None:
             raw = self.get_node_attrs(node_weight_attr)
@@ -53044,7 +53093,8 @@ class Graph:
         q = rust.constant_potts_model(self._graph, membership, resolution, weights)
 
         if self._recording_depth == 0:
-            groups = self._groups_by_label(membership)
+            if groups is None:
+                groups = self._groups_by_label(membership)
             k = len(set(membership.values()))
             arg = repr(communities) if isinstance(communities, str) else "communities"
             extra = f", resolution={resolution!r}" if resolution != 1.0 else ""
@@ -53392,13 +53442,14 @@ class Graph:
         )
         ```
         """
-        membership = self._membership_from(communities)
+        membership, groups = self._partition_from(communities, self._recording_depth == 0)
         q = rust.bipartite_modularity(
             self._graph, membership, self._top_ids(top_nodes), resolution
         )
 
         if self._recording_depth == 0:
-            groups = self._groups_by_label(membership)
+            if groups is None:
+                groups = self._groups_by_label(membership)
             k = len(set(membership.values()))
             arg = repr(communities) if isinstance(communities, str) else "communities"
             extra = ", top_nodes=top_nodes" if top_nodes is not None else ""
@@ -57050,27 +57101,55 @@ class Graph:
         [Network biology](../user-guide/network-biology.qmd#growing-a-module-from-seeds) tests a
         module grown on a larger simulated network for its pathway.
         """
-        from math import comb
+        subgraph_nodes = list(dict.fromkeys(self._node_id_or_raise(n) for n in subgraph_nodes))
+        return self._subgraph_enrichment(
+            subgraph_nodes, self._enrichment_tables(attribute), target_value, method
+        )
+
+    def _enrichment_tables(self, attribute: str) -> tuple:
+        """The node count, each node's value of `attribute`, and the nodes holding each value,
+        shared by the subgraphs that `subgraph_enrichment()` tests."""
+        from collections import Counter
 
         all_node_ids = self.get_node_ids(limit=None)
-        subgraph_nodes = list(dict.fromkeys(self._node_id_or_raise(n) for n in subgraph_nodes))
-        n_total = len(all_node_ids)
-        n_sub = len(subgraph_nodes)
-
-        # Collect attribute values for all nodes
         attr_map: dict[int, str | int | float] = self.get_node_attrs(attribute)
+        totals = Counter(attr_map.get(nid) for nid in all_node_ids)
+        return len(all_node_ids), attr_map, totals
+
+    @staticmethod
+    def _subgraph_enrichment(
+        subgraph_nodes: list[int],
+        tables: tuple,
+        target_value: str | int | float | None,
+        method: str,
+    ) -> dict:
+        from collections import Counter
+        from math import comb
+
+        n_total, attr_map, totals = tables
+        n_sub = len(subgraph_nodes)
+        counts = Counter(attr_map.get(nid) for nid in subgraph_nodes)
 
         def _hypergeometric_test(k: int, K: int, n: int, N: int) -> float:
             if N == 0 or n == 0 or K == 0:
                 return 1.0
-            p_value = 0.0
-            for i in range(k, min(K, n) + 1):
-                p_value += (comb(K, i) * comb(N - K, n - i)) / comb(N, n)
-            return min(p_value, 1.0)
+            # P(X >= k) as an exact sum of comb(K, i) * comb(N - K, n - i) over i, each term
+            # from the one before; terms below n - (N - K) are zero
+            last = min(K, n)
+            i = max(k, n - (N - K))
+            if i > last:
+                return 0.0
+            term = comb(K, i) * comb(N - K, n - i)
+            tail = term
+            while i < last:
+                term = term * (K - i) * (n - i) // ((i + 1) * (N - K - n + i + 1))
+                i += 1
+                tail += term
+            return min(tail / comb(N, n), 1.0)
 
         def _test_value(value):
-            K = sum(1 for nid in all_node_ids if attr_map.get(nid) == value)
-            k = sum(1 for nid in subgraph_nodes if attr_map.get(nid) == value)
+            K = totals[value]
+            k = counts[value]
 
             if method == "hypergeometric":
                 p_val = _hypergeometric_test(k, K, n_sub, n_total)
@@ -57248,8 +57327,14 @@ class Graph:
         all_results: dict[int, dict] = {}
         all_p_values: list[tuple[int, str | int | float, float]] = []
 
+        tables = self._enrichment_tables(attribute)
         for cmty_id, members in community_groups.items():
-            enrichment = self.subgraph_enrichment(members, attribute)
+            enrichment = self._subgraph_enrichment(
+                list(dict.fromkeys(self._node_id_or_raise(n) for n in members)),
+                tables,
+                None,
+                "hypergeometric",
+            )
             all_results[cmty_id] = enrichment
             for value, result in enrichment.items():
                 all_p_values.append((cmty_id, value, result["p_value"]))
@@ -63675,26 +63760,26 @@ class Graph:
             f"G.fully_connect_nodes_ws()  # {len(selected)} nodes",
             kind=KIND_TRANSFORM,
         ):
-            # Create edges between all pairs
+            # Create edges between all pairs, tracking the arcs present (both ways round for an
+            # undirected edge) as they are added
+            directed = self.is_directed()
+            arcs = set()
+            for _, s, t in self.get_edges_as_tuples():
+                arcs.add((s, t))
+                if not directed:
+                    arcs.add((t, s))
             for i, source in enumerate(selected):
                 for target in selected[i + 1 :]:
-                    # Check if edge already exists
-                    has_edge = any(
-                        (s == source and t == target)
-                        or (not self.is_directed() and s == target and t == source)
-                        for _, s, t in self.get_edges_as_tuples()
-                    )
-
-                    if not has_edge:
+                    if (source, target) not in arcs:
                         self.add_edge(source, target, **edge_attributes)
+                        arcs.add((source, target))
+                        if not directed:
+                            arcs.add((target, source))
 
                     # For directed graphs, add reverse edge
-                    if self.is_directed():
-                        has_reverse = any(
-                            s == target and t == source for _, s, t in self.get_edges_as_tuples()
-                        )
-                        if not has_reverse:
-                            self.add_edge(target, source, **edge_attributes)
+                    if directed and (target, source) not in arcs:
+                        self.add_edge(target, source, **edge_attributes)
+                        arcs.add((target, source))
 
         return self
 
@@ -63807,16 +63892,14 @@ class Graph:
 
         selected = self.get_selected_edge_ids()
         edges_to_add = []
+        arcs = {(s, t) for _, s, t in self.get_edges_as_tuples()}
 
         for edge_id in selected:
             edge_tuple = self.get_node_ids_by_edge_id(edge_id)
             if edge_tuple:
                 source, target = edge_tuple
                 # Check if reverse edge exists
-                has_reverse = any(
-                    s == target and t == source for _, s, t in self.get_edges_as_tuples()
-                )
-                if not has_reverse:
+                if (target, source) not in arcs:
                     edges_to_add.append((target, source))
 
         # Add reverse edges
@@ -70165,7 +70248,7 @@ class Graph:
         attr_name: str | None = None,
         return_dict: bool = False,
     ) -> Union[dict[int, float], "Graph"]:
-        """
+        r"""
         Calculate the trophic level of every node in a directed graph.
 
         ![Trophic levels](../assets/graphs/trophic-levels.light.svg){.lightbox fig-alt="A food web drawn left to right by trophic level: grass G feeds rabbit R and mouse M, both feed fox F, and mouse and fox feed owl O. Grass is basal at level 1, the rabbit and mouse sit at 2, the fox at 3, and the owl, eating at levels 2 and 3, at 3.5, the top of the table." width="100%"}
@@ -70204,6 +70287,15 @@ class Graph:
         ------
         ValueError
             If the graph is undirected, has no basal node, or has a node not reachable from one.
+
+        Technical Notes
+        ---------------
+        The levels solve $y_i = 1 + \sum_j P_{ij}\, y_j$ over the non-basal nodes, where
+        $P_{ij}$ is node $j$'s share of node $i$'s diet. The system is solved by Gauss-Seidel
+        sweeps that visit the strongly connected components in food-chain order, each sweep
+        taking time proportional to the number of edges. A graph without cycles is solved in
+        a single sweep. If the sweeps converge too slowly, a dense LU solve, in time
+        proportional to `n^3`, takes over.
 
         See Also
         --------
@@ -71990,9 +72082,13 @@ class Graph:
 
         Technical Notes
         ---------------
-        The centrality solves the linear system $(I - \beta A)\, c = \alpha\, A\, \mathbf{1}$
-        by LU decomposition, which puts the dense-graph runtime at $O(n^3)$ time and
-        $O(n^2)$ space. Numerical stability collapses as $\beta$ approaches
+        The centrality solves the linear system $(I - \beta A)\, c = \alpha\, A\, \mathbf{1}$.
+        When $|\beta| < 1/\lambda_{\max}$, the sweeps $c \leftarrow A\mathbf{1} + \beta A c$
+        converge to it (Gauss-Seidel for $\beta > 0$, Jacobi for $\beta < 0$), each in time
+        proportional to the number of edges. Otherwise, or if the sweeps converge too slowly,
+        the system is solved by LU decomposition, in $O(n^3)$ time and $O(n^2)$ space, so
+        a $\beta$ near or past $1/\lambda_{\max}$ can take up to about twice as long as the
+        LU solve alone. Numerical stability collapses as $\beta$ approaches
         $1/\lambda_{\max}$ (the reciprocal of the adjacency spectrum's leading eigenvalue),
         because that is where $I - \beta A$ becomes singular; staying below
         $|\beta| \lesssim 0.9/\lambda_{\max}$ keeps the solve well-conditioned. There is no
@@ -84065,9 +84161,12 @@ class Graph:
 
         Technical Notes
         ---------------
-        Ancestor sets are computed once per node and intersected per pair; within the common
-        ancestors a lowest one is found by walking down while a successor stays common, as in
-        NetworkX's `all_pairs_lowest_common_ancestor`. A pair can have several lowest common
+        Each node's ancestor set is held as a bitset whose bits are ordered deepest generation
+        first, and is propagated once along a topological order; a pair's answer is then the
+        first bit set in both of its nodes' sets, found by ANDing them a word at a time. The
+        deepest common ancestor is always a lowest one, as a successor of it is deeper still.
+        When only a few pairs are asked for, the ancestor sets are found for those nodes alone,
+        by a search up the in-edges of each. A pair can have several lowest common
         ancestors; this method returns the one `lowest_common_ancestor()` would, which may
         differ from NetworkX's choice. With `key=`, all lowest common ancestors of each pair are
         found first (see `all_pairs_all_lowest_common_ancestors()`) and the smallest by `key` is
@@ -84149,11 +84248,10 @@ class Graph:
                 if lcas:
                     result[pair] = min(lcas, key=key)
         else:
-            with self._no_recording():
-                for u, v in todo:
-                    found = self.lowest_common_ancestor(u, v)
-                    if found is not None:
-                        result[(u, v)] = found
+            lcas = rust.lowest_common_ancestors_of_pairs(self._graph, todo, False)
+            for pair, found in zip(todo, lcas):
+                if found:
+                    result[pair] = found[0]
         if self._recording_depth == 0:
             self._record_step(
                 KIND_QUERY,
@@ -84414,25 +84512,9 @@ class Graph:
     def _all_lcas(self, pairs) -> dict[tuple[int, int], list[int]]:
         """Every lowest common ancestor of each `(u, v)` pair of node IDs, sorted by ID: the
         common ancestors (each node counting as its own) with no successor that is also one."""
-        _, succ, pred = self._arc_sets()
-        cache: dict[int, set] = {}
-
-        def ancestors(n):
-            if n not in cache:
-                seen, stack = {n}, [n]
-                while stack:
-                    for p in pred[stack.pop()]:
-                        if p not in seen:
-                            seen.add(p)
-                            stack.append(p)
-                cache[n] = seen
-            return cache[n]
-
-        result = {}
-        for u, v in pairs:
-            common = ancestors(u) & ancestors(v)
-            result[(u, v)] = sorted(x for x in common if not any(c in common for c in succ[x]))
-        return result
+        pairs = list(pairs)
+        lcas = rust.lowest_common_ancestors_of_pairs(self._graph, pairs, True)
+        return dict(zip(pairs, lcas))
 
     def all_lowest_common_ancestors(
         self, node_1: Union[int, str], node_2: Union[int, str]
@@ -84577,8 +84659,8 @@ class Graph:
 
         Technical Notes
         ---------------
-        Each node's ancestor set is computed once and cached; each pair then costs an
-        intersection and a scan of the common ancestors' successors. This follows
+        Each node's ancestor set is computed once, as a bitset; each pair then costs ANDing two
+        bitsets and a scan of the common ancestors' successors. This follows
         `all_pairs_all_lowest_common_ancestors` from NetworkX pull request #7988.
 
         See Also
@@ -85027,10 +85109,12 @@ class Graph:
         paths, walks can repeat nodes and edges. The number of walks of length `k` from node `i` to
         node `j` equals the `(i,j)` entry of `A^k` where `A` is the adjacency matrix.
 
-        This method computes the *k*-th power of the adjacency matrix using fast matrix
-        exponentiation, which is efficient even for large k values.
+        This method steps each node's walk counts along the edges `k` times, or computes the
+        *k*-th power of the adjacency matrix by repeated squaring, whichever is cheaper, so it
+        stays fast for sparse graphs and for large `k` alike.
 
-        Time complexity: `O(V³ × log k)` where `V` is the number of nodes
+        Time complexity: `O(V × k × (V + E))` or `O(V³ × log k)`, whichever is smaller, where `V`
+        is the number of nodes and `E` the number of edges
         Space complexity: `O(V²)`
 
         Parameters
@@ -85054,13 +85138,16 @@ class Graph:
         Technical Notes
         ---------------
         The number of walks of length $k$ from node $i$ to node $j$ is exactly $(A^k)_{ij}$,
-        where $A$ is the adjacency matrix. This routine computes $A^k$ by fast matrix
-        exponentiation (repeated squaring), giving $O(V^3 \log k)$ time and $O(V^2)$ space
-        regardless of how large $k$ grows. Length $0$ returns the identity ($A^0 = I$: each
-        node has one trivial walk to itself), length $1$ returns the adjacency matrix
-        directly (with entries above $1$ for multi-edges), and higher powers can grow
-        astronomically: the total walk count in a complete graph $K_n$ is $n(n - 1)^k$ for
-        length $k$, so budget accordingly.
+        where $A$ is the adjacency matrix. This routine gets the rows of $A^k$ one source at a
+        time, multiplying a row vector by $A$ $k$ times along the edges, which is
+        $O(V k (V + E))$; when $A$ is dense or $k$ is large it instead computes $A^k$ by
+        repeated squaring, $O(V^3 \log k)$, choosing whichever the graph's size makes cheaper.
+        Either way the space is $O(V^2)$, for the result. Length $0$ returns the identity
+        ($A^0 = I$: each node has one trivial walk to itself), length $1$ returns the
+        adjacency matrix directly (with entries above $1$ for multi-edges), and higher powers
+        can grow astronomically: the total walk count in a complete graph $K_n$ is
+        $n(n - 1)^k$ for length $k$. Counts are 64-bit and saturate: a count above
+        $2^{64} - 1$ is returned as $2^{64} - 1$.
 
         The distinction from paths and trails is worth stating: a *walk* may reuse both
         nodes and edges, a *trail* may reuse nodes but not edges, and a *path* may reuse
@@ -103242,10 +103329,10 @@ class Graph:
         Edge weights are ignored (every edge is a 1-ohm resistor). Parallel edges act as
         resistors in parallel, so two edges between the same nodes give a resistance of `0.5`.
         Self-loops are ignored. If the two nodes are in different connected components, no
-        current can flow between them and the result is `float("inf")`. Each call does an
-        `O(m^3)` matrix computation on the component containing the two nodes (`m` nodes);
-        when you need many pairs, `resistance_distance_matrix()` computes them all at once for
-        the cost of a single call.
+        current can flow between them and the result is `float("inf")`. Each call solves a
+        sparse linear system on the component containing the two nodes, which usually takes
+        milliseconds on graphs of thousands of nodes; when you need most pairs,
+        `resistance_distance_matrix()` computes them all at once.
 
         Parameters
         ----------
@@ -103282,9 +103369,14 @@ class Graph:
         metric has a random-walk interpretation via the Chandra-Raghavan-Ruzzo-Smolensky
         commute-time formula $C(u, v) = 2m \cdot \Omega(u, v)$, where $m = |E|$; that
         identity makes $\Omega$ a natural fit for algorithms that reason about mixing
-        times. It is computed as
-        $\Omega(u, v) = L^+_{uu} + L^+_{vv} - 2 L^+_{uv}$ from the Laplacian pseudoinverse
-        $L^+$, at a cost of $O(n^3)$ per call.
+        times. It equals $\Omega(u, v) = L^+_{uu} + L^+_{vv} - 2 L^+_{uv}$, from the
+        Laplacian pseudoinverse $L^+$, but a single pair needs only one linear solve: with
+        $v$ grounded (its row and column removed from $L$), $\Omega(u, v)$ is entry $u$ of
+        the solution $x$ of $L x = e_u$. That system is solved by conjugate gradients with a
+        diagonal preconditioner, each iteration taking time proportional to the number of
+        edges. The error in $\Omega$ is the square of the solution error in the energy norm,
+        so it is far below the solver's tolerance. If the iteration stalls, a dense
+        $O(m^3)$ solve on the component (`m` nodes) takes over.
 
         See Also
         --------
