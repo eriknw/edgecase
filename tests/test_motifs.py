@@ -584,6 +584,36 @@ class TestMotifCensusLarger:
         assert census["path"] == 18  # Each internal node forms a path with its neighbors
         assert "triangle" not in census
 
+    @pytest.mark.parametrize("directed", [False, True])
+    @pytest.mark.parametrize("size", [3, 4])
+    def test_against_every_node_combination(self, directed, size):
+        # Every connected group of `size` nodes, sorted into isomorphism classes; the census
+        # grows the groups along the edges instead, with parallel edges and self-loops ignored
+        import itertools
+
+        for seed in range(6):
+            G, g = _random(seed, directed, n=11)
+            rnd = random.Random(seed)
+            for u, v in rnd.sample(list(G.edges), min(3, G.number_of_edges())):
+                g.add_edge(str(u), str(v))
+            g.add_edge("0", "0")
+            classes: list[list] = []
+            for nodes in itertools.combinations(G, size):
+                sub = G.subgraph(nodes)
+                if not nx.is_connected(sub.to_undirected()):
+                    continue
+                for cls in classes:
+                    if nx.is_isomorphic(cls[0], sub):
+                        cls[1] += 1
+                        break
+                else:
+                    classes.append([sub, 1])
+            census = g.motif_census(size=size)
+            assert sorted(census.values()) == sorted(c for _, c in classes)
+            if not directed and size == 3:
+                triangles = sum(nx.triangles(G).values()) // 3
+                assert census.get("triangle", 0) == triangles
+
 
 # Directed triadic census, validated against NetworkX.
 
