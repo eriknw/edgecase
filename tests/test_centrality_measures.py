@@ -1037,6 +1037,41 @@ class TestVoteRankAndTrophic:
                 [("A", "B"), ("B", "A")]
             ).trophic_levels()
 
+    @pytest.mark.parametrize("weighted", [False, True])
+    def test_trophic_larger_graphs_match_dense_solve(self, weighted):
+        # Cycles, parallel edges and self-loops, over a spanning tree rooted at the basal node
+        rng = random.Random(9)
+        n = 600
+        pairs = [(rng.randrange(i), i) for i in range(1, n)]
+        pairs += [(rng.randrange(1, n), rng.randrange(1, n)) for _ in range(2 * n)]
+        weights = [float(rng.randint(1, 9)) for _ in pairs]
+        g = ec.Graph(directed=True).add_nodes([str(i) for i in range(n)])
+        for (s, t), w in zip(pairs, weights):
+            g.add_edge(str(s), str(t), weight=w)
+        a = np.zeros((n, n))
+        for (s, t), w in zip(pairs, weights):
+            a[t, s] += w if weighted else 1.0
+        p = a[1:, 1:] / a[1:].sum(axis=1)[:, None]
+        rhs = 1.0 + a[1:, 0] / a[1:].sum(axis=1)
+        expected = np.concatenate([[1.0], np.linalg.solve(np.eye(n - 1) - p, rhs)])
+        levels = g.trophic_levels(weighted=weighted, return_dict=True)
+        ours = np.array([levels[g.get_id_from_label(str(i))] for i in range(n)])
+        assert np.max(np.abs(ours - expected)) <= 1e-11 * np.max(expected)
+
+    @pytest.mark.parametrize("forward", [False, True])
+    def test_trophic_long_cycle(self, forward):
+        # A basal node feeding one node of a 2000-cycle: going round the cycle from the
+        # entry, the levels are n + 2, n + 3, ..., whichever way the cycle's edges run
+        n = 2000
+        g = ec.Graph(directed=True).add_nodes(["b"] + [f"c{i}" for i in range(n)])
+        g.add_edge("b", "c0")
+        for i in range(n):
+            g.add_edges([(f"c{i}", f"c{(i + 1) % n}") if forward else (f"c{(i + 1) % n}", f"c{i}")])
+        levels = g.trophic_levels(return_dict=True)
+        for i in range(n):
+            step = i if forward else (n - i) % n
+            assert levels[g.get_id_from_label(f"c{i}")] == pytest.approx(n + 2 + step, rel=1e-13)
+
     def test_trophic_without_non_basal_nodes(self):
         # Every node basal: the empty linear system used to abort the process
         for nodes in ([], ["A"], ["A", "B", "C"]):
