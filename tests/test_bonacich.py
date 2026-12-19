@@ -1,3 +1,5 @@
+import random
+
 import pytest
 from edgecase import Graph
 
@@ -566,3 +568,27 @@ class TestBonacichLargeGraph:
         scores = list(result.values())
         for score in scores[1:]:
             assert abs(score - scores[0]) < 1e-6
+
+
+class TestBonacichAgainstDenseSolve:
+    """Larger graphs, where the sweeps or the LU fallback solve the system."""
+
+    @pytest.mark.parametrize("directed", [False, True])
+    @pytest.mark.parametrize("beta", [0.1, -0.1, 0.2, 0.45])
+    def test_matches_numpy(self, directed, beta):
+        np = pytest.importorskip("numpy")
+        rng = random.Random(5)
+        n = 400
+        pairs = [(str(i), str(i + 1)) for i in range(n - 1)]
+        pairs += [(str(rng.randrange(n)), str(rng.randrange(n))) for _ in range(n)]
+        g = Graph(directed=directed).add_nodes([str(i) for i in range(n)]).add_edges(pairs)
+        a = np.zeros((n, n))
+        for s, t in pairs:
+            a[int(s), int(t)] = 1.0
+            if not directed:
+                a[int(t), int(s)] = 1.0
+        x = np.linalg.solve(np.eye(n) - beta * a, a.sum(axis=1))
+        for normalized, ref in ((False, x * np.sqrt(n / (x @ x))), (True, x / x.sum())):
+            result = g.bonacich_power_centrality(beta=beta, normalized=normalized, return_dict=True)
+            ours = np.array([result[g.get_id_from_label(str(i))] for i in range(n)])
+            assert np.max(np.abs(ours - ref)) <= 1e-10 * np.max(np.abs(ref))
