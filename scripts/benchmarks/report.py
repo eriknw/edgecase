@@ -48,6 +48,18 @@ HEADLINE = {
     "Betweenness (exact)": "Exact betweenness",
 }
 
+# The README's second table, of some of the widest gaps, in its order
+HIGHLIGHTS = {
+    "Triad census": "Triad census",
+    "Harmonic centrality": "Harmonic centrality",
+    "Mean distance": "Mean distance",
+    "Diameter": "Diameter",
+    "Closeness": "Closeness",
+    "Edge betweenness": "Edge betweenness",
+    "Maximum flow value": "Maximum flow",
+    "Spring layout (Fruchterman-Reingold)": "Spring layout",
+}
+
 DATASET_NAMES = {
     "condmat": "condmat",
     "power_grid": "power grid",
@@ -476,6 +488,23 @@ def reflow(text: str) -> str:
     )
 
 
+def overall(rows: list[dict]) -> str:
+    """How EdgeCase did on every task, in a sentence leading into the README's second table."""
+    parts = []
+    for other, name in (("networkx", "NetworkX"), ("igraph", "igraph")):
+        found = ratios(rows, "edgecase", other)
+        faster = sum(r > 1 for r in found)
+        count = f"all {len(found)}" if faster == len(found) else f"{faster} of the {len(found)}"
+        median = fmt_ratio(statistics.median(found))
+        parts.append(f"than {name} on {count} that both finished ({median} at the median)")
+    return textwrap.fill(
+        f"Across all {len(rows)} tasks compared, EdgeCase was faster {' and faster '.join(parts)}. "
+        "Some of the widest gaps, with the speed-up over each library:",
+        100,
+        break_on_hyphens=False,
+    )
+
+
 def headline(rows: list[dict], meta: dict) -> tuple[str, dict]:
     by_task = {row["task"]: row for row in rows}
     found = [(label, by_task[task]) for task, label in HEADLINE.items() if task in by_task]
@@ -518,6 +547,19 @@ def headline(rows: list[dict], meta: dict) -> tuple[str, dict]:
         f'    <img src="{RAW}/benchmarks.light.svg" width="760" alt="{alt}">\n'
         "  </picture>\n</p>"
     )
+    highlights = [
+        [
+            label,
+            dataset_name(row["dataset"]),
+            cell(row, "edgecase", timeout),
+            cell(row, "networkx", timeout),
+            cell(row, "igraph", timeout),
+            speedup(row, "networkx", timeout),
+            speedup(row, "igraph", timeout),
+        ]
+        for task, label in HIGHLIGHTS.items()
+        if (row := by_task.get(task))
+    ]
     note = textwrap.fill(
         f"<sub>{meta['machine']}, Python {meta['python']}, NetworkX {versions['networkx']}, "
         f"python-igraph {versions['igraph']}. The 1-thread column holds EdgeCase to one core. "
@@ -532,6 +574,12 @@ def headline(rows: list[dict], meta: dict) -> tuple[str, dict]:
                 ["Task", "EdgeCase", "1 thread", "NetworkX", "igraph", "Speed-up over NetworkX"],
                 "lrrrrr",
                 body,
+            ),
+            overall(rows),
+            table(
+                ["Task", "Graph", "EdgeCase", "NetworkX", "igraph", "Over NetworkX", "Over igraph"],
+                "llrrrrr",
+                highlights,
             ),
             note,
         ]
