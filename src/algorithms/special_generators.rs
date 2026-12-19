@@ -16,19 +16,23 @@
 //! - expanders: `margulis_gabber_galil_edges`, `chordal_cycle_edges`, `paley_edges`,
 //!   `maybe_regular_expander_edges`, `random_regular_expander_edges`,
 //!   `adjacency_second_eigenvalue`
-//! - deterministic: `sudoku_edges`, `visibility_edges`, `interval_edges`
+//! - deterministic: `grid_2d_edges`, `sudoku_edges`, `visibility_edges`, `interval_edges`
 
 use crate::utils::Seed;
 use std::collections::BTreeSet;
 
-use nalgebra::{DMatrix, SymmetricEigen};
+use nalgebra::SymmetricEigen;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use rand::prelude::*;
 use rand_chacha::ChaCha8Rng;
 use rustc_hash::FxHashSet;
 
-use super::generators::{check_probability, key, make_rng, sample_range, EdgeList};
+use super::generators::{check_probability, key, make_rng, sample_range, EdgeList, IndexPairs};
+use super::sparse_eigen::{
+    block_size, iteration_budget, symmetric_extremal_eigenpairs, CsrMatrix, Extremal,
+    SubspaceOptions,
+};
 
 /// Consecutive failed duplications after which `duplication_divergence_edges` gives up.
 const STALL_LIMIT: usize = 1_000_000;
@@ -353,7 +357,7 @@ pub fn partial_duplication_edges(
 /// with probability `p`; a copy that keeps no edge is discarded and the step retried.
 #[pyfunction]
 #[pyo3(signature = (n, p, seed=None))]
-pub fn duplication_divergence_edges(n: usize, p: f64, seed: Option<Seed>) -> PyResult<EdgeList> {
+pub fn duplication_divergence_edges(n: usize, p: f64, seed: Option<Seed>) -> PyResult<IndexPairs> {
     let seed = seed.map(u64::from);
     check_probability("p", p)?;
     if n < 2 {
@@ -394,7 +398,7 @@ pub fn duplication_divergence_edges(n: usize, p: f64, seed: Option<Seed>) -> PyR
         }
         i += 1;
     }
-    Ok(edges)
+    Ok(IndexPairs(edges))
 }
 
 /// Random clustered graph (Newman 2009), following NetworkX's `random_clustered_graph()`.
@@ -404,7 +408,7 @@ pub fn duplication_divergence_edges(n: usize, p: f64, seed: Option<Seed>) -> PyR
 /// triples. Self-loops and parallel edges are possible.
 #[pyfunction]
 #[pyo3(signature = (joint, seed=None))]
-pub fn random_clustered_edges(joint: Vec<(i64, i64)>, seed: Option<Seed>) -> PyResult<EdgeList> {
+pub fn random_clustered_edges(joint: Vec<(i64, i64)>, seed: Option<Seed>) -> PyResult<IndexPairs> {
     let seed = seed.map(u64::from);
     let mut ilist = Vec::new();
     let mut tlist = Vec::new();
@@ -445,7 +449,7 @@ pub fn random_clustered_edges(joint: Vec<(i64, i64)>, seed: Option<Seed>) -> PyR
         edges.push(key(t[0], t[2]));
         edges.push(key(t[1], t[2]));
     }
-    Ok(edges)
+    Ok(IndexPairs(edges))
 }
 
 // --- internet autonomous systems -------------------------------------------------
@@ -698,7 +702,7 @@ pub fn internet_as_graph(n: usize, seed: Option<Seed>) -> PyResult<AsGraphParts>
 /// images, so the multigraph is 8-regular (self-loops counting twice) with `4 n^2`
 /// edges, each pointing from a node to its image.
 #[pyfunction]
-pub fn margulis_gabber_galil_edges(n: usize) -> EdgeList {
+pub fn margulis_gabber_galil_edges(n: usize) -> IndexPairs {
     let mut edges = Vec::with_capacity(4 * n * n);
     for x in 0..n {
         for y in 0..n {
@@ -713,7 +717,7 @@ pub fn margulis_gabber_galil_edges(n: usize) -> EdgeList {
             }
         }
     }
-    edges
+    IndexPairs(edges)
 }
 
 fn pow_mod(mut base: u64, mut exp: u64, m: u64) -> u64 {
@@ -735,7 +739,7 @@ fn pow_mod(mut base: u64, mut exp: u64, m: u64) -> u64 {
 /// and the graph is 3-regular counting a loop once. NetworkX's `chordal_cycle_graph()`
 /// adds every edge from both ends, doubling all but the self-loops.
 #[pyfunction]
-pub fn chordal_cycle_edges(p: usize) -> EdgeList {
+pub fn chordal_cycle_edges(p: usize) -> IndexPairs {
     let mut edges: EdgeList = (0..p).map(|x| (x, (x + 1) % p)).collect();
     let mut seen = FxHashSet::default();
     for x in 0..p {
@@ -748,14 +752,14 @@ pub fn chordal_cycle_edges(p: usize) -> EdgeList {
             edges.push(key(x, chord));
         }
     }
-    edges
+    IndexPairs(edges)
 }
 
 /// Paley graph on `Z/pZ`: `x -> x + s` for every nonzero square `s`, as in NetworkX's
 /// `paley_graph()`. With `directed=false` each pair appears once, as `(lower, higher)`.
 #[pyfunction]
 #[pyo3(signature = (p, directed=true))]
-pub fn paley_edges(p: usize, directed: bool) -> EdgeList {
+pub fn paley_edges(p: usize, directed: bool) -> IndexPairs {
     let squares: BTreeSet<usize> = (1..p)
         .map(|x| (x as u128 * x as u128 % p as u128) as usize)
         .filter(|&s| s != 0)
@@ -772,7 +776,7 @@ pub fn paley_edges(p: usize, directed: bool) -> EdgeList {
             }
         }
     }
-    edges
+    IndexPairs(edges)
 }
 
 fn check_expander_args(n: usize, d: usize) -> PyResult<()> {
@@ -859,14 +863,28 @@ fn second_eigenvalue(n: usize, edges: &[(usize, usize)]) -> f64 {
     if n < 2 {
         return 0.0;
     }
-    let mut a = DMatrix::<f64>::zeros(n, n);
+    let mut triplets = Vec::with_capacity(2 * edges.len());
     for &(u, v) in edges {
-        a[(u, v)] += 1.0;
+        triplets.push((u, v, 1.0));
         if u != v {
-            a[(v, u)] += 1.0;
+            triplets.push((v, u, 1.0));
         }
     }
-    let mut mags: Vec<f64> = SymmetricEigen::new(a)
+    let a = CsrMatrix::from_triplets(n, triplets);
+    // The two largest magnitudes are among the two largest and the two smallest
+    // eigenvalues, which a sparse solve finds without the full spectrum
+    let mut options = SubspaceOptions::default();
+    if n >= 400 && 8 * block_size(2, &options) <= n {
+        options.max_iter = iteration_budget(&a, 2, &options);
+        let top = symmetric_extremal_eigenpairs(&a, 2, Extremal::Largest, &options);
+        let bottom = symmetric_extremal_eigenpairs(&a, 2, Extremal::Smallest, &options);
+        if let (Some(top), Some(bottom)) = (top, bottom) {
+            let mut mags: Vec<f64> = top.iter().chain(&bottom).map(|p| p.0.abs()).collect();
+            mags.sort_unstable_by(|x, y| y.total_cmp(x));
+            return mags[1];
+        }
+    }
+    let mut mags: Vec<f64> = SymmetricEigen::new(a.to_dense())
         .eigenvalues
         .iter()
         .map(|x| x.abs())
@@ -912,15 +930,34 @@ pub fn random_regular_expander_edges(
 
 // --- deterministic ---------------------------------------------------------------
 
+/// The `rows x cols` grid, its cells numbered row by row: for each cell in turn, the edge to
+/// its right neighbor, then the one to the cell below.
+#[pyfunction]
+pub fn grid_2d_edges(rows: usize, cols: usize) -> IndexPairs {
+    let mut edges = Vec::with_capacity((2 * rows * cols).saturating_sub(rows + cols));
+    for i in 0..rows {
+        for j in 0..cols {
+            let cell = i * cols + j;
+            if j + 1 < cols {
+                edges.push((cell, cell + 1));
+            }
+            if i + 1 < rows {
+                edges.push((cell, cell + cols));
+            }
+        }
+    }
+    IndexPairs(edges)
+}
+
 /// Sudoku graph of order `n`, following NetworkX's `sudoku_graph()`: the `n^4` cells of
 /// an `n^2 x n^2` grid, row by row, joined when they share a row, column or box.
 #[pyfunction]
-pub fn sudoku_edges(n: usize) -> EdgeList {
+pub fn sudoku_edges(n: usize) -> IndexPairs {
     let (n2, n3) = (n * n, n * n * n);
     let n4 = n3 * n;
     let mut edges = Vec::new();
     if n < 2 {
-        return edges;
+        return IndexPairs(edges);
     }
     for row in 0..n2 {
         let start = row * n2;
@@ -951,7 +988,7 @@ pub fn sudoku_edges(n: usize) -> EdgeList {
             }
         }
     }
-    edges
+    IndexPairs(edges)
 }
 
 /// Natural visibility graph of a series: `i < j` are joined when every value strictly
@@ -960,7 +997,7 @@ pub fn sudoku_edges(n: usize) -> EdgeList {
 /// For each `i` the steepest slope seen so far is tracked, so the scan is `O(n^2)`;
 /// slopes are compared by cross-multiplying, which is exact for integer values.
 #[pyfunction]
-pub fn visibility_edges(series: Vec<f64>) -> PyResult<EdgeList> {
+pub fn visibility_edges(series: Vec<f64>) -> PyResult<IndexPairs> {
     if let Some(v) = series.iter().find(|v| !v.is_finite()) {
         return value_error(format!("series values must be finite, got {}", v));
     }
@@ -981,13 +1018,13 @@ pub fn visibility_edges(series: Vec<f64>) -> PyResult<EdgeList> {
             }
         }
     }
-    Ok(edges)
+    Ok(IndexPairs(edges))
 }
 
 /// Interval graph: closed intervals `i < j` are joined when they overlap (touching
 /// endpoints count). Returns the sorted pairs.
 #[pyfunction]
-pub fn interval_edges(intervals: Vec<(f64, f64)>) -> PyResult<EdgeList> {
+pub fn interval_edges(intervals: Vec<(f64, f64)>) -> PyResult<IndexPairs> {
     for &(lo, hi) in &intervals {
         if lo.is_nan() || hi.is_nan() {
             return value_error("interval endpoints must not be NaN");
@@ -1012,7 +1049,7 @@ pub fn interval_edges(intervals: Vec<(f64, f64)>) -> PyResult<EdgeList> {
         active.push(i);
     }
     edges.sort_unstable();
-    Ok(edges)
+    Ok(IndexPairs(edges))
 }
 
 #[cfg(test)]
@@ -1030,11 +1067,21 @@ mod tests {
     }
 
     #[test]
+    fn grid_2d_edge_order() {
+        assert_eq!(
+            grid_2d_edges(2, 3).0,
+            vec![(0, 1), (0, 3), (1, 2), (1, 4), (2, 5), (3, 4), (4, 5)]
+        );
+        assert!(grid_2d_edges(1, 1).0.is_empty());
+        assert_eq!(grid_2d_edges(3, 1).0, vec![(0, 1), (1, 2)]);
+    }
+
+    #[test]
     fn sudoku_edge_count() {
         for n in 2..5 {
             let n4 = n * n * n * n;
             let expected = n4 * (3 * n * n - 2 * n - 1) / 2;
-            let edges = sudoku_edges(n);
+            let edges = sudoku_edges(n).0;
             assert_eq!(edges.len(), expected);
             let distinct: FxHashSet<_> = edges.iter().copied().collect();
             assert_eq!(distinct.len(), expected);
@@ -1044,16 +1091,18 @@ mod tests {
     #[test]
     fn visibility_of_a_valley() {
         // 3 at both ends sees over the dip
-        let edges = visibility_edges(vec![3.0, 1.0, 3.0]).unwrap();
+        let edges = visibility_edges(vec![3.0, 1.0, 3.0]).unwrap().0;
         assert_eq!(edges, vec![(0, 1), (0, 2), (1, 2)]);
         // collinear points block each other
-        let edges = visibility_edges(vec![1.0, 2.0, 3.0]).unwrap();
+        let edges = visibility_edges(vec![1.0, 2.0, 3.0]).unwrap().0;
         assert_eq!(edges, vec![(0, 1), (1, 2)]);
     }
 
     #[test]
     fn interval_overlaps() {
-        let edges = interval_edges(vec![(0.0, 1.0), (1.0, 2.0), (3.0, 4.0), (0.5, 3.0)]).unwrap();
+        let edges = interval_edges(vec![(0.0, 1.0), (1.0, 2.0), (3.0, 4.0), (0.5, 3.0)])
+            .unwrap()
+            .0;
         assert_eq!(edges, vec![(0, 1), (0, 3), (1, 3), (2, 3)]);
     }
 
