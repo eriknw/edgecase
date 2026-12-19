@@ -718,8 +718,13 @@ fn run_matcher(
 
 /// The cosets of the automorphism group of `p` (preserving node and edge colors): for each
 /// node `v`, in index order, the nodes `u >= v` that some automorphism fixing every node below
-/// `v` maps `v` to (`v` itself first). Each candidate is tested with an isomorphism search of
-/// `p` onto itself in which the fixed nodes, and `v` and `u`, get matching unique colors.
+/// `v` maps `v` to (`v` itself first). A candidate is tested with an isomorphism search of `p`
+/// onto itself in which the fixed nodes, and `v` and `u`, get matching unique colors.
+///
+/// Only candidates with `v`'s color after refinement can be in its orbit. Going down from the
+/// last node, every automorphism found so far fixes the nodes below `v`, so their orbits (kept
+/// in a union-find) lie within `v`'s stabilizer's orbits: a node joined to `v` needs no search,
+/// and a failed search rules out the failed node's whole orbit.
 fn cosets(p: &Side) -> Vec<Vec<usize>> {
     let n = p.ids.len();
     // Compact the colors so that fresh unique colors can follow them
@@ -732,30 +737,61 @@ fn cosets(p: &Side) -> Vec<Vec<usize>> {
         .map(|c| palette.binary_search(c).unwrap() as i64)
         .collect();
     let fresh = palette.len() as i64;
+    let (stable, _) = refine(p, p, p.directed);
+    // Every node starts fixed, and each is freed just before its turn
+    let fixed: Vec<i64> = (0..n).map(|i| fresh + i as i64).collect();
     let mut a = p.clone();
     let mut b = p.clone();
-    a.color = base.clone();
-    b.color = base.clone();
-    let mut out = Vec::with_capacity(n);
-    for v in 0..n {
-        let mut orbit = vec![v];
-        let tag = fresh + n as i64;
-        for u in v + 1..n {
-            if base[u] != base[v] || p.deg_out[u] != p.deg_out[v] || p.deg_in[u] != p.deg_in[v] {
-                continue;
-            }
-            a.color[v] = tag;
-            b.color[u] = tag;
-            if !run_matcher(&a, &b, 0, p.directed, 1, &[]).is_empty() {
-                orbit.push(u);
-            }
-            a.color[v] = base[v];
-            b.color[u] = base[u];
+    a.color = fixed.clone();
+    b.color = fixed;
+    let tag = fresh + n as i64;
+    let mut parent: Vec<usize> = (0..n).collect();
+    fn find(parent: &mut [usize], mut x: usize) -> usize {
+        while parent[x] != x {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
         }
-        out.push(orbit);
-        // v is now fixed for the later stabilizers
-        a.color[v] = fresh + v as i64;
-        b.color[v] = fresh + v as i64;
+        x
+    }
+    let mut out = vec![Vec::new(); n];
+    for v in (0..n).rev() {
+        a.color[v] = base[v];
+        b.color[v] = base[v];
+        // Refined again with the nodes below v fixed, if any candidate is left to test
+        let root = find(&mut parent, v);
+        if (v + 1..n).any(|u| stable[u] == stable[v] && find(&mut parent, u) != root) {
+            let local = refine(&a, &a, p.directed).0;
+            let mut failed: Vec<usize> = Vec::new();
+            for u in v + 1..n {
+                if stable[u] != stable[v] || local[u] != local[v] {
+                    continue;
+                }
+                let root = find(&mut parent, u);
+                if root == find(&mut parent, v)
+                    || failed.iter().any(|&f| find(&mut parent, f) == root)
+                {
+                    continue;
+                }
+                a.color[v] = tag;
+                b.color[u] = tag;
+                let found = run_matcher(&a, &b, 0, p.directed, 1, &[]);
+                a.color[v] = base[v];
+                b.color[u] = base[u];
+                match found.first() {
+                    Some(map) => {
+                        for (x, &y) in map.iter().enumerate() {
+                            let (rx, ry) = (find(&mut parent, x), find(&mut parent, y));
+                            parent[rx] = ry;
+                        }
+                    }
+                    None => failed.push(u),
+                }
+            }
+        }
+        let root = find(&mut parent, v);
+        out[v] = std::iter::once(v)
+            .chain((v + 1..n).filter(|&u| find(&mut parent, u) == root))
+            .collect();
     }
     out
 }
