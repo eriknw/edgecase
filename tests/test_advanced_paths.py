@@ -1012,6 +1012,7 @@ class TestPathExtras:
         for G, g, weighted in _extras_cases():
             w = "weight" if weighted else None
             dist = g.floyd_warshall()
+            assert g.floyd_warshall(return_predecessors=True)[0] == dist
             ref = nx.floyd_warshall(G, weight=w)
             for s, row in _relabel(g, dist).items():
                 expected = {t: d for t, d in ref[s].items() if not math.isinf(d)}
