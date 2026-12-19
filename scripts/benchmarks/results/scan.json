@@ -432,7 +432,42 @@
         "tree_decomposition"
       ],
       "load_start": 2.92
+    },
+    {
+      "date": "2026-12-19",
+      "methods": [
+        "assortativity",
+        "assortativity_degree",
+        "authority_centrality",
+        "barycenter",
+        "bethe_hessian_spectrum",
+        "bipartite_closeness_centrality",
+        "center",
+        "closeness_vitality",
+        "count_strongly_connected_components",
+        "edge_connectivity",
+        "estrada_index",
+        "find_isomorphism",
+        "floyd_warshall",
+        "girth",
+        "global_efficiency",
+        "greedy_color",
+        "harmonic_centrality",
+        "hub_centrality",
+        "hyper_wiener_index",
+        "is_isomorphic",
+        "kemeny_constant",
+        "lexicographical_topological_sort",
+        "modularity_spectrum",
+        "spectral_bipartivity",
+        "strongly_connected_components",
+        "subgraph_centrality",
+        "topological_sort",
+        "triadic_census",
+        "wiener_index"
+      ],
+      "load_start": 2.32
     }
   ],
-  "load_end": 6.61
+  "load_end": 3.33
 }
