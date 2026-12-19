@@ -5,6 +5,7 @@
 
 use crate::graph::Graph;
 use pyo3::prelude::*;
+use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, BinaryHeap, VecDeque};
@@ -238,40 +239,104 @@ pub fn shortest_path_predecessors(
     ))
 }
 
+/// Rounds of Floyd-Warshall done together on each row
+const FLOYD_WARSHALL_BLOCK: usize = 16;
+
+/// One Floyd-Warshall round on a row: shorten each of its distances by going through node `k`,
+/// whose own row is `d_via` (with predecessors `p_via`)
+#[inline]
+fn relax(
+    row: &mut [f64],
+    row_pred: &mut [i64],
+    k: usize,
+    d_via: &[f64],
+    p_via: &[i64],
+    preds: bool,
+) {
+    let to_k = row[k];
+    if to_k.is_infinite() {
+        return;
+    }
+    // Selects rather than branches, so the loops vectorize
+    if preds {
+        for (((d, p), &d_via), &p_via) in row
+            .iter_mut()
+            .zip(row_pred.iter_mut())
+            .zip(d_via)
+            .zip(p_via)
+        {
+            let through = to_k + d_via;
+            let better = through < *d;
+            *d = if better { through } else { *d };
+            *p = if better { p_via } else { *p };
+        }
+    } else {
+        for (d, &d_via) in row.iter_mut().zip(d_via) {
+            let through = to_k + d_via;
+            *d = if through < *d { through } else { *d };
+        }
+    }
+}
+
 /// Floyd-Warshall all-pairs distances (negative weights allowed): `(ids, dist, pred)` where
-/// `pred[s][t]` is the node before `t` on a shortest `s`-`t` path (`-1` if none).
+/// `pred[s][t]` is the node before `t` on a shortest `s`-`t` path (`-1` if none). Without
+/// `predecessors`, `pred` is left empty.
 #[pyfunction]
-#[pyo3(signature = (graph, weighted=true))]
+#[pyo3(signature = (graph, weighted=true, predecessors=true))]
 pub fn floyd_warshall(
     graph: &Graph,
     weighted: bool,
+    predecessors: bool,
 ) -> PyResult<(Vec<u64>, Vec<Vec<f64>>, Vec<Vec<i64>>)> {
     let net = Net::new(graph, weighted)?;
     let n = net.ids.len();
     let mut dist = vec![vec![f64::INFINITY; n]; n];
-    let mut pred = vec![vec![-1i64; n]; n];
+    let mut pred = vec![vec![-1i64; if predecessors { n } else { 0 }]; n];
     for u in 0..n {
         dist[u][u] = 0.0;
         for &(v, w, _) in &net.out[u] {
             if w < dist[u][v] && !(u == v && w >= 0.0) {
                 dist[u][v] = w;
-                pred[u][v] = u as i64;
-            }
-        }
-    }
-    for k in 0..n {
-        for i in 0..n {
-            if dist[i][k].is_infinite() {
-                continue;
-            }
-            for j in 0..n {
-                let d = dist[i][k] + dist[k][j];
-                if d < dist[i][j] {
-                    dist[i][j] = d;
-                    pred[i][j] = pred[k][j];
+                if predecessors {
+                    pred[u][v] = u as i64;
                 }
             }
         }
+    }
+    // Round k relaxes every row through node k. A negative distance from k to itself only
+    // ever falls further, so the graph has a negative cycle. Otherwise it's 0, so round k leaves
+    // row k (and column k) alone, and each other row is updated from it independently. The
+    // rounds go in blocks: the pivot rows of a block are worked out first (as they stand at
+    // the start of their rounds), then every row, in parallel, takes all of the block's rounds
+    // in order while it's in cache. That does exactly what the rounds one at a time would.
+    for first in (0..n).step_by(FLOYD_WARSHALL_BLOCK) {
+        let pivots: Vec<usize> = (first..n.min(first + FLOYD_WARSHALL_BLOCK)).collect();
+        let mut via: Vec<(Vec<f64>, Vec<i64>)> = Vec::with_capacity(pivots.len());
+        for &k in &pivots {
+            let (mut row, mut row_pred) = (dist[k].clone(), pred[k].clone());
+            for (j, (d_via, p_via)) in via.iter().enumerate() {
+                relax(
+                    &mut row,
+                    &mut row_pred,
+                    pivots[j],
+                    d_via,
+                    p_via,
+                    predecessors,
+                );
+            }
+            if row[k] < 0.0 {
+                return value_err("the graph has a negative cycle");
+            }
+            via.push((row, row_pred));
+        }
+        dist.par_iter_mut()
+            .zip(pred.par_iter_mut())
+            .with_min_len(4)
+            .for_each(|(row, row_pred)| {
+                for (j, (d_via, p_via)) in via.iter().enumerate() {
+                    relax(row, row_pred, pivots[j], d_via, p_via, predecessors);
+                }
+            });
     }
     if (0..n).any(|i| dist[i][i] < 0.0) {
         return value_err("the graph has a negative cycle");
