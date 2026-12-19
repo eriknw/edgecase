@@ -31596,27 +31596,15 @@ class Graph:
         [Similarity and link prediction](../user-guide/similarity.qmd#isomorphism) compares the
         methods that test whether two graphs are the same.
         """
-        import hashlib
-
         if iterations <= 0:
             raise ValueError("iterations= must be positive")
-        ids, succ, pred, labels = self._wl_labels(node_attr, edge_attr)
-
-        def digest(text):
-            return hashlib.blake2b(text.encode("ascii"), digest_size=digest_size).hexdigest()
-
-        hashes = {n: ([digest(labels[n])] if include_initial_labels else []) for n in ids}
-        rounds = iterations
-        if not node_attr and not edge_attr:
-            rounds -= 1
-            for n in ids:
-                hashes[n].append(digest(labels[n]))
-        for _ in range(rounds):
-            labels = self._wl_step(
-                ids, succ, pred, labels, self.is_directed(), edge_attr, digest_size
-            )
-            for n in ids:
-                hashes[n].append(labels[n])
+        plain = not node_attr and not edge_attr
+        ids, initial, history = self._wl_rounds(
+            node_attr, edge_attr, iterations - plain, digest_size
+        )
+        # Without attributes, the degrees stand in for the first round
+        leading = [initial] * (include_initial_labels + plain)
+        hashes = {n: list(row) for n, row in zip(ids, zip(*leading, *history))}
         if self._recording_depth == 0 and ids:
             final = {n: h[-1] for n, h in hashes.items()}
             classes = {h: i for i, h in enumerate(dict.fromkeys(final[n] for n in sorted(ids)))}
