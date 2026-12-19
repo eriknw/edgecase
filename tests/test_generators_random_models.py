@@ -165,7 +165,9 @@ def test_same_edges_with_or_without_direction(method):
 
 
 class TestRandomRegular:
-    @pytest.mark.parametrize("n,d", [(10, 3), (20, 4), (7, 6), (8, 0), (0, 0)])
+    # d = 32 and 33 straddle the switch between the two ways the edges are stored while drawn
+    @pytest.mark.parametrize("n,d", [(10, 3), (20, 4), (7, 6), (8, 0), (0, 0), (40, 32),
+                                     (40, 33), (34, 33)])
     def test_regular(self, n, d):
         g = ec.Graph().add_random_regular_graph(n=n, d=d, seed=2)
         assert g.count_nodes() == n and g.count_edges() == n * d // 2
