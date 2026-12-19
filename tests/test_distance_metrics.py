@@ -959,6 +959,38 @@ class TestResistanceDistanceAccuracy:
                     else:
                         assert math.isinf(got)
 
+    def test_single_pair_on_larger_graphs(self):
+        np = pytest.importorskip("numpy")
+        # Two components, with parallel edges and self-loops in the larger one
+        rng = random.Random(8)
+        n = 500
+        pairs = [(rng.randrange(i), i) for i in range(1, n)]
+        pairs += [(rng.randrange(n), rng.randrange(n)) for _ in range(n)]
+        pairs += pairs[:20]
+        g = ec.Graph().add_nodes([str(i) for i in range(n + 3)])
+        g.add_edges([(str(s), str(t)) for s, t in pairs] + [("500", "501"), ("501", "502")])
+        lap = np.zeros((n, n))
+        for s, t in pairs:
+            if s != t:
+                lap[s, t] -= 1
+                lap[t, s] -= 1
+                lap[s, s] += 1
+                lap[t, t] += 1
+        pinv = np.linalg.pinv(lap)
+        for _ in range(10):
+            s, t = rng.sample(range(n), 2)
+            expected = pinv[s, s] + pinv[t, t] - 2 * pinv[s, t]
+            assert g.resistance_distance(str(s), str(t)) == pytest.approx(expected, rel=1e-10)
+        assert g.resistance_distance("500", "502") == pytest.approx(2.0, rel=1e-14)
+        assert g.resistance_distance("0", "501") == float("inf")
+
+    def test_single_pair_on_a_long_path(self):
+        # Resistors in series; the conjugate gradients take about n iterations here
+        g = ec.Graph().add_path_graph(3000)
+        ids = sorted(g.get_node_ids(limit=None))
+        assert g.resistance_distance(ids[0], ids[-1]) == pytest.approx(2999, rel=1e-13)
+        assert g.resistance_distance(ids[10], ids[20]) == pytest.approx(10, rel=1e-13)
+
 
 class TestKirchhoffIndex:
     """Test Kirchhoff index calculation."""
