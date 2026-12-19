@@ -463,6 +463,146 @@ pub fn lowest_common_ancestor(graph: &Graph, u: u64, v: u64) -> PyResult<Option<
     Ok(lowest.map(|x| g.ids[x]))
 }
 
+/// Lowest common ancestors of many `(u, v)` pairs in a DAG, one list per pair. With `all`, every
+/// lowest common ancestor in ID order; otherwise the one `lowest_common_ancestor()` returns, or
+/// nothing for a pair without a common ancestor.
+///
+/// Each node's ancestors (itself included) are a bitset over the nodes ranked deepest first, ties
+/// by ID. A successor is always deeper than its predecessor, so the deepest common ancestor has
+/// no common successor: the first bit of `anc(u) & anc(v)` is `lowest_common_ancestor()`'s
+/// answer. The bitsets come from one pass in topological order when most nodes are queried, or
+/// a search up from each queried node otherwise; if caching them would take more than about
+/// 256 MB, each pair searches afresh.
+#[pyfunction]
+pub fn lowest_common_ancestors_of_pairs(
+    graph: &Graph,
+    pairs: Vec<(u64, u64)>,
+    all: bool,
+) -> PyResult<Vec<Vec<u64>>> {
+    const BUDGET_BYTES: usize = 1 << 28;
+    require_directed(graph, "lowest_common_ancestor()")?;
+    if has_self_loop(graph) {
+        return Err(not_a_dag("lowest_common_ancestor()"));
+    }
+    let g = IndexedGraph::new(graph, false);
+    let gens = generations(&g).ok_or_else(|| not_a_dag("lowest_common_ancestor()"))?;
+    let n = g.len();
+    let index_pairs: Vec<(usize, usize)> = pairs
+        .iter()
+        .map(|&(u, v)| Ok((g.index_of(u)?, g.index_of(v)?)))
+        .collect::<PyResult<_>>()?;
+
+    // rank: deepest generation first, then by index (= by ID)
+    let mut order: Vec<usize> = Vec::with_capacity(n);
+    for layer in gens.iter().rev() {
+        order.extend(layer.iter().copied());
+    }
+    let mut rank = vec![0usize; n];
+    for (r, &x) in order.iter().enumerate() {
+        rank[x] = r;
+    }
+    let words = n.div_ceil(64);
+    let set = |bits: &mut [u64], x: usize| bits[rank[x] / 64] |= 1 << (rank[x] % 64);
+
+    // Ancestor bitset of one node, by a search up the in-edges
+    let ancestors_of = |start: usize| -> Vec<u64> {
+        let mut bits = vec![0u64; words];
+        let mut stack = vec![start];
+        set(&mut bits, start);
+        while let Some(x) = stack.pop() {
+            for &(p, _) in &g.inn[x] {
+                let (w, b) = (rank[p] / 64, 1u64 << (rank[p] % 64));
+                if bits[w] & b == 0 {
+                    bits[w] |= b;
+                    stack.push(p);
+                }
+            }
+        }
+        bits
+    };
+
+    let mut queried = vec![false; n];
+    for &(a, b) in &index_pairs {
+        queried[a] = true;
+        queried[b] = true;
+    }
+    let q = queried.iter().filter(|&&x| x).count();
+    let row_bytes = words * 8;
+    // None: search afresh per pair
+    let cache: Option<Vec<Vec<u64>>> = if 64 * q > n && n * row_bytes <= BUDGET_BYTES {
+        // Every node: anc(v) = {v} plus the ancestors of its predecessors, in topological order
+        let mut anc: Vec<Vec<u64>> = vec![Vec::new(); n];
+        for layer in &gens {
+            for &v in layer {
+                let mut bits = vec![0u64; words];
+                set(&mut bits, v);
+                for &(p, _) in &g.inn[v] {
+                    for (o, &x) in bits.iter_mut().zip(&anc[p]) {
+                        *o |= x;
+                    }
+                }
+                anc[v] = bits;
+            }
+        }
+        Some(anc)
+    } else if q * row_bytes <= BUDGET_BYTES {
+        Some(
+            (0..n)
+                .map(|v| {
+                    if queried[v] {
+                        ancestors_of(v)
+                    } else {
+                        Vec::new()
+                    }
+                })
+                .collect(),
+        )
+    } else {
+        None
+    };
+
+    let mut common = vec![0u64; words];
+    let mut out = Vec::with_capacity(index_pairs.len());
+    for &(a, b) in &index_pairs {
+        let fresh;
+        let (anc_a, anc_b) = match &cache {
+            Some(anc) => (&anc[a], &anc[b]),
+            None => {
+                fresh = (ancestors_of(a), ancestors_of(b));
+                (&fresh.0, &fresh.1)
+            }
+        };
+        if !all {
+            let first = anc_a
+                .iter()
+                .zip(anc_b)
+                .enumerate()
+                .find(|(_, (&x, &y))| x & y != 0)
+                .map(|(w, (&x, &y))| order[w * 64 + (x & y).trailing_zeros() as usize]);
+            out.push(first.map(|x| g.ids[x]).into_iter().collect());
+            continue;
+        }
+        for (c, (&x, &y)) in common.iter_mut().zip(anc_a.iter().zip(anc_b)) {
+            *c = x & y;
+        }
+        let in_common = |x: usize| common[rank[x] / 64] >> (rank[x] % 64) & 1 == 1;
+        let mut lowest: Vec<u64> = Vec::new();
+        for (w, &word) in common.iter().enumerate() {
+            let mut bits = word;
+            while bits != 0 {
+                let x = order[w * 64 + bits.trailing_zeros() as usize];
+                bits &= bits - 1;
+                if !g.out[x].iter().any(|&(s, _)| in_common(s)) {
+                    lowest.push(g.ids[x]);
+                }
+            }
+        }
+        lowest.sort_unstable();
+        out.push(lowest);
+    }
+    Ok(out)
+}
+
 /// Every topological ordering of a DAG, in lexicographic order of node IDs (Knuth & Szwarcfiter
 /// style backtracking). `max_sorts` caps the enumeration, since a DAG with few edges can have
 /// up to n! orderings.
