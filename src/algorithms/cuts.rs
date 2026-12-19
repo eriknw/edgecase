@@ -112,26 +112,49 @@ pub fn stoer_wagner(graph: &Graph, capacity: Option<&str>) -> PyResult<(f64, Vec
     }
     let mut w = capacity_maps(graph, &idx, capacity)?;
     let mut members: Vec<Vec<usize>> = (0..n).map(|i| vec![i]).collect();
-    let mut alive = vec![true; n];
+    // The super-nodes left, ascending
+    let mut alive: Vec<usize> = (0..n).collect();
     let mut best = f64::INFINITY;
     let mut best_side: Vec<usize> = Vec::new();
+    let mut key = vec![0.0f64; n];
+    let mut added = vec![false; n];
+    let mut heap: BinaryHeap<(OrdF, std::cmp::Reverse<usize>)> = BinaryHeap::new();
 
     for _ in 0..n - 1 {
-        // Maximum adjacency ordering, from the first alive super-node
-        let start = (0..n).find(|&i| alive[i]).unwrap();
-        let mut key = vec![0.0f64; n];
-        let mut added = vec![false; n];
-        let mut heap: BinaryHeap<(OrdF, std::cmp::Reverse<usize>)> = BinaryHeap::new();
-        for v in 0..n {
-            if alive[v] {
-                heap.push((OrdF(0.0), std::cmp::Reverse(v)));
-            }
+        // Maximum adjacency ordering, from the first alive super-node: repeatedly add the one
+        // most tightly connected to those added so far, the smallest on a tie. Every super-node
+        // starts out with key 0; rather than queueing all of those, they're taken in order from
+        // `alive` whenever nothing queued ranks above key 0.
+        for &v in &alive {
+            key[v] = 0.0;
+            added[v] = false;
         }
+        let start = alive[0];
         key[start] = f64::INFINITY;
+        heap.clear();
         heap.push((OrdF(f64::INFINITY), std::cmp::Reverse(start)));
+        let mut unqueued = 0;
         let mut prev = usize::MAX;
         let mut last = usize::MAX;
-        while let Some((OrdF(k), std::cmp::Reverse(v))) = heap.pop() {
+        loop {
+            let at_zero = alive
+                .get(unqueued)
+                .map(|&v| (OrdF(0.0), std::cmp::Reverse(v)));
+            let (k, v) = match (heap.peek(), at_zero) {
+                (Some(top), Some(zero)) if top.cmp(&zero).is_lt() => {
+                    unqueued += 1;
+                    (0.0, zero.1 .0)
+                }
+                (Some(_), _) => {
+                    let (OrdF(k), std::cmp::Reverse(v)) = heap.pop().unwrap();
+                    (k, v)
+                }
+                (None, Some(zero)) => {
+                    unqueued += 1;
+                    (0.0, zero.1 .0)
+                }
+                (None, None) => break,
+            };
             if added[v] || k < key[v] {
                 continue;
             }
@@ -139,7 +162,7 @@ pub fn stoer_wagner(graph: &Graph, capacity: Option<&str>) -> PyResult<(f64, Vec
             prev = last;
             last = v;
             for (&x, &c) in &w[v] {
-                if alive[x] && !added[x] {
+                if !added[x] {
                     key[x] += c;
                     heap.push((OrdF(key[x]), std::cmp::Reverse(x)));
                 }
@@ -164,7 +187,7 @@ pub fn stoer_wagner(graph: &Graph, capacity: Option<&str>) -> PyResult<(f64, Vec
         w[s].remove(&t);
         let mv = std::mem::take(&mut members[t]);
         members[s].extend(mv);
-        alive[t] = false;
+        alive.remove(alive.binary_search(&t).unwrap());
     }
     let side: FxHashSet<usize> = best_side.into_iter().collect();
     let mut a: Vec<u64> = (0..n)
