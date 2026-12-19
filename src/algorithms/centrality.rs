@@ -891,35 +891,18 @@ pub fn second_order_centrality(graph: &Graph) -> PyResult<FxHashMap<u64, f64>> {
             k[(i, j)] -= 1.0 / d_max;
         }
     }
-    let Some(chol) = k.cholesky() else {
+    let Some(l) = crate::algorithms::cholesky::cholesky(k) else {
         return Err(pyo3::exceptions::PyValueError::new_err(
             "Failed to solve linear system (matrix may be singular)",
         ));
     };
-    let l = chol.l_dirty().as_slice(); // column-major
 
-    // Z_ii = |L^-1 e_i|^2, by forward substitution down the columns of L
-    let z_diag: Vec<f64> = (0..n)
-        .into_par_iter()
-        .map_init(
-            || vec![0.0; n],
-            |x, i| {
-                x[i..].fill(0.0);
-                x[i] = 1.0;
-                let mut norm = 0.0;
-                for c in i..n {
-                    let col = &l[c * n..(c + 1) * n];
-                    let xc = x[c] / col[c];
-                    norm += xc * xc;
-                    if xc != 0.0 {
-                        for (xr, &lr) in x[c + 1..].iter_mut().zip(&col[c + 1..]) {
-                            *xr -= xc * lr;
-                        }
-                    }
-                }
-                norm
-            },
-        )
+    // Z_ii = |L^-1 e_i|^2, the squared norm of column i of L^-1
+    let y = crate::algorithms::cholesky::lower_inverse(&l);
+    let z_diag: Vec<f64> = y
+        .as_slice()
+        .par_chunks(n)
+        .map(|col| col.iter().map(|v| v * v).sum())
         .collect();
 
     // Second order centrality: sqrt(2 * sum(M[:, i]) - n * (n + 1))
