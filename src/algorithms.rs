@@ -61,7 +61,6 @@ pub mod random_models;
 pub mod regularity;
 pub mod rich_club;
 pub mod robustness;
-pub mod simd_intersection;
 pub mod simrank;
 pub mod spanning_trees;
 pub mod sparse_eigen;
