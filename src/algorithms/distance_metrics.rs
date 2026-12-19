@@ -15,13 +15,16 @@
 //!   J. Math. Chem. 12: 81-95.
 
 use crate::algorithms::cholesky::{cholesky, lower_inverse, spd_inverse};
+use crate::algorithms::csr::{levels_from_all, Csr, Positions};
 use crate::algorithms::eigen::symmetric_eigenvalues;
 use crate::algorithms::sparse_solve::{conjugate_gradient, dense_budget, SparseRows};
 use crate::graph::Graph;
 use nalgebra::DMatrix;
 use pyo3::prelude::*;
+use rayon::prelude::*;
 use rustc_hash::FxHashMap;
-use std::collections::VecDeque;
+use std::cmp::{Ordering, Reverse};
+use std::collections::BinaryHeap;
 
 /// Compute the Wiener index of a graph.
 ///
@@ -53,40 +56,33 @@ pub fn wiener_index(graph: &Graph, weight: Option<&str>) -> PyResult<f64> {
         return Ok(0.0);
     }
 
-    // Create node_id to index mapping
+    let use_weights = weight.is_some() && graph.is_weighted();
+    let is_directed = graph.is_directed();
+    if !use_weights {
+        // Each unordered pair comes up twice among the ordered ones
+        let halve = if is_directed { 1.0 } else { 2.0 };
+        return Ok(hop_pair_sum(graph, |d| d).map_or(f64::INFINITY, |s| s as f64 / halve));
+    }
+    if let Some(total) = weighted_pair_sum(graph, &node_ids, !is_directed, |d| d) {
+        return Ok(total);
+    }
+    if !is_directed {
+        return Err(negative_undirected());
+    }
+
+    // Negative weights on a directed graph: a search from each source in turn, which handles
+    // them when there's no negative cycle
     let node_to_idx: FxHashMap<u64, usize> = node_ids
         .iter()
         .enumerate()
         .map(|(idx, &node_id)| (node_id, idx))
         .collect();
 
-    let use_weights = weight.is_some() && graph.is_weighted();
-    let is_directed = graph.is_directed();
-
     let mut total_distance = 0.0;
-
-    // For each source node, compute distances to all other nodes
     for (i, &source) in node_ids.iter().enumerate() {
-        let distances = if use_weights {
-            single_source_dijkstra(graph, source, &node_ids, &node_to_idx)
-        } else {
-            single_source_bfs(graph, source, &node_ids, &node_to_idx)
-        };
-
-        // Sum distances
-        if is_directed {
-            // For directed graphs, sum all distances to other nodes
-            for (j, &dist) in distances.iter().enumerate() {
-                if i != j {
-                    if dist.is_infinite() {
-                        return Ok(f64::INFINITY);
-                    }
-                    total_distance += dist;
-                }
-            }
-        } else {
-            // For undirected graphs, only count pairs where i < j to avoid double counting
-            for &dist in &distances[i + 1..n] {
+        let distances = single_source_dijkstra(graph, source, &node_ids, &node_to_idx);
+        for (j, &dist) in distances.iter().enumerate() {
+            if i != j {
                 if dist.is_infinite() {
                     return Ok(f64::INFINITY);
                 }
@@ -96,6 +92,137 @@ pub fn wiener_index(graph: &Graph, weight: Option<&str>) -> PyResult<f64> {
     }
 
     Ok(total_distance)
+}
+
+/// The error for a negative weight on an undirected graph, where the edge alone, walked back
+/// and forth, makes a negative cycle
+fn negative_undirected() -> PyErr {
+    pyo3::exceptions::PyValueError::new_err(
+        "weighted distances on an undirected graph need non-negative edge weights",
+    )
+}
+
+/// The sum of `term(d)` over the hop distances `d` of every ordered pair of distinct nodes,
+/// or None if some node doesn't reach another
+fn hop_pair_sum(graph: &Graph, term: impl Fn(u64) -> u64 + Sync) -> Option<u128> {
+    let csr = Csr::successors(graph);
+    let n = csr.len();
+    let sums = levels_from_all(&csr, |levels| {
+        (levels.iter().sum::<usize>() == n).then(|| {
+            levels
+                .iter()
+                .enumerate()
+                .map(|(d, &count)| term(d as u64) as u128 * count as u128)
+                .sum::<u128>()
+        })
+    });
+    sums.into_iter().sum()
+}
+
+/// The sum of `term(d)` over the weighted distances `d` from each node to every other (only
+/// to those after it in `node_ids` with `later_only`), from Dijkstra's algorithm run from
+/// every node in parallel. Infinity if some node doesn't reach another, and None on a
+/// negative weight, which Dijkstra's algorithm can't take.
+fn weighted_pair_sum(
+    graph: &Graph,
+    node_ids: &[u64],
+    later_only: bool,
+    term: impl Fn(f64) -> f64 + Sync,
+) -> Option<f64> {
+    let n = node_ids.len();
+    let positions = Positions::of(node_ids);
+    // Each node's out-arcs as (head, weight); parallel edges stay, and the cheapest wins
+    let mut start = vec![0usize; n + 1];
+    let mut arcs: Vec<(usize, usize, f64)> = Vec::new();
+    for edge in graph.get_edges_internal() {
+        let w = edge.weight.unwrap_or(1.0);
+        if w < 0.0 {
+            return None;
+        }
+        // A non-negative self-loop never shortens a path
+        if edge.source != edge.target {
+            let (u, v) = (
+                positions.get(edge.source) as usize,
+                positions.get(edge.target) as usize,
+            );
+            arcs.push((u, v, w));
+            if !graph.is_directed() {
+                arcs.push((v, u, w));
+            }
+        }
+    }
+    for &(u, _, _) in &arcs {
+        start[u + 1] += 1;
+    }
+    for i in 0..n {
+        start[i + 1] += start[i];
+    }
+    let mut fill = start.clone();
+    let mut out = vec![(0u32, 0.0f64); arcs.len()];
+    for &(u, v, w) in &arcs {
+        out[fill[u]] = (v as u32, w);
+        fill[u] += 1;
+    }
+    drop(arcs);
+    let sums: Vec<Option<f64>> = (0..n)
+        .into_par_iter()
+        .map_init(
+            || (vec![f64::INFINITY; n], BinaryHeap::new()),
+            |(dist, heap): &mut (Vec<f64>, BinaryHeap<(Reverse<Cost>, u32)>), s| {
+                dist[s] = 0.0;
+                heap.push((Reverse(Cost(0.0)), s as u32));
+                while let Some((Reverse(Cost(d)), u)) = heap.pop() {
+                    let u = u as usize;
+                    if d > dist[u] {
+                        continue;
+                    }
+                    for &(v, w) in &out[start[u]..start[u + 1]] {
+                        let next = d + w;
+                        if next < dist[v as usize] {
+                            dist[v as usize] = next;
+                            heap.push((Reverse(Cost(next)), v));
+                        }
+                    }
+                }
+                let reached = dist.iter().all(|d| d.is_finite());
+                let from = if later_only { s + 1 } else { 0 };
+                let mut total = 0.0;
+                for (t, &d) in dist.iter().enumerate().skip(from) {
+                    if t != s {
+                        total += term(d);
+                    }
+                }
+                dist.fill(f64::INFINITY);
+                reached.then_some(total)
+            },
+        )
+        .collect();
+    let mut total = 0.0;
+    for sum in sums {
+        match sum {
+            Some(sum) => total += sum,
+            None => return Some(f64::INFINITY),
+        }
+    }
+    Some(total)
+}
+
+/// A distance in a heap, ordered by `f64::total_cmp`
+#[derive(PartialEq)]
+struct Cost(f64);
+
+impl Eq for Cost {}
+
+impl Ord for Cost {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.0.total_cmp(&other.0)
+    }
+}
+
+impl PartialOrd for Cost {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 /// Compute the hyper-Wiener index of an undirected graph (Randić 1993; Klein, Lukovits &
@@ -112,65 +239,16 @@ pub fn hyper_wiener_index(graph: &Graph, weight: Option<&str>) -> PyResult<f64> 
         ));
     }
     let node_ids = graph.get_node_ids();
-    let n = node_ids.len();
-    if n <= 1 {
+    if node_ids.len() <= 1 {
         return Ok(0.0);
     }
-    let node_to_idx: FxHashMap<u64, usize> = node_ids
-        .iter()
-        .enumerate()
-        .map(|(idx, &node_id)| (node_id, idx))
-        .collect();
-    let use_weights = weight.is_some() && graph.is_weighted();
-    let mut total = 0.0;
-    for (i, &source) in node_ids.iter().enumerate() {
-        let distances = if use_weights {
-            single_source_dijkstra(graph, source, &node_ids, &node_to_idx)
-        } else {
-            single_source_bfs(graph, source, &node_ids, &node_to_idx)
-        };
-        for &d in &distances[i + 1..n] {
-            if d.is_infinite() {
-                return Ok(f64::INFINITY);
-            }
-            total += d + d * d;
-        }
+    if !(weight.is_some() && graph.is_weighted()) {
+        // Each pair comes up twice among the ordered ones
+        return Ok(hop_pair_sum(graph, |d| d + d * d).map_or(f64::INFINITY, |s| s as f64 / 4.0));
     }
-    Ok(total / 2.0)
-}
-
-/// Helper: BFS for unweighted single-source shortest paths
-fn single_source_bfs(
-    graph: &Graph,
-    source: u64,
-    node_ids: &[u64],
-    node_to_idx: &FxHashMap<u64, usize>,
-) -> Vec<f64> {
-    let n = node_ids.len();
-    let mut distances = vec![f64::INFINITY; n];
-    let source_idx = node_to_idx[&source];
-    distances[source_idx] = 0.0;
-
-    let mut queue = VecDeque::new();
-    queue.push_back(source);
-
-    while let Some(current) = queue.pop_front() {
-        let current_idx = node_to_idx[&current];
-        let current_dist = distances[current_idx];
-
-        if let Ok(neighbors) = graph.neighbors(current) {
-            for neighbor in neighbors {
-                if let Some(&neighbor_idx) = node_to_idx.get(&neighbor) {
-                    if distances[neighbor_idx].is_infinite() {
-                        distances[neighbor_idx] = current_dist + 1.0;
-                        queue.push_back(neighbor);
-                    }
-                }
-            }
-        }
-    }
-
-    distances
+    weighted_pair_sum(graph, &node_ids, true, |d| d + d * d)
+        .map(|total| total / 2.0)
+        .ok_or_else(negative_undirected)
 }
 
 /// Get edge weight; `Graph::get_edge_weight()` already considers both orientations of an
@@ -187,9 +265,6 @@ fn single_source_dijkstra(
     node_ids: &[u64],
     node_to_idx: &FxHashMap<u64, usize>,
 ) -> Vec<f64> {
-    use std::cmp::Ordering;
-    use std::collections::BinaryHeap;
-
     #[derive(PartialEq)]
     struct State {
         cost: f64,
