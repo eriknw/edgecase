@@ -14,6 +14,7 @@
 //! - Klein, D. J. & Randić, M. (1993). Resistance Distance.
 //!   J. Math. Chem. 12: 81-95.
 
+use crate::algorithms::sparse_solve::{conjugate_gradient, dense_budget, SparseRows};
 use crate::graph::Graph;
 use nalgebra::{DMatrix, SymmetricEigen};
 use pyo3::prelude::*;
@@ -397,6 +398,54 @@ impl ResistanceSetup {
             .collect()
     }
 
+    /// The resistance between `source` and `target` in the component made of `members`, by
+    /// conjugate gradients on the Laplacian with `target` grounded: with unit current
+    /// entering at `source`, the resistance is the potential there. The error in that
+    /// potential is the squared energy norm of the solution error, so it is far below the
+    /// residual. Returns `None` if the iteration stalls within the cost of a dense solve.
+    fn grounded_resistance(&self, members: &[usize], source: usize, target: usize) -> Option<f64> {
+        let mut local = vec![usize::MAX; self.node_ids.len()];
+        let mut next = 0;
+        for &i in members {
+            if i != target {
+                local[i] = next;
+                next += 1;
+            }
+        }
+        let mut rows: SparseRows = vec![Vec::new(); next];
+        let mut nnz = next;
+        for &(i, j) in &self.edges {
+            let (a, b) = (local[i], local[j]);
+            if self.component[i] != self.component[source] {
+                continue;
+            }
+            for (x, y) in [(a, b), (b, a)] {
+                if x != usize::MAX {
+                    rows[x].push((x, 1.0));
+                    if y != usize::MAX {
+                        rows[x].push((y, -1.0));
+                        nnz += 1;
+                    }
+                }
+            }
+        }
+        // Merge repeated entries (degree contributions and parallel edges)
+        for row in &mut rows {
+            row.sort_unstable_by_key(|e| e.0);
+            row.dedup_by(|e, kept| {
+                let same = e.0 == kept.0;
+                if same {
+                    kept.1 += e.1;
+                }
+                same
+            });
+        }
+        let mut b = vec![0.0f64; next];
+        b[local[source]] = 1.0;
+        let budget = dense_budget(members.len(), 2 * nnz + 6 * next, 50);
+        conjugate_gradient(&rows, &b, 1e-12, budget).map(|x| x[local[source]])
+    }
+
     /// Γ = (L + J/m)⁻¹ for the component made of `members` (m nodes), indexed by position in
     /// `members`. L + J/m is symmetric positive definite for a connected component, so a
     /// Cholesky inverse is exact; a pseudoinverse via eigendecomposition loses accuracy when
@@ -454,7 +503,8 @@ impl ResistanceSetup {
 /// - For adjacent nodes connected by a single edge: Ω(i,j) ≤ 1
 /// - Resistance distance satisfies the triangle inequality
 /// - The sum of all resistance distances is the Kirchhoff index
-/// - Time complexity: O(m³) for the component containing the two nodes
+/// - Solved by conjugate gradients on the component's Laplacian with the target grounded, at
+///   O(m + e) per iteration; a dense O(m³) solve is the fallback if the iteration stalls
 ///
 /// # References
 /// - Klein, D. J. & Randić, M. (1993). Resistance Distance. J. Math. Chem. 12: 81-95.
@@ -497,6 +547,9 @@ pub fn resistance_distance(graph: &Graph, source: u64, target: u64) -> PyResult<
     }
 
     let members = setup.members(setup.component[source_idx]);
+    if let Some(resistance) = setup.grounded_resistance(&members, source_idx, target_idx) {
+        return Ok(resistance.max(0.0));
+    }
     let gamma = setup.component_gamma(&members)?;
     let s = members.iter().position(|&i| i == source_idx).unwrap();
     let t = members.iter().position(|&i| i == target_idx).unwrap();
