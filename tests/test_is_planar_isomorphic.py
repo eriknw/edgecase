@@ -564,6 +564,23 @@ class TestWeisfeilerLehman:
             a.weisfeiler_lehman_graph_hash(iterations=0)
         with pytest.raises(ValueError, match="attribute"):
             a.weisfeiler_lehman_graph_hash(node_attr="missing")
+        with pytest.raises(ValueError, match="digest_size"):
+            a.weisfeiler_lehman_graph_hash(digest_size=65)
+        a.set_node_attrs("name", {"A": "Ä", "B": "B", "C": "C", "D": "D"})
+        with pytest.raises(ValueError, match="ASCII"):
+            a.weisfeiler_lehman_graph_hash(node_attr="name")
+
+    def test_parallel_edges_keep_the_first(self):
+        # As in NetworkX, parallel edges collapse to the one added first
+        g = ec.Graph().add_nodes(list("ABC"))
+        g.add_edges([("A", "B", {"k": 1}), ("A", "B", {"k": 2}), ("B", "C", {"k": 1})])
+        single = ec.Graph().add_nodes(list("ABC"))
+        single.add_edges([("A", "B", {"k": 1}), ("B", "C", {"k": 1})])
+        for kw in ({}, {"edge_attr": "k"}):
+            assert g.weisfeiler_lehman_graph_hash(**kw) == single.weisfeiler_lehman_graph_hash(**kw)
+            assert list(g.weisfeiler_lehman_subgraph_hashes(**kw).values()) == list(
+                single.weisfeiler_lehman_subgraph_hashes(**kw).values()
+            )
 
 
 class TestIsomorphismStepHooks:
