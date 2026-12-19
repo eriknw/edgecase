@@ -454,11 +454,7 @@ pub fn modularity_spectrum(py: Python, graph: &Graph, weighted: bool) -> PyResul
         }
         Ok(list.into())
     } else {
-        let mut vals: Vec<f64> = na::SymmetricEigen::new(b)
-            .eigenvalues
-            .iter()
-            .copied()
-            .collect();
+        let mut vals = crate::algorithms::eigen::symmetric_eigenvalues(b);
         vals.sort_by(|x, y| x.total_cmp(y));
         Ok(vals.into_pyobject(py)?.into())
     }
@@ -473,11 +469,7 @@ pub fn bethe_hessian_spectrum(graph: &Graph, r: Option<f64>, weighted: bool) -> 
     if ids.is_empty() {
         return Ok(Vec::new());
     }
-    let mut vals: Vec<f64> = na::SymmetricEigen::new(h)
-        .eigenvalues
-        .iter()
-        .copied()
-        .collect();
+    let mut vals = crate::algorithms::eigen::symmetric_eigenvalues(h);
     vals.sort_by(|x, y| x.total_cmp(y));
     Ok(vals)
 }
@@ -819,11 +811,7 @@ pub fn kemeny_constant(graph: &Graph, weighted: bool) -> PyResult<f64> {
             h[(i, j)] *= s[i] * s[j];
         }
     }
-    let mut vals: Vec<f64> = na::SymmetricEigen::new(h)
-        .eigenvalues
-        .iter()
-        .copied()
-        .collect();
+    let mut vals = crate::algorithms::eigen::symmetric_eigenvalues(h);
     vals.sort_by(|x, y| x.total_cmp(y));
     vals.pop();
     Ok(vals.iter().map(|l| 1.0 / (1.0 - l)).sum())
@@ -858,4 +846,28 @@ pub fn exp_cosh_diagonals(
         }
     }
     Ok((ids, cosh, exp))
+}
+
+/// `tr cosh(A) / tr exp(A)` for the (symmetric) adjacency matrix, the spectral bipartivity
+/// of the whole graph (Estrada and Rodríguez-Velázquez, 2005); 1 for the empty graph. Needs
+/// only the eigenvalues, so it is several times faster than `exp_cosh_diagonals()`.
+#[pyfunction]
+#[pyo3(signature = (graph, weighted=false))]
+pub fn spectral_bipartivity_value(graph: &Graph, weighted: bool) -> PyResult<f64> {
+    require_undirected(graph, "spectral_bipartivity()")?;
+    let (ids, idx) = sorted_ids(graph);
+    if ids.is_empty() {
+        return Ok(1.0);
+    }
+    let vals =
+        crate::algorithms::eigen::symmetric_eigenvalues(dense_adjacency(graph, &idx, weighted));
+    // Both traces are scaled by exp(-shift), so neither overflows
+    let shift = vals.iter().fold(0.0f64, |acc, l| acc.max(l.abs()));
+    let (mut cosh, mut exp) = (0.0, 0.0);
+    for l in vals {
+        let (up, down) = ((l - shift).exp(), (-l - shift).exp());
+        exp += up;
+        cosh += 0.5 * (up + down);
+    }
+    Ok(cosh / exp)
 }
