@@ -1,6 +1,7 @@
 //! Basic structural queries: biconnected components, local bridges, isolated nodes,
 //! barycenters, and the node set of an ego graph.
 
+use crate::algorithms::csr::Positions;
 use crate::algorithms::path_queries::IndexedGraph;
 use crate::graph::Graph;
 use pyo3::prelude::*;
@@ -45,45 +46,71 @@ fn edge_adjacency(graph: &Graph) -> (Vec<u64>, FxHashMap<u64, usize>, Vec<Vec<(u
 #[pyfunction]
 pub fn biconnected_components(graph: &Graph) -> PyResult<Vec<(Vec<u64>, Vec<u64>)>> {
     require_undirected(graph, "biconnected_components()")?;
-    let (ids, idx, adj) = edge_adjacency(graph);
-    let ends: FxHashMap<u64, (usize, usize)> = graph
-        .get_edges_internal()
-        .iter()
-        .filter(|e| e.source != e.target)
-        .map(|e| (e.id, (idx[&e.source], idx[&e.target])))
-        .collect();
+    let (ids, positions) = Positions::of_nodes(graph);
     let n = ids.len();
+    let edges = graph.get_edges_internal();
+    // The ends of each edge (by position in `edges`) other than a self-loop, and the
+    // edge-labelled adjacency `(neighbor, edge)` of each node in `targets[offsets[i]..]`
+    let ends: Vec<(u32, u32)> = edges
+        .iter()
+        .map(|e| (positions.get(e.source), positions.get(e.target)))
+        .collect();
+    let mut offsets = vec![0usize; n + 1];
+    for &(s, t) in &ends {
+        if s != t {
+            offsets[s as usize + 1] += 1;
+            offsets[t as usize + 1] += 1;
+        }
+    }
+    for i in 0..n {
+        offsets[i + 1] += offsets[i];
+    }
+    let mut fill = offsets.clone();
+    let mut targets = vec![(0u32, 0u32); offsets[n]];
+    for (k, &(s, t)) in ends.iter().enumerate() {
+        if s != t {
+            targets[fill[s as usize]] = (t, k as u32);
+            fill[s as usize] += 1;
+            targets[fill[t as usize]] = (s, k as u32);
+            fill[t as usize] += 1;
+        }
+    }
+
+    const NONE: u32 = u32::MAX;
     let mut disc = vec![usize::MAX; n];
     let mut low = vec![0usize; n];
     let mut timer = 0usize;
-    let mut edge_stack: Vec<u64> = Vec::new();
+    let mut edge_stack: Vec<u32> = Vec::new();
+    // `member[v] == c` once node v is in the c-th component
+    let mut member = vec![usize::MAX; n];
     let mut out: Vec<(Vec<u64>, Vec<u64>)> = Vec::new();
 
     for root in 0..n {
-        if disc[root] != usize::MAX || adj[root].is_empty() {
+        if disc[root] != usize::MAX || offsets[root] == offsets[root + 1] {
             continue;
         }
         disc[root] = timer;
         low[root] = timer;
         timer += 1;
-        // (node, edge used to reach it, next neighbor index)
-        let mut frames: Vec<(usize, u64, usize)> = vec![(root, u64::MAX, 0)];
+        // (node, edge used to reach it, next position in `targets`)
+        let mut frames: Vec<(usize, u32, usize)> = vec![(root, NONE, offsets[root])];
         while let Some(&mut (v, pe, ref mut i)) = frames.last_mut() {
-            if *i < adj[v].len() {
-                let (w, eid) = adj[v][*i];
+            if *i < offsets[v + 1] {
+                let (w, k) = targets[*i];
+                let w = w as usize;
                 *i += 1;
-                if eid == pe {
+                if k == pe {
                     continue;
                 }
                 if disc[w] == usize::MAX {
-                    edge_stack.push(eid);
+                    edge_stack.push(k);
                     disc[w] = timer;
                     low[w] = timer;
                     timer += 1;
-                    frames.push((w, eid, 0));
+                    frames.push((w, k, offsets[w]));
                 } else if disc[w] < disc[v] {
                     // back edge (or a parallel edge to the parent), recorded once
-                    edge_stack.push(eid);
+                    edge_stack.push(k);
                     low[v] = low[v].min(disc[w]);
                 }
             } else {
@@ -92,21 +119,25 @@ pub fn biconnected_components(graph: &Graph) -> PyResult<Vec<(Vec<u64>, Vec<u64>
                     low[u] = low[u].min(low[v]);
                     if low[v] >= disc[u] {
                         // u separates v's subtree: everything since the tree edge u-v
-                        let mut edges = Vec::new();
-                        let mut nodes: FxHashSet<usize> = FxHashSet::default();
-                        while let Some(e) = edge_stack.pop() {
-                            let (a, b) = ends[&e];
-                            nodes.insert(a);
-                            nodes.insert(b);
-                            edges.push(e);
-                            if e == pe {
+                        let c = out.len();
+                        let mut edge_ids = Vec::new();
+                        let mut node_ids = Vec::new();
+                        while let Some(k) = edge_stack.pop() {
+                            let (a, b) = ends[k as usize];
+                            for x in [a as usize, b as usize] {
+                                if member[x] != c {
+                                    member[x] = c;
+                                    node_ids.push(ids[x]);
+                                }
+                            }
+                            edge_ids.push(edges[k as usize].id);
+                            if k == pe {
                                 break;
                             }
                         }
-                        let mut node_ids: Vec<u64> = nodes.into_iter().map(|k| ids[k]).collect();
                         node_ids.sort_unstable();
-                        edges.sort_unstable();
-                        out.push((node_ids, edges));
+                        edge_ids.sort_unstable();
+                        out.push((node_ids, edge_ids));
                     }
                 }
             }
