@@ -244,7 +244,56 @@ pub fn modularity(graph: &Graph, membership: &Bound<'_, PyDict>, resolution: f64
     for (slot, code) in entries {
         community[slot] = renumbered.as_ref().map_or(code, |codes| codes[&code]);
     }
+    partition_modularity(graph, &slots, &community, k, resolution)
+}
 
+/// `modularity()` of a partition given as groups of nodes (int IDs or labels), with the
+/// number of nonempty groups and, with `labelled`, the partition as
+/// `Graph.membership_from_groups()` gives it by label. `None` if a node doesn't resolve, is
+/// listed twice, or isn't listed at all.
+#[pyfunction]
+#[pyo3(signature = (graph, groups, resolution=1.0, labelled=false))]
+#[allow(clippy::type_complexity)]
+pub fn modularity_of_groups<'py>(
+    py: Python<'py>,
+    graph: &Graph,
+    groups: Vec<Bound<'py, PyAny>>,
+    resolution: f64,
+    labelled: bool,
+) -> PyResult<Option<(f64, usize, Option<Bound<'py, PyDict>>)>> {
+    let Some(listed) = graph.list_groups(&groups, labelled)? else {
+        return Ok(None);
+    };
+    if listed.nodes.len() != graph.num_nodes() {
+        return Ok(None);
+    }
+    let community: Vec<usize> = listed
+        .at
+        .iter()
+        .map(|&at| {
+            listed
+                .nodes
+                .get(at)
+                .map_or(usize::MAX, |&(_, code, _)| code)
+        })
+        .collect();
+    let q = partition_modularity(graph, &listed.slots, &community, listed.groups, resolution)?;
+    let by_label = if labelled {
+        Some(graph.listed_by_label(py, &listed)?)
+    } else {
+        None
+    };
+    Ok(Some((q, listed.groups, by_label)))
+}
+
+/// Modularity given each node's community (`0..k`) by node slot
+fn partition_modularity(
+    graph: &Graph,
+    slots: &NodeSlots,
+    community: &[usize],
+    k: usize,
+    resolution: f64,
+) -> PyResult<f64> {
     let mut inside = vec![0.0; k];
     let mut out_tot = vec![0.0; k];
     let mut in_tot = vec![0.0; k];
