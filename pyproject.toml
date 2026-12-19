@@ -4,7 +4,9 @@ build-backend = "maturin"
 
 [project]
 name = "edgecase"
-version = "0.1.0"
+# Set from the release tag: maturin reads it from Cargo.toml, which scripts/set_version.py
+# stamps before a build
+dynamic = ["version"]
 description = "High-performance graph analysis library"
 authors = [
     {name = "Rich Iannone", email = "riannone@me.com"}
