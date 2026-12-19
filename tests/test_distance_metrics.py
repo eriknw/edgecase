@@ -572,6 +572,41 @@ class TestWienerIndex:
         # A->B=2, A->C=1, B->C=-1, B->A=2, C->A=3, C->B=5
         assert G.wiener_index() == 12.0
 
+    def test_wiener_index_negative_cycle_raises(self):
+        """A negative cycle, a self-loop included, leaves directed distances undefined."""
+        G = ec.Graph(directed=True, weighted=True).add_nodes(["A", "B", "C"])
+        G.add_edges([("A", "B", 2.0), ("B", "C", -1.0), ("C", "A", -1.5)])
+        with pytest.raises(ValueError, match="negative cycle"):
+            G.wiener_index()
+        assert G.wiener_index(weighted=False) == 9.0
+        loop = ec.Graph(directed=True, weighted=True).add_nodes(["A", "B"])
+        loop.add_edges([("A", "B", 1.0), ("B", "A", 1.0), ("B", "B", -0.5)])
+        with pytest.raises(ValueError, match="negative cycle"):
+            loop.wiener_index()
+
+    def test_wiener_index_negative_weights_match_floyd_warshall(self):
+        """Random digraphs with negative arcs but no negative cycle sum Floyd-Warshall's distances."""
+        rng = random.Random(7)
+        for _ in range(40):
+            n = rng.randrange(2, 12)
+            # Arcs from lower to higher nodes may be negative, and arcs back cost at least the
+            # largest drop along any path, so no cycle is negative. Most graphs get a path each
+            # way through every node, so that every node reaches every other.
+            pairs = [rng.sample(range(n), 2) for _ in range(rng.randrange(n, 4 * n))]
+            if rng.random() < 0.8:
+                pairs += [(i, i + 1) for i in range(n - 1)] + [(i + 1, i) for i in range(n - 1)]
+            arcs = {
+                (u, v): rng.uniform(-3, 4) if u < v else rng.uniform(3 * n, 4 * n) for u, v in pairs
+            }
+            G = ec.Graph(directed=True, weighted=True).add_nodes([str(i) for i in range(n)])
+            G.add_edges([(str(u), str(v), w) for (u, v), w in arcs.items()])
+            dist = G.floyd_warshall()
+            # Floyd-Warshall leaves out the pairs with no path
+            expected = sum(d for s, row in dist.items() for t, d in row.items() if s != t)
+            if any(len(row) < n for row in dist.values()):
+                expected = float("inf")
+            assert G.wiener_index() == pytest.approx(expected, rel=1e-12, abs=1e-9)
+
 
 class TestEstradaIndex:
     """Test Estrada index calculation."""
