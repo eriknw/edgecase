@@ -1213,7 +1213,6 @@ reference:
         - physics
         - polbooks
         - power_grid
-        - soc_livejournal
         - web_google
         - wiki_vote
         - get_dataset_info
