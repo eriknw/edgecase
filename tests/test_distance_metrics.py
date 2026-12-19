@@ -554,6 +554,24 @@ class TestWienerIndex:
         wiener_unweighted = G.wiener_index(weighted=False)
         assert wiener_unweighted == 4.0
 
+    def test_wiener_index_negative_weight_undirected_raises(self):
+        """A negative weight on an undirected edge makes weighted distances undefined."""
+        G = ec.Graph(weighted=True).add_nodes(["A", "B", "C"])
+        G.add_edges([("A", "B", 2.0), ("B", "C", -1.0)])
+        with pytest.raises(ValueError, match="non-negative"):
+            G.wiener_index()
+        with pytest.raises(ValueError, match="non-negative"):
+            G.hyper_wiener_index()
+        assert G.wiener_index(weighted=False) == 4.0
+        assert G.hyper_wiener_index(weighted=False) == 5.0
+
+    def test_wiener_index_negative_weight_directed_acyclic(self):
+        """Negative weights on a directed graph without negative cycles are summed exactly."""
+        G = ec.Graph(directed=True, weighted=True).add_nodes(["A", "B", "C"])
+        G.add_edges([("A", "B", 2.0), ("B", "C", -1.0), ("C", "A", 3.0)])
+        # A->B=2, A->C=1, B->C=-1, B->A=2, C->A=3, C->B=5
+        assert G.wiener_index() == 12.0
+
 
 class TestEstradaIndex:
     """Test Estrada index calculation."""
