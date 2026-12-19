@@ -1,5 +1,7 @@
 """Tests for `Graph.from_edges()`."""
 
+import random
+
 import edgecase as ec
 import numpy as np
 import pytest
@@ -207,6 +209,64 @@ class TestNumPy:
     def test_string_array(self):
         g = ec.Graph.from_edges(np.array([["a", "b"], ["b", "c"]]))
         assert _pairs(g) == ["a--b", "b--c"]
+
+
+class _Text(str):
+    pass
+
+
+def _built(edges, **kwargs):
+    """Everything `from_edges()` builds from `edges` (nodes, edges, each node's neighbors in
+    order, the step), or the error it raises."""
+    try:
+        g = ec.Graph.from_edges(edges, **kwargs)
+    except Exception as error:
+        return type(error), str(error)
+    neighbors = [g._graph.neighbors(n) for n in sorted(g.get_node_ids(limit=None))]
+    delta = g.steps[-1].delta
+    return _nodes(g), _edges(g), neighbors, delta.nodes_added, delta.edges_added
+
+
+def _random_pairs(n=300, labels=60, seed=3):
+    """Pairs with repeats, parallel edges and self-loops, given as both strings and integers."""
+    rng = random.Random(seed)
+    names = [str(i) for i in range(labels)]
+    pairs = []
+    for _ in range(n):
+        s, t = rng.randrange(labels), rng.choice([rng.randrange(labels), None])
+        t = s if t is None else t
+        pairs.append((s if rng.random() < 0.5 else names[s], names[t]))
+    return pairs
+
+
+class TestListOfPairs:
+    """A list of 2-tuples of strings and integers is built in one pass in Rust; any other
+    input, or a list holding anything else, the general way. Both must build the same."""
+
+    @pytest.mark.parametrize(
+        "edges",
+        [
+            [("a", "b"), ("b", "c"), ("c", "a"), ("a", "a"), ("a", "b")],
+            [(1, "2"), ("1", 2), (2, 3)],
+            [(-5, 0), (0, 10**12), ("-5", "0")],
+            [("é", "日本"), ("日本", "")],
+            _random_pairs(),
+            # Not taken by the Rust pass
+            [(1, 2), (2, 3.5)],
+            [(True, 1)],
+            [(10**30, 1), (1, 2)],
+            [("\ud800", "a")],
+            [("a", "b"), ("b", "c", 2)],
+            [("a", "b"), ["b", "c"]],
+            [(_Text("a"), "b")],
+            [("a", None)],
+        ],
+    )
+    @pytest.mark.parametrize(
+        "kwargs", [{}, {"directed": True}, {"nodes": ["x", "b", 3]}, {"nodes": {"b": {"k": 1}}}]
+    )
+    def test_same_as_general_path(self, edges, kwargs):
+        assert _built(edges, **kwargs) == _built(iter(edges), **kwargs)
 
 
 # =============================================================================
