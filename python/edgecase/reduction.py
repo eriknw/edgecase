@@ -142,7 +142,7 @@ def _b64(n: int) -> int:
 
 
 class Levels:
-    """The levels that a summary opens into in the viewer (W15), from `level_host()`, as each
+    """The levels that a summary opens into in the viewer, from `level_host()`, as each
     place that the viewer runs in has them. While they fit in `budget` bytes, as base64 has
     them, the page has all of them; past that (`hosted`), the page has the top level, and the
     blocks come as they open: from the kernel, which builds each one then, for the widget (see
