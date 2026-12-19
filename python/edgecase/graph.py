@@ -28267,10 +28267,10 @@ class Graph:
         [Matrices and spectra](../user-guide/spectral.qmd#what-the-spectrum-reveals) compares the
         karate club with the exactly bipartite Southern Women network.
         """
-        ids, cosh, exp = rust.exp_cosh_diagonals(self._graph, self._use_weights(weighted))
         if nodes is None:
-            value = float(sum(cosh) / sum(exp)) if ids else 1.0
+            value = rust.spectral_bipartivity_value(self._graph, self._use_weights(weighted))
         else:
+            ids, cosh, exp = rust.exp_cosh_diagonals(self._graph, self._use_weights(weighted))
             pos = {n: i for i, n in enumerate(ids)}
             value = {}
             for n in nodes:
