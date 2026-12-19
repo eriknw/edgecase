@@ -31468,18 +31468,15 @@ class Graph:
         that share a hash without being isomorphic.
         """
         import hashlib
-        from collections import Counter
 
         if iterations <= 0:
             raise ValueError("iterations= must be positive")
-        ids, succ, pred, labels = self._wl_labels(node_attr, edge_attr)
         rounds = iterations - (0 if (node_attr or edge_attr) else 1)
-        counts: list = []
-        for _ in range(rounds):
-            labels = self._wl_step(
-                ids, succ, pred, labels, self.is_directed(), edge_attr, digest_size
-            )
-            counts.extend(sorted(Counter(labels.values()).items(), key=lambda x: x[0]))
+        counts = [
+            pair
+            for pairs in self._wl_rounds(node_attr, edge_attr, rounds, digest_size, counts=True)
+            for pair in pairs
+        ]
         value = hashlib.blake2b(
             str(tuple(counts)).encode("ascii"), digest_size=digest_size
         ).hexdigest()
