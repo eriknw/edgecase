@@ -559,3 +559,54 @@ class TestNumberOfWalksConsistency:
         # All nodes should be in inner dicts
         for source, targets in walks.items():
             assert set(targets.keys()) == set(g.get_id_from_label(n) for n in nodes)
+
+
+def _walks_by_matrix_power(g, k):
+    """Exact walk counts from the k-th power of the adjacency matrix, capped at 2**64 - 1."""
+    ids = sorted(g.get_node_ids(limit=None))
+    pos = {n: i for i, n in enumerate(ids)}
+    a = [[0] * len(ids) for _ in ids]
+    for _, s, t in g.get_edges_as_tuples():
+        a[pos[s]][pos[t]] += 1
+        if not g.is_directed():
+            a[pos[t]][pos[s]] += 1
+    p = [[int(i == j) for j in range(len(ids))] for i in range(len(ids))]
+    for _ in range(k):
+        p = [[sum(r[m] * a[m][j] for m in range(len(ids))) for j in range(len(ids))] for r in p]
+    cap = 2**64 - 1
+    return {u: {v: min(p[i][j], cap) for j, v in enumerate(ids)} for i, u in enumerate(ids)}
+
+
+class TestNumberOfWalksMatrixPower:
+    """Agreement with the matrix power, by stepping along the edges (sparse graphs, short walks)
+    and by repeated squaring (dense graphs, long walks), up to saturation at 2**64 - 1."""
+
+    def test_random_multigraphs(self):
+        import random
+
+        for seed in range(40):
+            rnd = random.Random(seed)
+            n = rnd.randint(1, 9)
+            g = Graph(directed=seed % 2 == 0)
+            for i in range(n):
+                g.add_node(label=str(i))
+            for _ in range(rnd.randint(0, 2 * n)):
+                g.add_edge(str(rnd.randrange(n)), str(rnd.randrange(n)))
+            if n > 2:
+                g.delete_node(g.get_id_from_label("1"))
+            for k in (0, 1, 2, 3, 6, 11):
+                assert g.count_walks(k) == _walks_by_matrix_power(g, k)
+
+    def test_dense_and_saturating(self):
+        for n, k, directed in ((6, 9, False), (7, 25, True), (20, 30, False)):
+            g = Graph(directed=directed)
+            for i in range(n):
+                g.add_node(label=str(i))
+            for i in range(n):
+                for j in range(i + 1, n):
+                    g.add_edge(str(i), str(j))
+                    if directed:
+                        g.add_edge(str(j), str(i))
+            assert g.count_walks(k) == _walks_by_matrix_power(g, k)
+        # 19**30 walks between two nodes of K_20 is beyond 64 bits
+        assert g.count_walks(30)[1][2] == 2**64 - 1
