@@ -1602,6 +1602,17 @@ class Graph:
             return [self._resolve_node_id(n) for n in nodes]
         return ids
 
+    def _resolve_pairs(self, pairs) -> list[tuple[int, int]]:
+        """`_resolve_node_id()` of both nodes of each pair, in one call to the core."""
+        pairs = list(pairs)
+        try:
+            ids = self._graph.resolve_node_pairs(pairs)
+        except (TypeError, ValueError):  # not all pairs of two
+            ids = None
+        if ids is None:  # raise the error `_resolve_node_id()` gives for the first bad node
+            return [(self._resolve_node_id(u), self._resolve_node_id(v)) for u, v in pairs]
+        return ids
+
     def _path_delta(self, paths: list[list[int]], **kw) -> StepDelta:
         """A StepDelta highlighting every node and edge on the given ID paths."""
         # dicts as ordered sets: each node and edge once, in order of first appearance
