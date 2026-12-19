@@ -97273,23 +97273,19 @@ class Graph:
         return self._spanning_results(trees, return_subgraphs, weight_attr)
 
     def _edge_triples(
-        self, edge_ids: list[int], weight_attr: str | None, ends: dict | None = None
+        self, edge_ids: list[int], weight_attr: str | None
     ) -> list[tuple[int, int, float]]:
         """`(source_id, target_id, weight)` for each edge ID, the weight read as `weight_attr=`
-        reads it. `ends=` is an `{edge_id: (source_id, target_id)}` map to reuse."""
-        if ends is None:
-            ends = {eid: (s, t) for eid, s, t in self._graph.edges()}
-        values = rust.edge_values(self._graph, edge_ids, weight_attr) if edge_ids else []
-        return [(*ends[eid], w) for eid, w in zip(edge_ids, values)]
+        reads it."""
+        return rust.edge_triples(self._graph, edge_ids, weight_attr)
 
     def _spanning_results(self, trees, return_subgraphs: bool, weight_attr: str | None):
         """Turn an iterator of edge-ID lists into subgraphs or `(source, target, weight)` lists."""
-        ends = None if return_subgraphs else {eid: (s, t) for eid, s, t in self._graph.edges()}
         for eids in trees:
             if return_subgraphs:
                 yield Graph._from_rust(rust.spanning_subgraph(self._graph, eids))
             else:
-                yield self._edge_triples(eids, weight_attr, ends)
+                yield self._edge_triples(eids, weight_attr)
 
     def _constraint_edge_ids(self, specs: list | None, name: str, either_way: bool) -> list[int]:
         """Edge IDs for an `include=`/`exclude=` list of edge IDs and `(u, v)` node pairs.
