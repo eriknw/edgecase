@@ -52751,13 +52751,22 @@ class Graph:
         [Communities](../user-guide/communities.qmd#measuring-the-quality-of-a-partition) explains
         why a higher modularity doesn't mean a partition is closer to the truth.
         """
-        membership, groups = self._partition_from(communities, self._recording_depth == 0)
-        q = rust.modularity(self._graph, membership, resolution)
+        recording = self._recording_depth == 0
+        found = None
+        if not isinstance(communities, (str, dict)):
+            communities = [list(group) for group in communities]
+            # Scored straight from the groups when every node is listed once
+            found = rust.modularity_of_groups(self._graph, communities, resolution, recording)
+        if found is not None:
+            q, k, groups = found
+        else:
+            membership, groups = self._partition_from(communities, recording)
+            q = rust.modularity(self._graph, membership, resolution)
+            k = len(set(membership.values()))
 
-        if self._recording_depth == 0:
+        if recording:
             if groups is None:
                 groups = self._groups_by_label(membership)
-            k = len(set(membership.values()))
             arg = repr(communities) if isinstance(communities, str) else "communities"
             res = f", resolution={resolution!r}" if resolution != 1.0 else ""
             self._record_step(
