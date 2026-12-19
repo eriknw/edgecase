@@ -6,7 +6,7 @@
 //! (1.0 if missing) is used; otherwise every edge counts 1.0. Node orderings are by ID.
 
 use crate::algorithms::sparse_solve::{
-    components_in_dependency_order, dense_budget, fixed_point, SparseRows,
+    components_in_dependency_order, conjugate_gradient, dense_budget, fixed_point, SparseRows,
 };
 use crate::graph::Graph;
 use crate::utils::Seed;
@@ -170,16 +170,126 @@ fn grounded_laplacian_inverse(
             }
         }
     }
-    let inv = l
-        .cholesky()
-        .ok_or_else(|| err("The Laplacian is singular; is the graph connected?"))?
-        .inverse();
+    let inv = crate::algorithms::cholesky::spd_inverse(l)
+        .ok_or_else(|| err("The Laplacian is singular; is the graph connected?"))?;
     for i in 1..n {
         for j in 1..n {
             c[(i, j)] = inv[(i - 1, j - 1)];
         }
     }
     Ok(c)
+}
+
+/// Columns `nodes` of `grounded_laplacian_inverse(n, edges)`, each solved by conjugate
+/// gradients on the sparse grounded Laplacian, at O(n + m) an iteration and on several
+/// threads, run until the residual is down to rounding error. The dense inverse is the
+/// fallback when an iteration stalls, and is used outright when there are so many columns
+/// that it's cheaper.
+fn grounded_columns(
+    n: usize,
+    edges: &[(usize, usize, f64)],
+    nodes: &[usize],
+) -> PyResult<Vec<Vec<f64>>> {
+    use rayon::prelude::*;
+    let dense = || -> PyResult<Vec<Vec<f64>>> {
+        let c = grounded_laplacian_inverse(n, edges)?;
+        Ok(nodes
+            .iter()
+            .map(|&s| c.column(s).iter().copied().collect())
+            .collect())
+    };
+    if n <= 1 || nodes.len() * 8 > n {
+        return dense();
+    }
+    // Node i > 0 is row i - 1
+    let m = n - 1;
+    let mut rows: SparseRows = vec![Vec::new(); m];
+    for &(u, v, w) in edges {
+        for (a, b) in [(u, v), (v, u)] {
+            if a > 0 {
+                rows[a - 1].push((a - 1, w));
+                if b > 0 {
+                    rows[a - 1].push((b - 1, -w));
+                }
+            }
+        }
+    }
+    // Merge repeated entries (degree contributions and parallel edges)
+    for row in &mut rows {
+        row.sort_unstable_by_key(|e| e.0);
+        row.dedup_by(|e, kept| {
+            let same = e.0 == kept.0;
+            if same {
+                kept.1 += e.1;
+            }
+            same
+        });
+    }
+    let nnz: usize = rows.iter().map(Vec::len).sum();
+    let budget = dense_budget(m, 2 * nnz + 6 * m, 50 * nodes.len()) / nodes.len();
+    let columns: Option<Vec<Vec<f64>>> = nodes
+        .par_iter()
+        .map(|&s| {
+            let mut col = vec![0.0f64; n];
+            if s > 0 {
+                let mut b = vec![0.0f64; m];
+                b[s - 1] = 1.0;
+                col[1..].copy_from_slice(&conjugate_gradient(&rows, &b, 0.0, budget)?);
+            }
+            Some(col)
+        })
+        .collect();
+    match columns {
+        Some(columns) => Ok(columns),
+        None => dense(),
+    }
+}
+
+/// The columns of the grounded inverse for the distinct `nodes`, and each node's position
+/// among them
+fn needed_columns(
+    n: usize,
+    edges: &[(usize, usize, f64)],
+    nodes: impl Iterator<Item = usize>,
+) -> PyResult<(Vec<usize>, Vec<Vec<f64>>)> {
+    let mut pos = vec![usize::MAX; n];
+    let mut distinct = Vec::new();
+    for v in nodes {
+        if pos[v] == usize::MAX {
+            pos[v] = distinct.len();
+            distinct.push(v);
+        }
+    }
+    Ok((pos, grounded_columns(n, edges, &distinct)?))
+}
+
+/// For each edge `(u, v, w)`, the total current it carries over all unordered source-target
+/// pairs, Σ_{s<t} |row_s - row_t| for row = w (C[u, ·] - C[v, ·]), on several threads. `c` is
+/// symmetric, so the rows are read down its columns.
+fn edge_throughputs(c: &na::DMatrix<f64>, edges: &[(usize, usize, f64)]) -> Vec<f64> {
+    use rayon::prelude::*;
+    let n = c.nrows();
+    edges
+        .par_iter()
+        .map_init(
+            || vec![0.0f64; n],
+            |row, &(u, v, w)| {
+                for ((r, &a), &b) in row
+                    .iter_mut()
+                    .zip(c.column(u).iter())
+                    .zip(c.column(v).iter())
+                {
+                    *r = w * (a - b);
+                }
+                row.sort_by(|a, b| a.total_cmp(b));
+                // Σ_{s<t} |row_s - row_t| from sorted values
+                row.iter()
+                    .enumerate()
+                    .map(|(i, &x)| (2.0 * i as f64 - (n as f64 - 1.0)) * x)
+                    .sum()
+            },
+        )
+        .collect()
 }
 
 /// Current-flow betweenness (Brandes & Fleischer 2005; Newman's random-walk betweenness):
@@ -200,19 +310,9 @@ pub fn current_flow_betweenness_centrality(
         return Ok(ids.iter().map(|&id| (id, 0.0)).collect());
     }
     let c = grounded_laplacian_inverse(n, &edges)?;
+    let through = edge_throughputs(&c, &edges);
     let mut total = vec![0.0f64; n];
-    let mut row = vec![0.0f64; n];
-    for &(u, v, w) in &edges {
-        for k in 0..n {
-            row[k] = w * (c[(u, k)] - c[(v, k)]);
-        }
-        row.sort_by(|a, b| a.total_cmp(b));
-        // Σ_{s<t} |row_s - row_t| from sorted values
-        let s_e: f64 = row
-            .iter()
-            .enumerate()
-            .map(|(i, &x)| (2.0 * i as f64 - (n as f64 - 1.0)) * x)
-            .sum();
+    for (&(u, v, _), &s_e) in edges.iter().zip(&through) {
         total[u] += 0.5 * s_e;
         total[v] += 0.5 * s_e;
     }
@@ -243,7 +343,7 @@ pub fn current_flow_closeness_centrality(
     Ok((0..n)
         .map(|v| {
             let total: f64 = (0..n)
-                .map(|w| c[(v, v)] + c[(w, w)] - 2.0 * c[(v, w)])
+                .map(|w| c[(v, v)] + c[(w, w)] - 2.0 * c[(w, v)])
                 .sum();
             (ids[v], if total > 0.0 { 1.0 / total } else { 0.0 })
         })
@@ -965,17 +1065,19 @@ pub fn current_flow_betweenness_centrality_subset(
     let srcs = lookup_all(&sources, &idx)?;
     let tgts = lookup_all(&targets, &idx)?;
     let n = ids.len();
-    let c = grounded_laplacian_inverse(n, &edges)?;
+    let (pos, cols) = needed_columns(n, &edges, srcs.iter().chain(&tgts).copied())?;
     let mut total = vec![0.0f64; n];
+    let mut through = vec![0.0f64; n];
     for &s in &srcs {
         for &t in &tgts {
             if s == t {
                 continue;
             }
-            let mut through = vec![0.0f64; n];
+            let (cs, ct) = (&cols[pos[s]], &cols[pos[t]]);
+            through.fill(0.0);
             for &(u, v, w) in &edges {
                 // potential difference across the edge for a unit current from s to t
-                let i = (w * (c[(u, s)] - c[(u, t)] - c[(v, s)] + c[(v, t)])).abs();
+                let i = (w * (cs[u] - ct[u] - cs[v] + ct[v])).abs();
                 through[u] += 0.5 * i;
                 through[v] += 0.5 * i;
             }
@@ -1036,7 +1138,6 @@ pub fn edge_current_flow_betweenness_centrality(
         return Ok(out);
     }
     let triples: Vec<(usize, usize, f64)> = net.iter().map(|&(_, u, v, w)| (u, v, w)).collect();
-    let c = grounded_laplacian_inverse(n, &triples)?;
     let nb = if normalized {
         (n - 1) as f64 * (n - 2) as f64
     } else {
@@ -1046,32 +1147,26 @@ pub fn edge_current_flow_betweenness_centrality(
         (Some(s), Some(t)) => Some((lookup_all(&s, &idx)?, lookup_all(&t, &idx)?)),
         _ => None,
     };
-    let mut row = vec![0.0f64; n];
-    for &(eid, u, v, w) in &net {
-        for k in 0..n {
-            row[k] = w * (c[(u, k)] - c[(v, k)]);
-        }
-        let value = match &subset {
-            None => {
-                let mut sorted = row.clone();
-                sorted.sort_by(|a, b| a.total_cmp(b));
-                // Σ_{s<t} |row_s - row_t| from sorted values
-                sorted
-                    .iter()
-                    .enumerate()
-                    .map(|(i, &x)| (2.0 * i as f64 - (n as f64 - 1.0)) * x)
-                    .sum::<f64>()
-            }
-            Some((srcs, tgts)) => {
-                let mut s_e = 0.0;
-                for &s in srcs {
-                    for &t in tgts {
-                        s_e += 0.5 * (row[s] - row[t]).abs();
+    let values = match &subset {
+        None => edge_throughputs(&grounded_laplacian_inverse(n, &triples)?, &triples),
+        Some((srcs, tgts)) => {
+            let (pos, cols) = needed_columns(n, &triples, srcs.iter().chain(tgts).copied())?;
+            triples
+                .iter()
+                .map(|&(u, v, w)| {
+                    let row = |k: usize| w * (cols[pos[k]][u] - cols[pos[k]][v]);
+                    let mut s_e = 0.0;
+                    for &s in srcs {
+                        for &t in tgts {
+                            s_e += 0.5 * (row(s) - row(t)).abs();
+                        }
                     }
-                }
-                s_e
-            }
-        };
+                    s_e
+                })
+                .collect()
+        }
+    };
+    for (&(eid, ..), value) in net.iter().zip(values) {
         out.insert(eid, if nb > 0.0 { value / nb } else { 0.0 });
     }
     Ok(out)
@@ -1120,22 +1215,28 @@ pub fn approximate_current_flow_betweenness_centrality(
             k, kmax
         )));
     }
-    let c = grounded_laplacian_inverse(n, &edges)?;
     let mut rng = match seed {
         Some(s) => rand_chacha::ChaCha8Rng::seed_from_u64(s),
         None => rand_chacha::ChaCha8Rng::from_entropy(),
     };
+    let pairs: Vec<(usize, usize)> = (0..k)
+        .map(|_| {
+            let s = rng.gen_range(0..n);
+            let mut t = rng.gen_range(0..n - 1);
+            if t >= s {
+                t += 1;
+            }
+            (s, t)
+        })
+        .collect();
+    let (pos, cols) = needed_columns(n, &edges, pairs.iter().flat_map(|&(s, t)| [s, t]))?;
     let mut total = vec![0.0f64; n];
     let mut through = vec![0.0f64; n];
-    for _ in 0..k {
-        let s = rng.gen_range(0..n);
-        let mut t = rng.gen_range(0..n - 1);
-        if t >= s {
-            t += 1;
-        }
-        through.iter_mut().for_each(|x| *x = 0.0);
+    for &(s, t) in &pairs {
+        let (cs, ct) = (&cols[pos[s]], &cols[pos[t]]);
+        through.fill(0.0);
         for &(u, v, w) in &edges {
-            let i = (w * (c[(u, s)] - c[(u, t)] - c[(v, s)] + c[(v, t)])).abs();
+            let i = (w * (cs[u] - ct[u] - cs[v] + ct[v])).abs();
             through[u] += i;
             through[v] += i;
         }
