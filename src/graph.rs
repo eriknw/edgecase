@@ -197,78 +197,6 @@ impl Edge {
     }
 }
 
-/// Union-Find data structure with path-halving and union-by-rank
-/// Used for efficient cycle detection in Kruskal's MST algorithm
-struct UnionFind {
-    parent: FxHashMap<u64, u64>,
-    rank: FxHashMap<u64, usize>,
-}
-
-impl UnionFind {
-    #[allow(dead_code)]
-    #[inline]
-    fn new() -> Self {
-        UnionFind {
-            parent: FxHashMap::default(),
-            rank: FxHashMap::default(),
-        }
-    }
-
-    #[inline]
-    fn with_capacity(capacity: usize) -> Self {
-        UnionFind {
-            parent: FxHashMap::with_capacity_and_hasher(capacity, Default::default()),
-            rank: FxHashMap::with_capacity_and_hasher(capacity, Default::default()),
-        }
-    }
-
-    /// Find the root of element x with path-halving
-    #[inline]
-    fn find(&mut self, mut x: u64) -> u64 {
-        // Initialize if not seen
-        if let std::collections::hash_map::Entry::Vacant(e) = self.parent.entry(x) {
-            e.insert(x);
-            self.rank.insert(x, 0);
-            return x;
-        }
-
-        // Path-halving: make every node point to its grandparent
-        while self.parent[&x] != x {
-            let parent = self.parent[&x];
-            let grandparent = self.parent[&parent];
-            self.parent.insert(x, grandparent);
-            x = parent;
-        }
-        x
-    }
-
-    /// Union two sets. Returns true if they were merged (not already connected)
-    #[inline]
-    fn union(&mut self, a: u64, b: u64) -> bool {
-        let ra = self.find(a);
-        let rb = self.find(b);
-
-        if ra == rb {
-            return false; // Already in same set - would create cycle
-        }
-
-        // Union by rank
-        let rank_a = self.rank[&ra];
-        let rank_b = self.rank[&rb];
-
-        if rank_a < rank_b {
-            self.parent.insert(ra, rb);
-        } else if rank_a > rank_b {
-            self.parent.insert(rb, ra);
-        } else {
-            self.parent.insert(rb, ra);
-            self.rank.insert(ra, rank_a + 1);
-        }
-
-        true
-    }
-}
-
 /// Unit-capacity max flow on nodes `0..n`, set up once for many flows over the same graph.
 /// Each edge is a pair of arcs `2k` and `2k + 1`, so `arc ^ 1` is the reverse of `arc`.
 struct UnitFlow {
@@ -1615,6 +1543,18 @@ impl Graph {
     /// one: a bool, another type, or an ID or label not in the graph
     pub fn resolve_node_ids(&self, nodes: Vec<Bound<'_, PyAny>>) -> Option<Vec<u64>> {
         nodes.iter().map(|node| self.resolve_node(node)).collect()
+    }
+
+    /// `resolve_node_ids()` for both nodes of each pair
+    #[allow(clippy::type_complexity)]
+    pub fn resolve_node_pairs(
+        &self,
+        pairs: Vec<(Bound<'_, PyAny>, Bound<'_, PyAny>)>,
+    ) -> Option<Vec<(u64, u64)>> {
+        pairs
+            .iter()
+            .map(|(u, v)| Some((self.resolve_node(u)?, self.resolve_node(v)?)))
+            .collect()
     }
 
     /// A partition given as groups of nodes (int IDs or labels) as `{node ID: group}`, in the
@@ -3818,43 +3758,15 @@ impl Graph {
     /// Returns HashMap of node -> eccentricity
     /// Eccentricity is infinity if graph is disconnected
     fn compute_eccentricities(&self) -> FxHashMap<u64, Option<usize>> {
-        let n = self.num_nodes();
-        let mut eccentricities = FxHashMap::with_capacity_and_hasher(n, Default::default());
-
-        for &node in self.nodes.keys() {
-            // BFS to find max distance from this node
-            let mut visited = FxHashSet::with_capacity_and_hasher(n, Default::default());
-            let mut queue = std::collections::VecDeque::with_capacity(n);
-            let mut distances: FxHashMap<u64, usize> =
-                FxHashMap::with_capacity_and_hasher(n, Default::default());
-
-            visited.insert(node);
-            queue.push_back(node);
-            distances.insert(node, 0);
-
-            while let Some(current) = queue.pop_front() {
-                let current_dist = *distances.get(&current).unwrap();
-
-                if let Some(neighbors) = self.adjacency_list.get(&current) {
-                    for &neighbor in neighbors {
-                        if !visited.contains(&neighbor) {
-                            visited.insert(neighbor);
-                            distances.insert(neighbor, current_dist + 1);
-                            queue.push_back(neighbor);
-                        }
-                    }
-                }
-            }
-
-            // For unconnected graphs:
-            // - If all nodes reachable: eccentricity = max distance
-            // - If only some reachable: eccentricity = max distance within component (for unconnected=true)
-            //   or None (for unconnected=false, handled by caller)
-            let max_dist = distances.values().max().copied().unwrap_or(0);
-            eccentricities.insert(node, Some(max_dist));
-        }
-
-        eccentricities
+        // Each node's eccentricity covers the nodes it reaches (its component, for unconnected
+        // graphs); callers needing every node reached check connectivity themselves
+        let csr = crate::algorithms::csr::Csr::successors(self);
+        let reach = crate::algorithms::csr::reach_from_all(&csr);
+        csr.ids
+            .iter()
+            .zip(reach)
+            .map(|(&id, r)| (id, Some(r.eccentricity)))
+            .collect()
     }
 
     /// Get periphery nodes (nodes with maximum eccentricity)
@@ -3957,23 +3869,22 @@ impl Graph {
     /// with eccentricity 0. Empty when no node qualifies, e.g. a directed in-star.
     fn center_eccentricities(&self) -> FxHashMap<u64, usize> {
         let components = self.weakly_connected_components();
-        let all_singletons = components.iter().all(|c| c.len() == 1);
-        let mut result: FxHashMap<u64, usize> = FxHashMap::default();
-        for component in &components {
-            if component.len() == 1 {
-                if all_singletons {
-                    result.insert(component[0], 0);
-                }
-                continue;
-            }
-            for &node in component {
-                let distances = self.bfs_distances(node);
-                if distances.len() == component.len() {
-                    result.insert(node, distances.values().max().copied().unwrap_or(0));
-                }
-            }
+        if components.iter().all(|c| c.len() == 1) {
+            return components.iter().map(|c| (c[0], 0)).collect();
         }
-        result
+        let size: FxHashMap<u64, usize> = components
+            .iter()
+            .filter(|c| c.len() > 1)
+            .flat_map(|c| c.iter().map(move |&node| (node, c.len())))
+            .collect();
+        let csr = crate::algorithms::csr::Csr::successors(self);
+        let reach = crate::algorithms::csr::reach_from_all(&csr);
+        csr.ids
+            .iter()
+            .zip(reach)
+            .filter(|&(node, r)| size.get(node) == Some(&r.reached))
+            .map(|(&node, r)| (node, r.eccentricity))
+            .collect()
     }
 
     /// Get mean distance (average shortest path length)
@@ -3994,31 +3905,19 @@ impl Graph {
             return None;
         }
 
-        let mut total_distance: usize = 0;
-        let mut path_count: usize = 0;
-
-        // Compute shortest paths from each node using BFS
-        for &start_node in self.nodes.keys() {
-            let distances = self.bfs_distances(start_node);
-
-            // If unconnected=false and graph is disconnected, return None
-            if !unconnected && distances.len() != self.num_nodes() {
-                return None;
-            }
-
-            // Sum all distances (excluding the distance to self, which is 0)
-            for (&target, &dist) in distances.iter() {
-                if target != start_node {
-                    total_distance += dist;
-                    path_count += 1;
-                }
-            }
+        let csr = crate::algorithms::csr::Csr::successors(self);
+        let reach = crate::algorithms::csr::reach_from_all(&csr);
+        // unconnected=false needs every node to reach every other
+        if !unconnected && reach.iter().any(|r| r.reached != csr.len()) {
+            return None;
         }
-
-        if path_count == 0 {
+        // Pairs at distance zero (each node to itself) are left out
+        let total: u64 = reach.iter().map(|r| r.total).sum();
+        let pairs: usize = reach.iter().map(|r| r.reached - 1).sum();
+        if pairs == 0 {
             None
         } else {
-            Some(total_distance as f64 * (1.0 / path_count as f64))
+            Some(total as f64 * (1.0 / pairs as f64))
         }
     }
 
@@ -4792,41 +4691,11 @@ impl Graph {
     /// vitality(v) = sum_distances(G) - sum_distances(G - v)
     /// Higher values indicate more important nodes
     ///
-    /// Performance: Uses parallel BFS (via Rayon) for ~linear speedup with cores
-    /// Complexity: O(V²E / num_cores) with parallelization
+    /// One breadth-first search per source, on several threads, with only the distances that
+    /// removing each node changes re-solved (see `node_vitality::hop_vitalities`)
     #[inline]
     fn get_closeness_vitality(&self) -> FxHashMap<u64, f64> {
-        use rayon::prelude::*;
-
-        let n = self.num_nodes();
-        if n == 0 {
-            return FxHashMap::default();
-        }
-
-        // Compute total distances in original graph (parallelized)
-        let original_total = self.compute_total_distances_parallel();
-
-        // Collect node IDs to iterate over
-        let mut node_ids = Vec::with_capacity(n);
-        node_ids.extend(self.nodes.keys().copied());
-
-        // Compute vitality for each node in parallel
-        let vitality_vec: Vec<(u64, f64)> = node_ids
-            .par_iter()
-            .map(|&node| {
-                // Compute total distances without this node
-                let total_without = self.compute_total_distances_without_node(node);
-
-                // Vitality is the difference (higher = more important)
-                let vital = original_total - total_without;
-                (node, vital)
-            })
-            .collect();
-
-        // Convert to HashMap with preallocated capacity
-        let mut result = FxHashMap::with_capacity_and_hasher(n, Default::default());
-        result.extend(vitality_vec);
-        result
+        crate::algorithms::node_vitality::hop_closeness_vitality(self)
     }
 
     /// Get reciprocity (fraction of reciprocal edges in a directed graph)
@@ -5649,78 +5518,98 @@ impl Graph {
             }
         };
 
-        // a[(u, v)]: total weight of the edges u -> v (parallel edges add up; an undirected
-        // edge counts in both orientations)
-        let mut a: FxHashMap<(u64, u64), f64> = FxHashMap::default();
-        // Neighbors of each node, ignoring direction (in- and out-neighbors), as in NetworkX's
-        // `all_neighbors()`; a self-loop makes a node its own neighbor
-        let mut neighbors: FxHashMap<u64, FxHashSet<u64>> = FxHashMap::default();
+        // Each node's neighbors ignoring direction (in- and out-neighbors, as in NetworkX's
+        // `all_neighbors()`; a self-loop makes a node its own neighbor), by slot, with the
+        // mutual tie strength m(u, v) = a_uv + a_vu, where a_uv is the total weight of the
+        // edges u -> v (an undirected edge counts in both orientations, a self-loop once)
+        let slots = NodeSlots::new(self);
+        let len = slots.len;
+        let mut arcs: Vec<(u32, u32, f64)> = Vec::with_capacity(2 * self.edges.len());
         for edge in &self.edges {
+            let (s, t) = (
+                slots.slot(edge.source) as u32,
+                slots.slot(edge.target) as u32,
+            );
             let w = weight_of(edge);
-            *a.entry((edge.source, edge.target)).or_insert(0.0) += w;
-            if !self.directed && edge.source != edge.target {
-                *a.entry((edge.target, edge.source)).or_insert(0.0) += w;
-            }
-            neighbors
-                .entry(edge.source)
-                .or_default()
-                .insert(edge.target);
-            neighbors
-                .entry(edge.target)
-                .or_default()
-                .insert(edge.source);
-        }
-
-        // Mutual tie strength m(u, v) = a_uv + a_vu
-        let mutual = |u: u64, v: u64| -> f64 {
-            a.get(&(u, v)).copied().unwrap_or(0.0) + a.get(&(v, u)).copied().unwrap_or(0.0)
-        };
-
-        // Each node's total tie strength, the denominator of p_uv
-        let empty = FxHashSet::default();
-        let scale: FxHashMap<u64, f64> = self
-            .nodes
-            .keys()
-            .map(|&u| {
-                let total = neighbors
-                    .get(&u)
-                    .unwrap_or(&empty)
-                    .iter()
-                    .map(|&w| mutual(u, w))
-                    .sum();
-                (u, total)
-            })
-            .collect();
-
-        // Proportional tie strength p_uv = m(u, v) / Σ_w m(u, w)
-        let p = |u: u64, v: u64| -> f64 {
-            let s = scale.get(&u).copied().unwrap_or(0.0);
-            if s == 0.0 {
-                0.0
+            if s == t {
+                arcs.push((s, s, 2.0 * w));
             } else {
-                mutual(u, v) / s
+                let m = if self.directed { w } else { 2.0 * w };
+                arcs.push((s, t, m));
+                arcs.push((t, s, m));
             }
-        };
+        }
+        let mut start = vec![0usize; len + 1];
+        for &(s, _, _) in &arcs {
+            start[s as usize + 1] += 1;
+        }
+        for i in 0..len {
+            start[i + 1] += start[i];
+        }
+        let mut fill = start[..len].to_vec();
+        let mut row: Vec<(u32, f64)> = vec![(0, 0.0); arcs.len()];
+        for &(s, t, m) in &arcs {
+            row[fill[s as usize]] = (t, m);
+            fill[s as usize] += 1;
+        }
+        drop(arcs);
+        // Sort each list and merge the entries for parallel edges
+        let mut write = 0;
+        for i in 0..len {
+            let (lo, hi) = (start[i], start[i + 1]);
+            row[lo..hi].sort_unstable_by_key(|&(t, _)| t);
+            start[i] = write;
+            for k in lo..hi {
+                if write > start[i] && row[write - 1].0 == row[k].0 {
+                    row[write - 1].1 += row[k].1;
+                } else {
+                    row[write] = row[k];
+                    write += 1;
+                }
+            }
+        }
+        start[len] = write;
+        row.truncate(write);
+
+        // Proportional tie strength p_uv = m(u, v) / Σ_w m(u, w), in place of m
+        let mut scale = vec![0.0f64; len];
+        for i in 0..len {
+            let list = &mut row[start[i]..start[i + 1]];
+            scale[i] = list.iter().map(|&(_, m)| m).sum();
+            let total = scale[i];
+            list.iter_mut()
+                .for_each(|e| e.1 = if total == 0.0 { 0.0 } else { e.1 / total });
+        }
 
         // C_u = Σ_v (p_uv + Σ_w p_uw · p_wv)², over u's neighbors v and w (as in Burt 1992 and
         // NetworkX). Undefined for isolated nodes (a self-loop alone doesn't count as a tie,
-        // matching NetworkX) and for nodes whose ties all weigh 0.
+        // matching NetworkX) and for nodes whose ties all weigh 0. The inner sums gather in
+        // `local`, over the lists of u's neighbors, with `member` marking u's own.
+        let mut local = vec![0.0f64; len];
+        let mut member = vec![false; len];
         let mut result = FxHashMap::with_capacity_and_hasher(self.nodes.len(), Default::default());
         for &u in self.nodes.keys() {
-            let n_u = neighbors.get(&u).unwrap_or(&empty);
-            let has_other_tie = n_u.iter().any(|&v| v != u);
-            if !has_other_tie || scale.get(&u).copied().unwrap_or(0.0) == 0.0 {
+            let i = slots.slot(u);
+            let n_u = &row[start[i]..start[i + 1]];
+            if !n_u.iter().any(|&(v, _)| v as usize != i) || scale[i] == 0.0 {
                 result.insert(u, None);
                 continue;
             }
-            let c: f64 = n_u
-                .iter()
-                .map(|&v| {
-                    let indirect: f64 = n_u.iter().map(|&w| p(u, w) * p(w, v)).sum();
-                    let local = p(u, v) + indirect;
-                    local * local
-                })
-                .sum();
+            for &(v, p) in n_u {
+                local[v as usize] = p;
+                member[v as usize] = true;
+            }
+            for &(w, p_uw) in n_u {
+                for &(v, p_wv) in &row[start[w as usize]..start[w as usize + 1]] {
+                    if member[v as usize] {
+                        local[v as usize] += p_uw * p_wv;
+                    }
+                }
+            }
+            let c: f64 = n_u.iter().map(|&(v, _)| local[v as usize].powi(2)).sum();
+            for &(v, _) in n_u {
+                member[v as usize] = false;
+            }
             result.insert(u, Some(c));
         }
 
@@ -6249,66 +6138,92 @@ impl Graph {
     /// nodes take n/2 passes, O(n²)
     #[inline]
     pub fn get_coreness(&self) -> FxHashMap<u64, usize> {
-        let ids: Vec<u64> = self.nodes.keys().copied().collect();
-        let n = ids.len();
-        let index: FxHashMap<u64, usize> = ids.iter().enumerate().map(|(i, &id)| (id, i)).collect();
-        let mut predecessors: FxHashMap<u64, Vec<u64>> = FxHashMap::default();
-        if self.directed {
-            for edge in &self.edges {
-                predecessors
-                    .entry(edge.target)
-                    .or_default()
-                    .push(edge.source);
-            }
+        // Per-node tables by slot (the node ID itself, when the IDs are compact, so the nodes
+        // are peeled in ID order, near their neighbors in memory); a slot that isn't a node's
+        // has degree 0 and no neighbors, so it changes nothing
+        let slots = NodeSlots::new(self);
+        let n = slots.len;
+        let pos = |id: u64| slots.slot(id) as u32;
+        // Passes over the adjacency lists themselves, rather than a lookup in them per node
+        let mut degree = vec![0u32; n];
+        for (&id, neighbors) in &self.adjacency_list {
+            degree[pos(id) as usize] = neighbors.len() as u32;
         }
-        let lowered = if self.directed {
-            &predecessors
+        // The nodes whose degree drops when each node is removed, by slot, in
+        // `lowered[reach[u]..reach[u + 1]]`: its neighbors, or on a directed graph the sources
+        // of the edges into it
+        let mut reach = vec![0usize; n + 1];
+        let lowered: Vec<u32> = if self.directed {
+            for edge in &self.edges {
+                reach[pos(edge.target) as usize + 1] += 1;
+            }
+            for i in 0..n {
+                reach[i + 1] += reach[i];
+            }
+            let mut fill = reach[..n].to_vec();
+            let mut lowered = vec![0u32; reach[n]];
+            for edge in &self.edges {
+                let t = pos(edge.target) as usize;
+                lowered[fill[t]] = pos(edge.source);
+                fill[t] += 1;
+            }
+            lowered
         } else {
-            &self.adjacency_list
+            for i in 0..n {
+                reach[i + 1] = reach[i] + degree[i] as usize;
+            }
+            let mut lowered = vec![0u32; reach[n]];
+            for (&id, neighbors) in &self.adjacency_list {
+                let at = reach[pos(id) as usize];
+                for (slot, &nb) in lowered[at..at + neighbors.len()].iter_mut().zip(neighbors) {
+                    *slot = pos(nb);
+                }
+            }
+            lowered
         };
-        let mut degree: Vec<usize> = ids.iter().map(|&id| self.degree(id)).collect();
-        let most = degree.iter().copied().max().unwrap_or(0);
+        let most = degree.iter().copied().max().unwrap_or(0) as usize;
 
         // `start[d]` is where the nodes of degree d begin in `order`, and `at[v]` is v's place
-        let mut start = vec![0usize; most + 2];
+        let mut start = vec![0u32; most + 2];
         for &d in &degree {
-            start[d + 1] += 1;
+            start[d as usize + 1] += 1;
         }
         for d in 0..=most {
             start[d + 1] += start[d];
         }
-        let mut at = vec![0usize; n];
-        let mut order = vec![0usize; n];
+        let mut at = vec![0u32; n];
+        let mut order = vec![0u32; n];
         let mut next = start.clone();
         for v in 0..n {
-            at[v] = next[degree[v]];
-            order[at[v]] = v;
-            next[degree[v]] += 1;
+            let d = degree[v] as usize;
+            at[v] = next[d];
+            order[at[v] as usize] = v as u32;
+            next[d] += 1;
         }
 
         for i in 0..n {
-            let u = order[i];
-            let Some(neighbors) = lowered.get(&ids[u]) else {
-                continue;
-            };
-            for neighbor in neighbors {
-                let Some(&v) = index.get(neighbor) else {
-                    continue;
-                };
-                if degree[v] > degree[u] {
+            let u = order[i] as usize;
+            let du = degree[u];
+            for &v in &lowered[reach[u]..reach[u + 1]] {
+                let v = v as usize;
+                let d = degree[v];
+                if d > du {
                     // v swaps with the first node of its bucket, which then begins one later
-                    let d = degree[v];
-                    let first = order[start[d]];
-                    order.swap(at[v], start[d]);
-                    at[first] = at[v];
-                    at[v] = start[d];
-                    start[d] += 1;
-                    degree[v] -= 1;
+                    let first = start[d as usize];
+                    let w = order[first as usize] as usize;
+                    order.swap(at[v] as usize, first as usize);
+                    at[w] = at[v];
+                    at[v] = first;
+                    start[d as usize] += 1;
+                    degree[v] = d - 1;
                 }
             }
         }
 
-        ids.into_iter().zip(degree).collect()
+        self.nodes
+            .keys()
+            .map(|&id| (id, degree[slots.slot(id)] as usize))
+            .collect()
     }
 
     /// Get local clustering coefficient for each node
@@ -7743,19 +7658,55 @@ impl Graph {
             )));
         }
 
-        // Distinct directed pairs, so each lookup of the reverse direction is O(1)
-        let pairs: FxHashSet<(u64, u64)> = self
-            .edges
-            .iter()
-            .filter(|e| e.source != e.target)
-            .map(|e| (e.source, e.target))
-            .collect();
+        // Nodes by position, and the sources of the edges into each (self-loops left out)
+        let ids: Vec<u64> = self.nodes.keys().copied().collect();
+        let n = ids.len();
+        let positions = crate::algorithms::csr::Positions::of(&ids);
+        let pos = |id: u64| positions.get(id) as usize;
+        let mut start = vec![0usize; n + 1];
+        for e in self.edges.iter().filter(|e| e.source != e.target) {
+            start[pos(e.target) + 1] += 1;
+        }
+        for i in 0..n {
+            start[i + 1] += start[i];
+        }
+        let mut fill = start[..n].to_vec();
+        let mut sources = vec![0u32; start[n]];
+        for e in self.edges.iter().filter(|e| e.source != e.target) {
+            let t = pos(e.target);
+            sources[fill[t]] = pos(e.source) as u32;
+            fill[t] += 1;
+        }
 
+        // Distinct directed pairs, and those whose reverse is also an edge: for each node, mark
+        // its successors, then count its distinct predecessors among them
+        let mut successor = vec![u32::MAX; n];
+        let mut counted = vec![u32::MAX; n];
+        let (mut distinct_pairs, mut reciprocated) = (0usize, 0usize);
+        for (u, id) in ids.iter().enumerate() {
+            let me = u as u32;
+            for &x in self
+                .adjacency_list
+                .get(id)
+                .map(Vec::as_slice)
+                .unwrap_or(&[])
+            {
+                let x = pos(x);
+                if x != u && successor[x] != me {
+                    successor[x] = me;
+                    distinct_pairs += 1;
+                }
+            }
+            for &v in &sources[start[u]..start[u + 1]] {
+                let v = v as usize;
+                if successor[v] == me && counted[v] != me {
+                    counted[v] = me;
+                    reciprocated += 1;
+                }
+            }
+        }
         // Unordered pairs of nodes joined in both directions
-        let mutual_pairs = pairs
-            .iter()
-            .filter(|&&(s, t)| s < t && pairs.contains(&(t, s)))
-            .count();
+        let mutual_pairs = reciprocated / 2;
 
         match mode {
             "default" => {
@@ -7765,7 +7716,7 @@ impl Graph {
             }
             _ => {
                 // Each connected pair counts once, whether mutual or one-way
-                let connected_pairs = pairs.len() - mutual_pairs;
+                let connected_pairs = distinct_pairs - mutual_pairs;
                 if connected_pairs == 0 {
                     return Ok(0.0);
                 }
@@ -9246,11 +9197,12 @@ impl Graph {
         }
 
         let edges_needed = num_nodes - 1;
+        let (_, positions) = crate::algorithms::csr::Positions::of_nodes(self);
 
-        // Collect all edges with their weights
-        let mut weighted_edges: Vec<(f64, u64, u64, u64)> = Vec::new(); // (weight, edge_id, source, target)
-
-        for edge in &self.edges {
+        // (key, edge index), sorted by weight with ties in edge order. The key orders as
+        // `f64::total_cmp()` orders the weights (largest first for a maximum tree)
+        let mut order: Vec<(u64, u32)> = Vec::with_capacity(self.edges.len());
+        for (k, edge) in self.edges.iter().enumerate() {
             let weight = if let Some(attr) = weight_attr {
                 // Every edge must hold the attribute; "weight" falls back to the weight field
                 crate::utils::require_named_edge_weight(py, edge, attr, "weight_attr")?
@@ -9258,27 +9210,43 @@ impl Graph {
                 // Use edge.weight field, default to 1.0
                 edge.weight.unwrap_or(1.0)
             };
-
-            weighted_edges.push((weight, edge.id, edge.source, edge.target));
+            let bits = weight.to_bits();
+            let key = if bits >> 63 == 1 {
+                !bits
+            } else {
+                bits | 1 << 63
+            };
+            order.push((if minimum { key } else { !key }, k as u32));
+        }
+        // Edge order already sorts equal weights
+        if order.windows(2).any(|pair| pair[0].0 != pair[1].0) {
+            order.sort_unstable();
         }
 
-        // Sort edges by weight
-        weighted_edges.sort_by(|a, b| {
-            if minimum {
-                a.0.total_cmp(&b.0)
-            } else {
-                b.0.total_cmp(&a.0)
+        // Kruskal's algorithm, with union by size and path halving
+        let mut parent: Vec<u32> = (0..num_nodes as u32).collect();
+        let mut size = vec![1u32; num_nodes];
+        let find = |parent: &mut Vec<u32>, mut x: u32| {
+            while parent[x as usize] != x {
+                parent[x as usize] = parent[parent[x as usize] as usize];
+                x = parent[x as usize];
             }
-        });
-
-        // Run Kruskal's algorithm with union-find
-        let n = self.num_nodes();
-        let mut uf = UnionFind::with_capacity(n);
+            x
+        };
         let mut mst_edges = Vec::with_capacity(edges_needed);
-
-        for (_, edge_id, source, target) in weighted_edges {
-            if uf.union(source, target) {
-                mst_edges.push(edge_id);
+        for (_, k) in order {
+            let edge = &self.edges[k as usize];
+            let a = find(&mut parent, positions.get(edge.source));
+            let b = find(&mut parent, positions.get(edge.target));
+            if a != b {
+                let (big, small) = if size[a as usize] >= size[b as usize] {
+                    (a, b)
+                } else {
+                    (b, a)
+                };
+                parent[small as usize] = big;
+                size[big as usize] += size[small as usize];
+                mst_edges.push(edge.id);
                 if mst_edges.len() == edges_needed {
                     break;
                 }
@@ -9685,6 +9653,49 @@ impl Graph {
         self.edge_creation_order.push(edge_id);
 
         Ok(edge_id)
+    }
+
+    /// Add an edge without weight or attributes from `nodes[s]` to `nodes[t]` for each `(s, t)`
+    /// in `pairs`, in order, as `add_edge_rust()` would one by one. `nodes` must be distinct
+    /// IDs of nodes in the graph.
+    pub(crate) fn add_plain_edges(&mut self, nodes: &[u64], pairs: &[(u32, u32)]) {
+        // Gather the neighbor lists by position, so each edge doesn't pay for hash lookups
+        let mut lists: Vec<Vec<u64>> = nodes
+            .iter()
+            .map(|id| std::mem::take(self.adjacency_list.get_mut(id).expect("a node's ID")))
+            .collect();
+        let mut added = vec![0usize; nodes.len()];
+        for &(s, t) in pairs {
+            added[s as usize] += 1;
+            if !self.directed {
+                added[t as usize] += 1;
+            }
+        }
+        for (list, &count) in lists.iter_mut().zip(&added) {
+            list.reserve(count);
+        }
+        self.edges.reserve(pairs.len());
+        self.edge_creation_order.reserve(pairs.len());
+        for &(s, t) in pairs {
+            let (source, target) = (nodes[s as usize], nodes[t as usize]);
+            lists[s as usize].push(target);
+            if !self.directed {
+                lists[t as usize].push(source);
+            }
+            let id = self.next_edge_id;
+            self.next_edge_id += 1;
+            self.push_edge(Edge {
+                id,
+                source,
+                target,
+                weight: None,
+                attributes: None,
+            });
+            self.edge_creation_order.push(id);
+        }
+        for (id, list) in nodes.iter().zip(lists) {
+            *self.adjacency_list.get_mut(id).expect("a node's ID") = list;
+        }
     }
 
     /// Remove an edge by ID (public method for Rust code)
@@ -10744,6 +10755,7 @@ impl Graph {
     /// with the highest modularity (for the whole graph, with `two_m` the sum of
     /// all degrees) is returned.
     fn walktrap_component(&self, node_ids: &[u64], steps: usize, two_m: f64) -> Vec<usize> {
+        use rayon::prelude::*;
         let n = node_ids.len();
         if n == 1 || two_m == 0.0 {
             return (0..n).collect();
@@ -10775,37 +10787,73 @@ impl Graph {
         // Walk degrees include the added self-loop
         let walk_degree: Vec<f64> = degree.iter().map(|&d| d + 1.0).collect();
 
-        // Row i holds the distribution of a `steps`-step walk started at node i
-        let mut vectors: Vec<Vec<f64>> = Vec::with_capacity(2 * n - 1);
-        let mut next = vec![0.0; n];
-        for i in 0..n {
-            let mut current = vec![0.0; n];
-            current[i] = 1.0;
-            for _ in 0..steps {
-                next.iter_mut().for_each(|x| *x = 0.0);
-                for (k, &p) in current.iter().enumerate() {
-                    if p == 0.0 {
-                        continue;
+        // Walk distributions are kept sparse, as `(node, probability)` pairs in node order: a
+        // few steps reach only a small part of a large graph. Every sum below adds the same
+        // nonzero terms in the same order as it would over dense vectors, so the results are
+        // identical to those. Each list ends with `END`.
+        type Sparse = Vec<(u32, f64)>;
+        const END: (u32, f64) = (u32::MAX, 0.0);
+
+        /// `f(k, x, y)` for each node k in either distribution, in node order, with x and y
+        /// its probabilities in `a` and `b` (0 where it's absent)
+        fn for_each_union(a: &[(u32, f64)], b: &[(u32, f64)], mut f: impl FnMut(u32, f64, f64)) {
+            let (mut i, mut j) = (0, 0);
+            loop {
+                let ((ka, x), (kb, y)) = (a[i], b[j]);
+                if ka == kb {
+                    if ka == END.0 {
+                        break;
                     }
-                    let share = p / walk_degree[k];
-                    next[k] += share;
-                    for &(j, w) in &adj[k] {
-                        next[j] += share * w;
-                    }
+                    f(ka, x, y);
+                    i += 1;
+                    j += 1;
+                } else if ka < kb {
+                    f(ka, x, 0.0);
+                    i += 1;
+                } else {
+                    f(kb, 0.0, y);
+                    j += 1;
                 }
-                std::mem::swap(&mut current, &mut next);
             }
-            vectors.push(current);
         }
 
+        // Entry i holds the distribution of a `steps`-step walk started at node i
+        let mut vectors: Vec<Sparse> = Vec::with_capacity(2 * n - 1);
+        vectors.par_extend((0..n).into_par_iter().map_init(
+            || (vec![0.0; n], Vec::new()),
+            |(next, touched), i| {
+                let mut current: Sparse = vec![(i as u32, 1.0)];
+                for _ in 0..steps {
+                    for &(k, p) in &current {
+                        let k = k as usize;
+                        let share = p / walk_degree[k];
+                        for (j, add) in std::iter::once((k, share))
+                            .chain(adj[k].iter().map(|&(j, w)| (j, share * w)))
+                        {
+                            if next[j] == 0.0 {
+                                touched.push(j as u32);
+                            }
+                            next[j] += add;
+                        }
+                    }
+                    touched.sort_unstable();
+                    current.clear();
+                    for &j in touched.iter() {
+                        current.push((j, std::mem::take(&mut next[j as usize])));
+                    }
+                    touched.clear();
+                }
+                current.push(END);
+                current
+            },
+        ));
+
         let n_f = n as f64;
-        let delta_sigma = |a: &[f64], b: &[f64], size_a: f64, size_b: f64| -> f64 {
-            let r2: f64 = a
-                .iter()
-                .zip(b)
-                .zip(&walk_degree)
-                .map(|((x, y), d)| (x - y) * (x - y) / d)
-                .sum();
+        let delta_sigma = |a: &Sparse, b: &Sparse, size_a: f64, size_b: f64| -> f64 {
+            let mut r2 = 0.0;
+            for_each_union(a, b, |k, x, y| {
+                r2 += (x - y) * (x - y) / walk_degree[k as usize]
+            });
             size_a * size_b / (size_a + size_b) * r2 / n_f
         };
 
@@ -10816,26 +10864,50 @@ impl Graph {
             .iter()
             .map(|row| row.iter().copied().collect())
             .collect();
-        let mut pairs: std::collections::BTreeMap<(usize, usize), f64> =
-            std::collections::BTreeMap::new();
-        for (i, row) in adj.iter().enumerate() {
-            for &(j, _) in row {
-                if i < j {
-                    pairs.insert((i, j), delta_sigma(&vectors[i], &vectors[j], 1.0, 1.0));
-                }
-            }
+        // The Δσ of each pair of adjacent communities, and the pairs ordered by Δσ (as bits,
+        // which order like the values since none is negative)
+        let mut pair_delta: FxHashMap<(usize, usize), f64> = FxHashMap::default();
+        let mut by_delta: std::collections::BTreeSet<(u64, usize, usize)> =
+            std::collections::BTreeSet::new();
+        let initial: Vec<(usize, usize, f64)> = adj
+            .par_iter()
+            .enumerate()
+            .flat_map_iter(|(i, row)| {
+                let vectors = &vectors;
+                let delta_sigma = &delta_sigma;
+                row.iter()
+                    .filter(move |&&(j, _)| i < j)
+                    .map(move |&(j, _)| (i, j, delta_sigma(&vectors[i], &vectors[j], 1.0, 1.0)))
+            })
+            .collect();
+        for (i, j, d) in initial {
+            pair_delta.insert((i, j), d);
+            by_delta.insert((d.to_bits(), i, j));
         }
+        let remove_pair = |pair_delta: &mut FxHashMap<(usize, usize), f64>,
+                           by_delta: &mut std::collections::BTreeSet<(u64, usize, usize)>,
+                           a: usize,
+                           b: usize| {
+            if let Some(d) = pair_delta.remove(&(a, b)) {
+                by_delta.remove(&(d.to_bits(), a, b));
+            }
+        };
 
         let mut modularity: f64 = -degree.iter().map(|d| (d / two_m).powi(2)).sum::<f64>();
         let mut best_modularity = modularity;
         let mut best_merges = 0;
         let mut merges: Vec<(usize, usize)> = Vec::with_capacity(n - 1);
 
-        while !pairs.is_empty() {
+        while let Some(&(min_bits, _, _)) = by_delta.first() {
             // The smallest Δσ, with near-ties going to the pair with the smallest IDs
-            let min = pairs.values().copied().fold(f64::INFINITY, f64::min);
+            let min = f64::from_bits(min_bits);
             let tolerance = min.abs() * 1e-10;
-            let (&(a, b), _) = pairs.iter().find(|(_, &d)| d <= min + tolerance).unwrap();
+            let (a, b) = by_delta
+                .iter()
+                .take_while(|&&(bits, _, _)| f64::from_bits(bits) <= min + tolerance)
+                .map(|&(_, a, b)| (a, b))
+                .min()
+                .unwrap();
 
             let c = sizes.len();
             let between = links[a].get(&b).copied().unwrap_or(0.0);
@@ -10849,13 +10921,15 @@ impl Graph {
             }
 
             let (size_a, size_b) = (sizes[a], sizes[b]);
-            let merged: Vec<f64> = vectors[a]
-                .iter()
-                .zip(&vectors[b])
-                .map(|(x, y)| (size_a * x + size_b * y) / (size_a + size_b))
-                .collect();
-            vectors[a] = Vec::new();
-            vectors[b] = Vec::new();
+            let (va, vb) = (
+                std::mem::take(&mut vectors[a]),
+                std::mem::take(&mut vectors[b]),
+            );
+            let mut merged: Sparse = Vec::with_capacity(va.len().max(vb.len()));
+            for_each_union(&va, &vb, |k, x, y| {
+                merged.push((k, (size_a * x + size_b * y) / (size_a + size_b)))
+            });
+            merged.push(END);
             vectors.push(merged);
             sizes.push(size_a + size_b);
             total_degree.push(total_degree[a] + total_degree[b]);
@@ -10868,14 +10942,32 @@ impl Graph {
                     }
                     *merged_links.entry(other).or_insert(0.0) += w;
                     links[other].remove(&old);
-                    pairs.remove(&(old.min(other), old.max(other)));
+                    remove_pair(
+                        &mut pair_delta,
+                        &mut by_delta,
+                        old.min(other),
+                        old.max(other),
+                    );
                 }
             }
-            pairs.remove(&(a, b));
-            for (&other, &w) in &merged_links {
-                links[other].insert(c, w);
-                let d = delta_sigma(&vectors[other], &vectors[c], sizes[other], sizes[c]);
-                pairs.insert((other, c), d);
+            remove_pair(&mut pair_delta, &mut by_delta, a, b);
+            // Late merges compare large distributions, so they're worth spreading over threads
+            let neighbors: Vec<usize> = merged_links.keys().copied().collect();
+            let work: usize = neighbors
+                .iter()
+                .map(|&other| vectors[other].len() + vectors[c].len())
+                .sum();
+            let delta_with_c =
+                |&other: &usize| delta_sigma(&vectors[other], &vectors[c], sizes[other], sizes[c]);
+            let deltas: Vec<f64> = if work > 1 << 17 {
+                neighbors.par_iter().map(delta_with_c).collect()
+            } else {
+                neighbors.iter().map(delta_with_c).collect()
+            };
+            for (&other, d) in neighbors.iter().zip(deltas) {
+                links[other].insert(c, merged_links[&other]);
+                pair_delta.insert((other, c), d);
+                by_delta.insert((d.to_bits(), other, c));
             }
             links.push(merged_links);
         }
