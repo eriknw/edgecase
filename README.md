@@ -30,7 +30,8 @@
 
 - **Fast where it counts.** The core algorithms run in Rust. Louvain communities on a 23,000-node
   network take 18 ms (62× faster than NetworkX) and exact betweenness on the 4,941-node US
-  power grid takes a quarter of a second (85× faster). See [Performance](#performance).
+  power grid takes a quarter of a second (85× faster). EdgeCase was faster than NetworkX on all
+  64 benchmark tasks that both finished. See [Performance](#performance).
 - **Your data stays in DataFrames.** Nodes and edges live in Polars tables. Every result can be
   stored as a column next to your own attributes, so analysis ends in a DataFrame you can
   filter, join and export.
@@ -47,7 +48,7 @@
   [Explore it in 3D](#explore-it-in-3d).
 - **Every method illustrated.** 709 methods have their own diagram showing what they compute
   on a small example (see the [gallery](#every-method-illustrated)).
-- **Validated.** Over 9,200 tests, including cross-checks against NetworkX and property-based
+- **Validated.** Over 15,000 tests, including cross-checks against NetworkX and property-based
   tests. See [Tested and validated](#tested-and-validated).
 
 ## Installation
@@ -427,10 +428,10 @@ graph. There are 709 of them, each in a light and a dark version. A few:
 
 ## Performance
 
-EdgeCase against NetworkX and igraph on the same simple graphs, built from one edge list. Most
-tasks use the condensed-matter co-authorship network (`ec.condmat()`: 23,133 nodes and 93,439
-edges), and exact betweenness uses the power grid (4,941 nodes, 6,594 edges). Each time is the
-fastest of up to five runs, with results returned to Python. The
+EdgeCase against NetworkX and igraph on the same simple graphs, built from one edge list. In the
+first table, most tasks use the condensed-matter co-authorship network (`ec.condmat()`: 23,133
+nodes and 93,439 edges), and exact betweenness uses the power grid (4,941 nodes, 6,594 edges).
+Each time is the fastest of up to five runs, with results returned to Python. The
 [benchmarks page](https://rich-iannone.github.io/edgecase/user_guide/89-benchmarks.html) of the
 documentation has 68 tasks compared in all, and the time of every method at growing sizes.
 
@@ -455,6 +456,21 @@ documentation has 68 tasks compared in all, and the time of every method at grow
 | Louvain communities     |  18.1 ms |  17.9 ms |   1.13 s | 66.3 ms |                    62× |
 | Exact betweenness       |   264 ms |   2.07 s |     22 s |  376 ms |                    85× |
 
+Across all 68 tasks compared, EdgeCase was faster than NetworkX on all 64 that both finished (11× at
+the median) and faster than igraph on 36 of the 54 that both finished (1.3× at the median). Some of
+the widest gaps, with the speed-up over each library:
+
+| Task                | Graph                | EdgeCase | NetworkX |  igraph | Over NetworkX | Over igraph |
+| :------------------ | :------------------- | -------: | -------: | ------: | ------------: | ----------: |
+| Triad census        | Gnutella             |  0.99 ms |   816 ms | 14.7 ms |          822× |         15× |
+| Harmonic centrality | power grid           |  21.6 ms |   7.34 s |  186 ms |          339× |        8.6× |
+| Mean distance       | power grid           |  22.5 ms |   7.17 s |  216 ms |          319× |        9.6× |
+| Diameter            | power grid           |  23.8 ms |   6.95 s |  248 ms |          292× |         10× |
+| Closeness           | power grid           |  28.3 ms |   5.03 s |  208 ms |          178× |        7.4× |
+| Edge betweenness    | power grid           |   176 ms |     26 s |  478 ms |          147× |        2.7× |
+| Maximum flow        | power grid, weighted |  0.70 ms |  95.9 ms | 1.91 ms |          136× |        2.7× |
+| Spring layout       | power grid           |   151 ms |     20 s |  183 ms |          130× |        1.2× |
+
 <sub>Apple M3 Pro, Python 3.13.12, NetworkX 3.5, python-igraph 1.0.0. The 1-thread column holds
 EdgeCase to one core. Reproduce with `scripts/benchmarks/run_compare.py` and `report.py`.</sub>
 
@@ -465,7 +481,7 @@ fast, and every task's answer is checked against NetworkX's and igraph's.
 
 ## Tested and validated
 
-- **Over 9,200 Python tests and 236 Rust tests**, in 185 Python test files.
+- **Over 14,900 Python tests and 350 Rust tests**, in 228 Python test files.
 - **Cross-checked against NetworkX**: 87 of those files compare results with NetworkX on the
   same graphs.
 - **Property-based tests** with [Hypothesis](https://hypothesis.readthedocs.io), which generate
