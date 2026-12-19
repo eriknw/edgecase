@@ -102982,6 +102982,13 @@ class Graph:
             The Wiener index. Returns `0.0` for empty graphs or single-node graphs. Returns infinity
             (`float('inf')`) for disconnected graphs.
 
+        Raises
+        ------
+        ValueError
+            If weighted distances meet a negative edge weight on an undirected graph, or a
+            negative cycle on a directed one. A directed graph may otherwise have negative
+            weights.
+
         Technical Notes
         ---------------
         The Wiener index (Wiener, 1947) is the sum of all pairwise shortest-path distances,
@@ -103100,7 +103107,8 @@ class Graph:
         Raises
         ------
         ValueError
-            If the graph is directed.
+            If the graph is directed, or if weighted distances meet a negative edge weight
+            (walked there and back, the edge alone makes a negative cycle).
 
         Technical Notes
         ---------------
