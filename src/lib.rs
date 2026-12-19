@@ -313,6 +313,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m
     )?)?;
     m.add_function(wrap_pyfunction!(algorithms::branchings::edge_values, m)?)?;
+    m.add_function(wrap_pyfunction!(algorithms::branchings::edge_triples, m)?)?;
     m.add_function(wrap_pyfunction!(
         algorithms::branchings::number_of_spanning_trees,
         m
@@ -383,6 +384,14 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     )?)?;
     m.add_function(wrap_pyfunction!(algorithms::approximation::max_cut, m)?)?;
     m.add_function(wrap_pyfunction!(algorithms::isomorphism::match_graphs, m)?)?;
+    m.add_function(wrap_pyfunction!(
+        algorithms::weisfeiler_lehman::weisfeiler_lehman_rounds,
+        m
+    )?)?;
+    m.add_function(wrap_pyfunction!(
+        algorithms::weisfeiler_lehman::weisfeiler_lehman_counts,
+        m
+    )?)?;
     m.add_function(wrap_pyfunction!(
         algorithms::isomorphism::automorphism_cosets,
         m
@@ -526,6 +535,10 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     )?)?;
     m.add_function(wrap_pyfunction!(algorithms::linalg::adjacency_matrix, m)?)?;
     m.add_function(wrap_pyfunction!(algorithms::linalg::exp_cosh_diagonals, m)?)?;
+    m.add_function(wrap_pyfunction!(
+        algorithms::linalg::spectral_bipartivity_value,
+        m
+    )?)?;
     m.add_function(wrap_pyfunction!(algorithms::linalg::incidence_matrix, m)?)?;
     m.add_function(wrap_pyfunction!(algorithms::linalg::laplacian_matrix, m)?)?;
     m.add_function(wrap_pyfunction!(
