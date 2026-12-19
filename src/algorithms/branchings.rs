@@ -961,18 +961,36 @@ pub fn edge_values(
     edge_ids: Vec<u64>,
     weight_attr: Option<&str>,
 ) -> PyResult<Vec<f64>> {
-    let by_id: FxHashMap<u64, &Edge> = graph
-        .get_edges_internal()
-        .iter()
-        .map(|e| (e.id, e))
-        .collect();
     edge_ids
         .iter()
-        .map(|eid| match by_id.get(eid) {
-            Some(e) => edge_value(py, e, weight_attr),
-            None => value_err(format!("Edge with ID {eid} not found in graph")),
+        .map(|&eid| edge_value(py, edge_or_raise(graph, eid)?, weight_attr))
+        .collect()
+}
+
+/// `(source, target, value)` for each of the given edges, in the given order, the values as
+/// `edge_values()` gives them.
+#[pyfunction]
+#[pyo3(signature = (graph, edge_ids, weight_attr=None))]
+pub fn edge_triples(
+    py: Python,
+    graph: &Graph,
+    edge_ids: Vec<u64>,
+    weight_attr: Option<&str>,
+) -> PyResult<Vec<(u64, u64, f64)>> {
+    edge_ids
+        .iter()
+        .map(|&eid| {
+            let e = edge_or_raise(graph, eid)?;
+            Ok((e.source, e.target, edge_value(py, e, weight_attr)?))
         })
         .collect()
+}
+
+fn edge_or_raise(graph: &Graph, eid: u64) -> PyResult<&Edge> {
+    match graph.edge_by_id(eid) {
+        Some(e) => Ok(e),
+        None => value_err(format!("Edge with ID {eid} not found in graph")),
+    }
 }
 
 /// A graph with every node of `graph` (or only `node_ids`, if given) and only the given edges,
