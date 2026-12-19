@@ -627,6 +627,33 @@ class TestIsRegularExpander:
         assert not c10.is_regular_expander(epsilon=0.0)
         assert c10.is_regular_expander(epsilon=0.5)
 
+    def test_sparse_second_eigenvalue_matches_dense(self):
+        # From 400 nodes the extreme eigenvalues come from sparse subspace iteration; the
+        # hypercube is bipartite and two copies of a graph are disconnected, so in both the
+        # degree reappears as the second eigenvalue magnitude
+        np = pytest.importorskip("numpy")
+        from edgecase._core import adjacency_second_eigenvalue
+
+        two = ec.Graph().add_random_regular_graph(n=250, d=3, seed=1)
+        two.add_random_regular_graph(n=250, d=3, seed=2)
+        graphs = [
+            ec.Graph().add_maybe_regular_expander(n=600, d=4, seed=1),
+            ec.Graph().add_maybe_regular_expander(n=450, d=6, seed=2),
+            ec.Graph().add_random_regular_graph(n=500, d=3, seed=3),
+            ec.Graph().add_hypercube_graph(9),
+            ec.Graph().add_cycle_graph(601),
+            two,
+        ]
+        for g in graphs:
+            ids = sorted(g.get_node_ids(limit=None))
+            index = {v: i for i, v in enumerate(ids)}
+            pairs = [(index[s], index[t]) for _, s, t in g.get_edges_as_tuples()]
+            a = np.zeros((len(ids), len(ids)))
+            for s, t in pairs:
+                a[s, t] = a[t, s] = 1.0
+            expected = np.sort(np.abs(np.linalg.eigvalsh(a)))[-2]
+            assert adjacency_second_eigenvalue(len(ids), pairs) == pytest.approx(expected, abs=1e-9)
+
     def test_invalid(self):
         with pytest.raises(ValueError):
             ec.Graph(directed=True).add_cycle_graph(5).is_regular_expander()
