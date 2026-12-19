@@ -143,6 +143,12 @@ pub fn simrank_star_similarity_pair(
     }
 
     let n = node_ids.len();
+    if method == "closed_form" {
+        let in_neighbors = in_neighbor_lists(graph, &node_ids, &node_to_idx);
+        if let Some(sim) = pair_by_series(&in_neighbors, *src_idx, *tgt_idx, c) {
+            return Ok(sim);
+        }
+    }
     let q = build_transition_matrix(graph, &node_ids, &node_to_idx);
 
     let sim = match method {
@@ -158,16 +164,101 @@ pub fn simrank_star_similarity_pair(
     Ok(sim[(*src_idx, *tgt_idx)])
 }
 
-/// Build the row-stochastic backward transition matrix Q of Yu et al.
+/// The normalized SimRank* of nodes `a` and `b` from the series solving the equation,
 ///
-/// Q[j][i] = 1/|In(j)| if node i is an in-neighbor of node j, else 0, so row j averages
-/// over j's in-neighbors and (Q·S)[a][b] = mean over x in In(a) of S[x][b]. In-neighbors are
-/// distinct (parallel edges count once); for undirected graphs they are the neighbors.
-fn build_transition_matrix(
+///   S = (1-C) · Σ_l (C/2)^l · Σ_{α+β=l} binom(l, α) · Q^α · (Q^T)^β,
+///
+/// so S[a][b] = (1-C) · Σ binom(α+β, α) · (C/2)^(α+β) · <u_α, v_β> with u_α = e_a^T Q^α and
+/// v_β = e_b^T Q^β, walked out over the in-neighbors in O(m) a step. The rows of Q sum to at
+/// most 1, so each <u_α, v_β> is at most 1 and the terms with α + β > L add up to at most
+/// C^(L+1), against S[a][a] ≥ 1-C. `None` when the L that takes is n or more, where solving
+/// the whole matrix is no slower.
+fn pair_by_series(in_neighbors: &[Vec<usize>], a: usize, b: usize, c: f64) -> Option<f64> {
+    use rayon::prelude::*;
+
+    let n = in_neighbors.len();
+    let tail = f64::EPSILON * 1e-2 * (1.0 - c);
+    let terms = if c == 0.0 {
+        0
+    } else {
+        ((tail.ln() / c.ln()).ceil() as usize).saturating_sub(1)
+    };
+    if terms >= n {
+        return None;
+    }
+
+    // e_x^T Q^0, ..., e_x^T Q^terms, stopping early once the walk dies out (in a DAG)
+    let walk = |x: usize| -> Vec<Vec<f64>> {
+        let mut out = Vec::with_capacity(terms + 1);
+        let mut u = vec![0.0; n];
+        u[x] = 1.0;
+        out.push(u);
+        while out.len() <= terms {
+            let u = out.last().unwrap();
+            let mut next = vec![0.0; n];
+            let mut alive = false;
+            for (j, nbrs) in in_neighbors.iter().enumerate() {
+                if u[j] != 0.0 && !nbrs.is_empty() {
+                    let w = u[j] / nbrs.len() as f64;
+                    for &i in nbrs {
+                        next[i] += w;
+                    }
+                    alive = true;
+                }
+            }
+            if !alive {
+                break;
+            }
+            out.push(next);
+        }
+        out
+    };
+    let (u, v) = (walk(a), walk(b));
+
+    // Σ_l Σ_{α+β=l} binom(l, α) (C/2)^l <x_α, y_β>, with a Pascal row of the weights
+    let series = |x: &[Vec<f64>], y: &[Vec<f64>]| -> f64 {
+        let gram: Vec<Vec<f64>> = (0..x.len())
+            .into_par_iter()
+            .map(|i| {
+                (0..y.len().min(terms + 1 - i))
+                    .map(|j| x[i].iter().zip(&y[j]).map(|(p, q)| p * q).sum())
+                    .collect()
+            })
+            .collect();
+        let mut weights = vec![1.0];
+        let mut total = 0.0;
+        for l in 0..=terms {
+            for (i, &w) in weights.iter().enumerate() {
+                if let Some(&g) = gram.get(i).and_then(|row| row.get(l - i)) {
+                    total += w * g;
+                }
+            }
+            let mut next = vec![0.0; l + 2];
+            for (i, &w) in weights.iter().enumerate() {
+                next[i] += c / 2.0 * w;
+                next[i + 1] += c / 2.0 * w;
+            }
+            weights = next;
+        }
+        (1.0 - c) * total
+    };
+
+    let (ab, aa, bb) = (series(&u, &v), series(&u, &u), series(&v, &v));
+    let denom = aa.sqrt() * bb.sqrt();
+    Some(if denom > 1e-15 {
+        (ab / denom).clamp(0.0, 1.0)
+    } else {
+        0.0
+    })
+}
+
+/// Each node's distinct in-neighbors (its neighbors, for an undirected graph), ascending by
+/// position in `node_ids`
+fn in_neighbor_lists(
     graph: &Graph,
     node_ids: &[u64],
     node_to_idx: &FxHashMap<u64, usize>,
-) -> DMatrix<f64> {
+) -> Vec<Vec<usize>> {
     let n = node_ids.len();
     let mut in_neighbors: Vec<Vec<usize>> = vec![Vec::new(); n];
 
@@ -188,11 +279,29 @@ fn build_transition_matrix(
             }
         }
     }
-
-    let mut q = DMatrix::<f64>::zeros(n, n);
-    for (j, nbrs) in in_neighbors.iter_mut().enumerate() {
+    for nbrs in in_neighbors.iter_mut() {
         nbrs.sort_unstable();
         nbrs.dedup();
+    }
+    in_neighbors
+}
+
+/// Build the row-stochastic backward transition matrix Q of Yu et al.
+///
+/// Q[j][i] = 1/|In(j)| if node i is an in-neighbor of node j, else 0, so row j averages
+/// over j's in-neighbors and (Q·S)[a][b] = mean over x in In(a) of S[x][b]. In-neighbors are
+/// distinct (parallel edges count once); for undirected graphs they are the neighbors.
+fn build_transition_matrix(
+    graph: &Graph,
+    node_ids: &[u64],
+    node_to_idx: &FxHashMap<u64, usize>,
+) -> DMatrix<f64> {
+    let n = node_ids.len();
+    let mut q = DMatrix::<f64>::zeros(n, n);
+    for (j, nbrs) in in_neighbor_lists(graph, node_ids, node_to_idx)
+        .iter()
+        .enumerate()
+    {
         if !nbrs.is_empty() {
             let weight = 1.0 / nbrs.len() as f64;
             for &i in nbrs.iter() {
@@ -910,6 +1019,33 @@ mod tests {
             pair,
             expected
         );
+    }
+
+    #[test]
+    fn test_pair_series_matches_full_matrix() {
+        // Large enough for the series (the full solve covers up to ~190 nodes at C = 0.8)
+        let mut rng = ChaCha8Rng::seed_from_u64(7);
+        for directed in [true, false] {
+            let mut g = Graph::new_rust(directed, false);
+            for i in 1..=300 {
+                g.add_node_rust(node(i)).unwrap();
+            }
+            for i in 1..300 {
+                g.add_edge_rust(edge(i, i + 1)).unwrap();
+                g.add_edge_rust(edge(rng.gen_range(1..=300), rng.gen_range(1..=300)))
+                    .unwrap();
+            }
+            let full = simrank_star_similarity(&g, 0.8, 100, 1e-6, "closed_form").unwrap();
+            for (a, b) in [(1, 2), (5, 250), (120, 121), (300, 3)] {
+                let pair =
+                    simrank_star_similarity_pair(&g, a, b, 0.8, 100, 1e-6, "closed_form").unwrap();
+                let expected = full[&a].get(&b).copied().unwrap_or(0.0);
+                assert!(
+                    (pair - expected).abs() < 1e-12,
+                    "{a}-{b}: {pair} vs {expected}"
+                );
+            }
+        }
     }
 
     #[test]
