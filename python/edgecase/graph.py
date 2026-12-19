@@ -78092,15 +78092,17 @@ class Graph:
         pounds to every other currency, once the arbitrage is removed.
         """
         use = self._use_weights(weighted)
-        ids, dmat, pmat = rust.floyd_warshall(self._graph, use)
+        ids, dmat, pmat = rust.floyd_warshall(self._graph, use, return_predecessors)
+        inf = float("inf")
         dist, pred = {}, {}
-        for i, s in enumerate(ids):
-            dist[s] = {
-                t: self._as_number(dmat[i][j], use)
-                for j, t in enumerate(ids)
-                if dmat[i][j] != float("inf")
-            }
-            pred[s] = {ids[j]: ids[p] for j, p in enumerate(pmat[i]) if p >= 0 and j != i}
+        for s, row in zip(ids, dmat):
+            if inf in row:
+                dist[s] = {t: self._as_number(d, use) for t, d in zip(ids, row) if d != inf}
+            else:
+                dist[s] = dict(zip(ids, row if use else map(int, row)))
+        for s, row in zip(ids, pmat):
+            pred[s] = {t: ids[p] for t, p in zip(ids, row) if p >= 0}
+            pred[s].pop(s, None)
         if self._recording_depth == 0:
             self._record_step(
                 KIND_QUERY,
@@ -87242,8 +87244,8 @@ class Graph:
         """
         # Same eligible nodes as radius(), so the center's eccentricity is the radius
         ecc = self._graph.center_eccentricities()
-        values = list(ecc.values())
-        result = sorted(n for n, e in ecc.items() if e == min(values))
+        lowest = min(ecc.values(), default=None)
+        result = sorted(n for n, e in ecc.items() if e == lowest)
 
         if self._recording_depth == 0:
             self._record_step(
@@ -87254,7 +87256,7 @@ class Graph:
                 result=result,
                 narration=(
                     f"Center: {', '.join(self._node_label(n) for n in result)} "
-                    f"(eccentricity {min(values)})."
+                    f"(eccentricity {lowest})."
                     if result
                     else "The graph is empty."
                     if self.count_nodes() == 0
