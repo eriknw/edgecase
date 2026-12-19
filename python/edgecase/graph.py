@@ -43060,9 +43060,7 @@ class Graph:
 
         resolved_ebunch = None
         if ebunch is not None:
-            resolved_ebunch = [
-                (self._resolve_node_id(u), self._resolve_node_id(v)) for u, v in ebunch
-            ]
+            resolved_ebunch = self._resolve_pairs(ebunch)
 
         return common_neighbors(self._graph, resolved_ebunch)
 
@@ -43636,9 +43634,7 @@ class Graph:
 
         resolved_ebunch = None
         if ebunch is not None:
-            resolved_ebunch = [
-                (self._resolve_node_id(u), self._resolve_node_id(v)) for u, v in ebunch
-            ]
+            resolved_ebunch = self._resolve_pairs(ebunch)
 
         return jaccard_coefficient(self._graph, resolved_ebunch)
 
@@ -43783,9 +43779,7 @@ class Graph:
 
         resolved_ebunch = None
         if ebunch is not None:
-            resolved_ebunch = [
-                (self._resolve_node_id(u), self._resolve_node_id(v)) for u, v in ebunch
-            ]
+            resolved_ebunch = self._resolve_pairs(ebunch)
 
         return adamic_adar_index(self._graph, resolved_ebunch)
 
@@ -43906,9 +43900,7 @@ class Graph:
 
         resolved_ebunch = None
         if ebunch is not None:
-            resolved_ebunch = [
-                (self._resolve_node_id(u), self._resolve_node_id(v)) for u, v in ebunch
-            ]
+            resolved_ebunch = self._resolve_pairs(ebunch)
 
         return resource_allocation_index(self._graph, resolved_ebunch)
 
@@ -44023,9 +44015,7 @@ class Graph:
 
         resolved_ebunch = None
         if ebunch is not None:
-            resolved_ebunch = [
-                (self._resolve_node_id(u), self._resolve_node_id(v)) for u, v in ebunch
-            ]
+            resolved_ebunch = self._resolve_pairs(ebunch)
 
         return preferential_attachment(self._graph, resolved_ebunch)
 
