@@ -190,6 +190,30 @@ fn contains(big: &[i64], small: &[i64]) -> bool {
 /// 1-dimensional Weisfeiler-Leman color refinement run jointly on both sides, so that equal
 /// colors mean equal refined classes across the two graphs.
 fn refine(p: &Side, t: &Side, directed: bool) -> (Vec<i64>, Vec<i64>) {
+    // Each node's arcs as (direction, other end, label number), equal labels numbered alike
+    fn arcs<'a>(
+        side: &'a Side,
+        directed: bool,
+        numbers: &mut FxHashMap<&'a Label, i64>,
+    ) -> Vec<Vec<(i64, usize, i64)>> {
+        (0..side.ids.len())
+            .map(|u| {
+                let maps = [&side.out[u], &side.inn[u]];
+                let maps = &maps[..if directed { 2 } else { 1 }];
+                let mut arcs = Vec::with_capacity(maps.iter().map(|m| m.len()).sum());
+                for (dir, map) in maps.iter().enumerate() {
+                    for (&w, l) in map.iter() {
+                        let next = numbers.len() as i64;
+                        arcs.push((dir as i64, w, *numbers.entry(l).or_insert(next)));
+                    }
+                }
+                arcs
+            })
+            .collect()
+    }
+    let mut numbers = FxHashMap::default();
+    let arcs_p = arcs(p, directed, &mut numbers);
+    let arcs_t = arcs(t, directed, &mut numbers);
     let mut cp = p.color.clone();
     let mut ct = t.color.clone();
     let classes = |a: &[i64], b: &[i64]| {
@@ -199,27 +223,33 @@ fn refine(p: &Side, t: &Side, directed: bool) -> (Vec<i64>, Vec<i64>) {
         all.len()
     };
     let mut count = classes(&cp, &ct);
+    // A node's signature: its color, then its arcs' (direction, end color, label) sorted
+    let mut parts: Vec<(i64, i64, i64)> = Vec::new();
+    let mut key: Vec<i64> = Vec::new();
     loop {
-        let mut table: FxHashMap<(i64, Vec<(u8, i64, Label)>), i64> = FxHashMap::default();
-        let mut sig = |side: &Side, col: &[i64]| -> Vec<i64> {
-            (0..side.ids.len())
-                .map(|u| {
-                    let mut parts: Vec<(u8, i64, Label)> = side.out[u]
-                        .iter()
-                        .map(|(&w, l)| (0u8, col[w], l.clone()))
-                        .collect();
-                    if directed {
-                        parts.extend(side.inn[u].iter().map(|(&w, l)| (1u8, col[w], l.clone())));
-                    }
+        // Colors numbered by first appearance, pattern nodes first
+        let mut table: FxHashMap<Vec<i64>, i64> = FxHashMap::default();
+        let mut sig = |arcs: &[Vec<(i64, usize, i64)>], col: &[i64]| -> Vec<i64> {
+            arcs.iter()
+                .enumerate()
+                .map(|(u, arcs)| {
+                    parts.clear();
+                    parts.extend(arcs.iter().map(|&(dir, w, l)| (dir, col[w], l)));
                     parts.sort_unstable();
-                    let key = (col[u], parts);
+                    key.clear();
+                    key.push(col[u]);
+                    key.extend(parts.iter().flat_map(|&(dir, c, l)| [dir, c, l]));
+                    if let Some(&color) = table.get(key.as_slice()) {
+                        return color;
+                    }
                     let next = table.len() as i64;
-                    *table.entry(key).or_insert(next)
+                    table.insert(key.clone(), next);
+                    next
                 })
                 .collect()
         };
-        let np = sig(p, &cp);
-        let nt = sig(t, &ct);
+        let np = sig(&arcs_p, &cp);
+        let nt = sig(&arcs_t, &ct);
         let new_count = classes(&np, &nt);
         cp = np;
         ct = nt;
