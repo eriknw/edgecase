@@ -961,9 +961,8 @@ pub fn edge_values(
     edge_ids: Vec<u64>,
     weight_attr: Option<&str>,
 ) -> PyResult<Vec<f64>> {
-    edge_ids
-        .iter()
-        .map(|&eid| edge_value(py, edge_or_raise(graph, eid)?, weight_attr))
+    edges_or_raise(graph, &edge_ids)
+        .map(|e| edge_value(py, e?, weight_attr))
         .collect()
 }
 
@@ -977,20 +976,24 @@ pub fn edge_triples(
     edge_ids: Vec<u64>,
     weight_attr: Option<&str>,
 ) -> PyResult<Vec<(u64, u64, f64)>> {
-    edge_ids
-        .iter()
-        .map(|&eid| {
-            let e = edge_or_raise(graph, eid)?;
+    edges_or_raise(graph, &edge_ids)
+        .map(|e| {
+            let e = e?;
             Ok((e.source, e.target, edge_value(py, e, weight_attr)?))
         })
         .collect()
 }
 
-fn edge_or_raise(graph: &Graph, eid: u64) -> PyResult<&Edge> {
-    match graph.edge_by_id(eid) {
+/// The edge with each ID, in order, or an error for an ID that isn't an edge's
+fn edges_or_raise<'a>(
+    graph: &'a Graph,
+    edge_ids: &'a [u64],
+) -> impl Iterator<Item = PyResult<&'a Edge>> + 'a {
+    let edges = graph.edges_by_ids(edge_ids);
+    edge_ids.iter().zip(edges).map(|(&eid, e)| match e {
         Some(e) => Ok(e),
         None => value_err(format!("Edge with ID {eid} not found in graph")),
-    }
+    })
 }
 
 /// A graph with every node of `graph` (or only `node_ids`, if given) and only the given edges,
@@ -1028,15 +1031,9 @@ pub fn spanning_subgraph(
             attributes,
         })?;
     }
-    let by_id: FxHashMap<u64, &Edge> = graph
-        .get_edges_internal()
-        .iter()
-        .map(|e| (e.id, e))
-        .collect();
-    for eid in edge_ids {
-        let Some(e) = by_id.get(&eid) else {
-            return value_err(format!("Edge with ID {eid} not found in graph"));
-        };
+    for e in edges_or_raise(graph, &edge_ids) {
+        let e = e?;
+        let eid = e.id;
         let attributes = match &e.attributes {
             Some(d) => Some(d.bind(py).copy()?.unbind()),
             None => None,
