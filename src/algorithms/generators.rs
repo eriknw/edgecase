@@ -21,6 +21,30 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 pub(crate) type EdgeList = Vec<(usize, usize)>;
 
+/// A generator's `(i, j)` index pairs, kept in Rust so that `Graph._add_index_edges()` can add
+/// them without a Python tuple for each. Reads like a list of tuples.
+#[pyclass(frozen, sequence, module = "edgecase._core")]
+pub struct IndexPairs(pub EdgeList);
+
+#[pymethods]
+impl IndexPairs {
+    fn __len__(&self) -> usize {
+        self.0.len()
+    }
+
+    fn __getitem__(&self, index: isize) -> PyResult<(usize, usize)> {
+        let at = if index < 0 {
+            index + self.0.len() as isize
+        } else {
+            index
+        };
+        usize::try_from(at)
+            .ok()
+            .and_then(|at| self.0.get(at).copied())
+            .ok_or_else(|| pyo3::exceptions::PyIndexError::new_err("index out of range"))
+    }
+}
+
 pub(crate) fn make_rng(seed: Option<u64>) -> ChaCha8Rng {
     match seed {
         Some(s) => ChaCha8Rng::seed_from_u64(s),
@@ -188,7 +212,12 @@ pub fn gaussian_random_partition(
 /// adjacent to it, so the edge count never changes.
 #[pyfunction]
 #[pyo3(signature = (l, k, p, seed=None))]
-pub fn relaxed_caveman_edges(l: usize, k: usize, p: f64, seed: Option<Seed>) -> PyResult<EdgeList> {
+pub fn relaxed_caveman_edges(
+    l: usize,
+    k: usize,
+    p: f64,
+    seed: Option<Seed>,
+) -> PyResult<IndexPairs> {
     let seed = seed.map(u64::from);
     check_probability("p", p)?;
     let mut rng = make_rng(seed);
@@ -215,7 +244,7 @@ pub fn relaxed_caveman_edges(l: usize, k: usize, p: f64, seed: Option<Seed>) -> 
         present.insert(key(u, x));
         *edge = key(u, x);
     }
-    Ok(edges)
+    Ok(IndexPairs(edges))
 }
 
 // --- LFR benchmark ------------------------------------------------------------
