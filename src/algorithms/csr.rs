@@ -130,6 +130,38 @@ impl Csr {
         }
     }
 
+    /// Each node's predecessors (its neighbors, when undirected), with parallel edges counted
+    /// once and self-loops dropped
+    pub fn predecessors(graph: &Graph) -> Self {
+        let out = Self::successors(graph);
+        if !graph.is_directed() {
+            return out;
+        }
+        let n = out.len();
+        let mut offsets = vec![0usize; n + 1];
+        for &j in &out.targets {
+            offsets[j as usize + 1] += 1;
+        }
+        for i in 0..n {
+            offsets[i + 1] += offsets[i];
+        }
+        // Filling in from the sources in order keeps each list ascending
+        let mut fill = offsets[..n].to_vec();
+        let mut targets = vec![0u32; offsets[n]];
+        for i in 0..n {
+            for &j in out.neighbors(i) {
+                targets[fill[j as usize]] = i as u32;
+                fill[j as usize] += 1;
+            }
+        }
+        Csr {
+            ids: out.ids,
+            positions: out.positions,
+            offsets,
+            targets,
+        }
+    }
+
     fn build(graph: &Graph, loops: bool) -> Self {
         let (ids, positions) = Positions::of_nodes(graph);
         let n = ids.len();
@@ -203,12 +235,18 @@ pub(crate) struct Reach {
 
 /// A breadth-first search from every node, in parallel, in the order of `csr.ids`
 pub(crate) fn reach_from_all(csr: &Csr) -> Vec<Reach> {
+    let all: Vec<usize> = (0..csr.len()).collect();
+    reach_from(csr, &all)
+}
+
+/// A breadth-first search from each of `sources` (node numbers), in parallel, in their order
+pub(crate) fn reach_from(csr: &Csr, sources: &[usize]) -> Vec<Reach> {
     let n = csr.len();
-    (0..n)
-        .into_par_iter()
+    sources
+        .par_iter()
         .map_init(
             || (vec![u32::MAX; n], Vec::with_capacity(n)),
-            |(dist, queue): &mut (Vec<u32>, Vec<u32>), source| {
+            |(dist, queue): &mut (Vec<u32>, Vec<u32>), &source| {
                 queue.clear();
                 queue.push(source as u32);
                 dist[source] = 0;
@@ -235,6 +273,50 @@ pub(crate) fn reach_from_all(csr: &Csr) -> Vec<Reach> {
                     total,
                     eccentricity,
                 }
+            },
+        )
+        .collect()
+}
+
+/// A breadth-first search from every node, in parallel, in the order of `csr.ids`, each
+/// summed up by `summarize(levels)`, where `levels[d]` counts the nodes at distance `d` (the
+/// source alone at distance 0)
+pub(crate) fn levels_from_all<T: Send>(
+    csr: &Csr,
+    summarize: impl Fn(&[usize]) -> T + Sync,
+) -> Vec<T> {
+    let n = csr.len();
+    (0..n)
+        .into_par_iter()
+        .map_init(
+            || (vec![u32::MAX; n], Vec::with_capacity(n), Vec::new()),
+            |(dist, queue, levels): &mut (Vec<u32>, Vec<u32>, Vec<usize>), source| {
+                queue.clear();
+                queue.push(source as u32);
+                dist[source] = 0;
+                levels.clear();
+                // The queue holds the nodes by distance; the current level starts at `first`
+                let (mut head, mut first, mut level) = (0, 0, 0);
+                while head < queue.len() {
+                    let u = queue[head] as usize;
+                    if dist[u] != level {
+                        levels.push(head - first);
+                        (first, level) = (head, dist[u]);
+                    }
+                    head += 1;
+                    let next = level + 1;
+                    for &v in csr.neighbors(u) {
+                        if dist[v as usize] == u32::MAX {
+                            dist[v as usize] = next;
+                            queue.push(v);
+                        }
+                    }
+                }
+                levels.push(queue.len() - first);
+                for &v in queue.iter() {
+                    dist[v as usize] = u32::MAX;
+                }
+                summarize(levels)
             },
         )
         .collect()
@@ -305,5 +387,27 @@ mod tests {
             vec![3, 2, 1]
         );
         assert_eq!(reach[2].eccentricity, 0);
+    }
+
+    #[test]
+    fn test_predecessors_reverse_the_arcs() {
+        let d = graph(true, &[(3, 1), (2, 1), (1, 2), (1, 1), (3, 2)]);
+        let csr = Csr::predecessors(&d);
+        assert_eq!(csr.neighbors(0), &[1, 2]);
+        assert_eq!(csr.neighbors(1), &[0, 2]);
+        assert!(csr.neighbors(2).is_empty());
+        let u = graph(false, &[(1, 2), (2, 3)]);
+        assert_eq!(Csr::predecessors(&u).targets, Csr::successors(&u).targets);
+    }
+
+    #[test]
+    fn test_levels_count_the_nodes_at_each_distance() {
+        let star = graph(false, &[(1, 2), (1, 3), (1, 4), (4, 5)]);
+        let levels = levels_from_all(&Csr::successors(&star), |l| l.to_vec());
+        assert_eq!(levels[0], vec![1, 3, 1]);
+        assert_eq!(levels[4], vec![1, 1, 1, 2]);
+        let directed = graph(true, &[(1, 2), (2, 3)]);
+        let levels = levels_from_all(&Csr::successors(&directed), |l| l.len());
+        assert_eq!(levels, vec![3, 2, 1]);
     }
 }
