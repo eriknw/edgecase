@@ -42,7 +42,6 @@ from edgecase.datasets import (
     physics,
     polbooks,
     power_grid,
-    soc_livejournal,
     web_google,
     wiki_vote,
 )
@@ -280,7 +279,6 @@ __all__ = [
     "christmas_carol",
     "christmas_carol_extraction",
     "web_google",
-    "soc_livejournal",
     "ca_grqc",
     "celegans",
     "celegans_neural",
