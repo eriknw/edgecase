@@ -33,10 +33,10 @@
     {
       "task": "Distances from one node",
       "graph": "condmat (23,133 nodes, 93,439 edges)",
-      "edgecase": 0.0036834169877693057,
-      "edgecase_1t": 0.0037468750961124897,
-      "networkx": 0.008562917006202042,
-      "igraph": 0.0018490409711375833
+      "edgecase": 0.0022561249788850546,
+      "edgecase_1t": 0.002276292070746422,
+      "networkx": 0.011441708076745272,
+      "igraph": 0.002683624974451959
     },
     {
       "task": "Triangles per node",
@@ -49,18 +49,18 @@
     {
       "task": "Average clustering",
       "graph": "condmat (23,133 nodes, 93,439 edges)",
-      "edgecase": 0.009819000028073788,
-      "edgecase_1t": 0.02319508302025497,
-      "networkx": 0.34608216607011855,
-      "igraph": 0.005016957991756499
+      "edgecase": 0.0036330840084701777,
+      "edgecase_1t": 0.007584707927890122,
+      "networkx": 0.4590972079895437,
+      "igraph": 0.006650249939411879
     },
     {
       "task": "k-core decomposition",
       "graph": "condmat (23,133 nodes, 93,439 edges)",
-      "edgecase": 0.003478667000308633,
-      "edgecase_1t": 0.0034425000194460154,
-      "networkx": 0.04386683297343552,
-      "igraph": 0.0016542079392820597
+      "edgecase": 0.0027312079910188913,
+      "edgecase_1t": 0.002721667056903243,
+      "networkx": 0.0550529999891296,
+      "igraph": 0.0022401249734684825
     },
     {
       "task": "Louvain communities",
