@@ -1,7 +1,7 @@
 //! Basic structural queries: biconnected components, local bridges, isolated nodes,
 //! barycenters, and the node set of an ego graph.
 
-use crate::algorithms::csr::Positions;
+use crate::algorithms::csr::{reach_from_all, Csr, Positions};
 use crate::algorithms::path_queries::IndexedGraph;
 use crate::graph::Graph;
 use pyo3::prelude::*;
@@ -417,16 +417,44 @@ pub fn isolates(graph: &Graph) -> Vec<u64> {
 #[pyo3(signature = (graph, weighted=false))]
 pub fn barycenter(graph: &Graph, weighted: bool) -> PyResult<(Vec<u64>, f64)> {
     use rayon::prelude::*;
+    let disconnected = || {
+        let what = if graph.is_directed() {
+            "strongly connected"
+        } else {
+            "connected"
+        };
+        pyo3::exceptions::PyValueError::new_err(format!(
+            "The barycenter is only defined for a {} graph",
+            what
+        ))
+    };
+    if !weighted {
+        // Hop distances: a breadth-first search from every node
+        let csr = Csr::successors(graph);
+        let n = csr.len();
+        if n == 0 {
+            return Ok((Vec::new(), 0.0));
+        }
+        let reach = reach_from_all(&csr);
+        if reach.iter().any(|r| r.reached < n) {
+            return Err(disconnected());
+        }
+        let best = reach.iter().map(|r| r.total).min().unwrap();
+        let nodes = (0..n)
+            .filter(|&i| reach[i].total == best)
+            .map(|i| csr.ids[i])
+            .collect();
+        return Ok((nodes, best as f64));
+    }
     let g = IndexedGraph::new(graph, weighted);
     let n = g.len();
     if n == 0 {
         return Ok((Vec::new(), 0.0));
     }
-    if weighted
-        && graph
-            .get_edges_internal()
-            .iter()
-            .any(|e| e.weight.is_some_and(|w| w < 0.0))
+    if graph
+        .get_edges_internal()
+        .iter()
+        .any(|e| e.weight.is_some_and(|w| w < 0.0))
     {
         return Err(pyo3::exceptions::PyValueError::new_err(
             "Barycenter requires non-negative edge weights",
@@ -459,15 +487,7 @@ pub fn barycenter(graph: &Graph, weighted: bool) -> PyResult<(Vec<u64>, f64)> {
         })
         .collect();
     if totals.iter().any(|t| t.is_none()) {
-        let what = if graph.is_directed() {
-            "strongly connected"
-        } else {
-            "connected"
-        };
-        return Err(pyo3::exceptions::PyValueError::new_err(format!(
-            "The barycenter is only defined for a {} graph",
-            what
-        )));
+        return Err(disconnected());
     }
     let totals: Vec<f64> = totals.into_iter().map(|t| t.unwrap()).collect();
     let best = totals.iter().copied().fold(f64::INFINITY, f64::min);
