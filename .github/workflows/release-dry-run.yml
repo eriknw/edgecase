@@ -3,8 +3,8 @@ name: Release dry run
 # Run by hand right before tagging a release, on the commit to be tagged. It builds the same
 # files the release workflow would publish, with the version given, and runs the test suite
 # against each wheel. It also checks that the version is new (no tag has it, and it's past the
-# latest release), and that the datasets downloaded from the datasets-v1 release are there.
-# Nothing is published unless asked for, and then only to TestPyPI.
+# latest release), and that the datasets downloaded from the repository are there.
+# Nothing is published.
 on:
   workflow_dispatch:
     inputs:
@@ -12,11 +12,6 @@ on:
         description: The version to be released (0.2.0, 0.2.0rc1)
         required: true
         type: string
-      testpypi:
-        description: Publish the files to TestPyPI (which takes each version only once)
-        required: false
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -89,8 +84,8 @@ jobs:
       version: ${{ needs.version.outputs.version }}
       test: true
 
-  # `ec.load_dataset()` downloads the larger datasets from the datasets-v1 release, which no
-  # test fetches; a missing file would only show up for users
+  # `ec.load_dataset()` downloads the larger datasets from the repository's data/ folder on
+  # main, which no test fetches; a missing file would only show up for users
   datasets:
     name: Check the remote datasets
     needs: build
@@ -128,29 +123,6 @@ jobs:
           if missing:
               raise SystemExit("Datasets that can't be downloaded:\n" + "\n".join(missing))
           EOF
-
-  publish-testpypi:
-    name: Publish to TestPyPI
-    needs: [build, datasets]
-    if: inputs.testpypi
-    runs-on: ubuntu-latest
-    environment:
-      name: testpypi
-      url: https://test.pypi.org/p/edgecase
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: dist-*
-          path: dist
-          merge-multiple: true
-
-      # TestPyPI won't take a version twice, so a repeat dry run skips the files already there
-      - uses: pypa/gh-action-pypi-publish@release/v1
-        with:
-          user: __token__
-          password: ${{ secrets.TEST_PYPI_API_TOKEN }}
-          repository-url: https://test.pypi.org/legacy/
-          skip-existing: true
 
   ready:
     name: Ready to tag
