@@ -63,35 +63,7 @@ pub fn wiener_index(graph: &Graph, weight: Option<&str>) -> PyResult<f64> {
         let halve = if is_directed { 1.0 } else { 2.0 };
         return Ok(hop_pair_sum(graph, |d| d).map_or(f64::INFINITY, |s| s as f64 / halve));
     }
-    if let Some(total) = weighted_pair_sum(graph, &node_ids, !is_directed, |d| d) {
-        return Ok(total);
-    }
-    if !is_directed {
-        return Err(negative_undirected());
-    }
-
-    // Negative weights on a directed graph: a search from each source in turn, which handles
-    // them when there's no negative cycle
-    let node_to_idx: FxHashMap<u64, usize> = node_ids
-        .iter()
-        .enumerate()
-        .map(|(idx, &node_id)| (node_id, idx))
-        .collect();
-
-    let mut total_distance = 0.0;
-    for (i, &source) in node_ids.iter().enumerate() {
-        let distances = single_source_dijkstra(graph, source, &node_ids, &node_to_idx);
-        for (j, &dist) in distances.iter().enumerate() {
-            if i != j {
-                if dist.is_infinite() {
-                    return Ok(f64::INFINITY);
-                }
-                total_distance += dist;
-            }
-        }
-    }
-
-    Ok(total_distance)
+    weighted_pair_sum(graph, &node_ids, !is_directed, |d| d)
 }
 
 /// The error for a negative weight on an undirected graph, where the edge alone, walked back
@@ -121,14 +93,15 @@ fn hop_pair_sum(graph: &Graph, term: impl Fn(u64) -> u64 + Sync) -> Option<u128>
 
 /// The sum of `term(d)` over the weighted distances `d` from each node to every other (only
 /// to those after it in `node_ids` with `later_only`), from Dijkstra's algorithm run from
-/// every node in parallel. Infinity if some node doesn't reach another, and None on a
-/// negative weight, which Dijkstra's algorithm can't take.
+/// every node in parallel. Infinity if some node doesn't reach another. Negative weights are
+/// an error on an undirected graph; on a directed one, Johnson's potentials make every arc
+/// non-negative for the searches, and a negative cycle is an error.
 fn weighted_pair_sum(
     graph: &Graph,
     node_ids: &[u64],
     later_only: bool,
     term: impl Fn(f64) -> f64 + Sync,
-) -> Option<f64> {
+) -> PyResult<f64> {
     let n = node_ids.len();
     let positions = Positions::of(node_ids);
     // Each node's out-arcs as (head, weight); parallel edges stay, and the cheapest wins
@@ -136,8 +109,11 @@ fn weighted_pair_sum(
     let mut arcs: Vec<(usize, usize, f64)> = Vec::new();
     for edge in graph.get_edges_internal() {
         let w = edge.weight.unwrap_or(1.0);
-        if w < 0.0 {
-            return None;
+        if w < 0.0 && !graph.is_directed() {
+            return Err(negative_undirected());
+        }
+        if edge.source == edge.target && w < 0.0 {
+            return Err(negative_cycle());
         }
         // A non-negative self-loop never shortens a path
         if edge.source != edge.target {
@@ -163,7 +139,15 @@ fn weighted_pair_sum(
         out[fill[u]] = (v as u32, w);
         fill[u] += 1;
     }
+    let potential = potentials(n, &arcs)?;
     drop(arcs);
+    if let Some(h) = &potential {
+        for u in 0..n {
+            for (v, w) in &mut out[start[u]..start[u + 1]] {
+                *w = (*w + h[u] - h[*v as usize]).max(0.0);
+            }
+        }
+    }
     let sums: Vec<Option<f64>> = (0..n)
         .into_par_iter()
         .map_init(
@@ -189,7 +173,11 @@ fn weighted_pair_sum(
                 let mut total = 0.0;
                 for (t, &d) in dist.iter().enumerate().skip(from) {
                     if t != s {
-                        total += term(d);
+                        // Undo the potentials, which shifted the s-t distance by h[s] - h[t]
+                        total += term(match &potential {
+                            Some(h) => d - h[s] + h[t],
+                            None => d,
+                        });
                     }
                 }
                 dist.fill(f64::INFINITY);
@@ -201,10 +189,40 @@ fn weighted_pair_sum(
     for sum in sums {
         match sum {
             Some(sum) => total += sum,
-            None => return Some(f64::INFINITY),
+            None => return Ok(f64::INFINITY),
         }
     }
-    Some(total)
+    Ok(total)
+}
+
+/// Johnson's potentials for `arcs` (as (tail, head, weight)) over nodes 0..n: distances from a
+/// virtual source joined to every node by a zero arc, from Bellman-Ford. None when no arc is
+/// negative (the potentials would all be 0), and an error on a negative cycle.
+fn potentials(n: usize, arcs: &[(usize, usize, f64)]) -> PyResult<Option<Vec<f64>>> {
+    if arcs.iter().all(|&(_, _, w)| w >= 0.0) {
+        return Ok(None);
+    }
+    let mut h = vec![0.0f64; n];
+    for round in 0..=n {
+        let mut changed = false;
+        for &(u, v, w) in arcs {
+            if h[u] + w < h[v] {
+                h[v] = h[u] + w;
+                changed = true;
+            }
+        }
+        if !changed {
+            return Ok(Some(h));
+        }
+        if round == n {
+            break;
+        }
+    }
+    Err(negative_cycle())
+}
+
+fn negative_cycle() -> PyErr {
+    pyo3::exceptions::PyValueError::new_err("the graph has a negative cycle")
 }
 
 /// A distance in a heap, ordered by `f64::total_cmp`
@@ -246,84 +264,7 @@ pub fn hyper_wiener_index(graph: &Graph, weight: Option<&str>) -> PyResult<f64> 
         // Each pair comes up twice among the ordered ones
         return Ok(hop_pair_sum(graph, |d| d + d * d).map_or(f64::INFINITY, |s| s as f64 / 4.0));
     }
-    weighted_pair_sum(graph, &node_ids, true, |d| d + d * d)
-        .map(|total| total / 2.0)
-        .ok_or_else(negative_undirected)
-}
-
-/// Get edge weight; `Graph::get_edge_weight()` already considers both orientations of an
-/// undirected edge and takes the cheapest parallel edge
-#[inline]
-fn get_edge_weight_bidirectional(graph: &Graph, from: u64, to: u64) -> f64 {
-    graph.get_edge_weight(from, to)
-}
-
-/// Helper: Dijkstra for weighted single-source shortest paths
-fn single_source_dijkstra(
-    graph: &Graph,
-    source: u64,
-    node_ids: &[u64],
-    node_to_idx: &FxHashMap<u64, usize>,
-) -> Vec<f64> {
-    #[derive(PartialEq)]
-    struct State {
-        cost: f64,
-        node_idx: usize,
-    }
-
-    impl Eq for State {}
-
-    impl Ord for State {
-        fn cmp(&self, other: &Self) -> Ordering {
-            other
-                .cost
-                .partial_cmp(&self.cost)
-                .unwrap_or(Ordering::Equal)
-        }
-    }
-
-    impl PartialOrd for State {
-        fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-            Some(self.cmp(other))
-        }
-    }
-
-    let n = node_ids.len();
-    let mut distances = vec![f64::INFINITY; n];
-    let source_idx = node_to_idx[&source];
-    distances[source_idx] = 0.0;
-
-    let mut heap = BinaryHeap::new();
-    heap.push(State {
-        cost: 0.0,
-        node_idx: source_idx,
-    });
-
-    while let Some(State { cost, node_idx }) = heap.pop() {
-        if cost > distances[node_idx] {
-            continue;
-        }
-
-        let node = node_ids[node_idx];
-        if let Ok(neighbors) = graph.neighbors(node) {
-            for neighbor in neighbors {
-                if let Some(&neighbor_idx) = node_to_idx.get(&neighbor) {
-                    let edge_weight = get_edge_weight_bidirectional(graph, node, neighbor);
-                    let new_cost = cost + edge_weight;
-
-                    if new_cost < distances[neighbor_idx] {
-                        distances[neighbor_idx] = new_cost;
-                        heap.push(State {
-                            cost: new_cost,
-                            node_idx: neighbor_idx,
-                        });
-                    }
-                }
-            }
-        }
-    }
-
-    distances
+    weighted_pair_sum(graph, &node_ids, true, |d| d + d * d).map(|total| total / 2.0)
 }
 
 /// Compute the Estrada index of a graph.
