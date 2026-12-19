@@ -44863,9 +44863,13 @@ class Graph:
         modified.
 
         This is a convenience for when only one score is needed, e.g., checking how similar two
-        specific products, accounts, or pages are. It is *not* cheaper than the all-pairs
-        method: internally the full `n x n` similarity matrix is still solved (*O(n³)* time,
-        *O(n²)* memory) and one entry is returned. When scoring many pairs, call
+        specific products, accounts, or pages are. With `method="closed_form"`, the score is
+        summed from the walks back from the two nodes over their in-neighbors, taking enough
+        steps `L` for full precision (about 190 at the default `importance_factor=`), in
+        *O(L·m + L²·n)* time. That's far cheaper than the all-pairs method on a large graph.
+        On a graph of no more than `L` nodes, and with `method="iterative"`, the full `n x n`
+        similarity matrix is solved instead (*O(n³)* time, *O(n²)* memory) and one entry is
+        returned. When scoring many pairs on a small graph, call
         `simrank_star_similarity(return_dict=True)` once and look the pairs up instead.
 
         Parameters
