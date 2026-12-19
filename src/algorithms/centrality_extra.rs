@@ -5,6 +5,9 @@
 //! Where a result depends on edge weights, `weighted` selects whether each edge's `weight`
 //! (1.0 if missing) is used; otherwise every edge counts 1.0. Node orderings are by ID.
 
+use crate::algorithms::sparse_solve::{
+    components_in_dependency_order, dense_budget, fixed_point, SparseRows,
+};
 use crate::graph::Graph;
 use crate::utils::Seed;
 use nalgebra as na;
@@ -581,7 +584,9 @@ pub fn voterank(graph: &Graph, count: Option<usize>) -> PyResult<Vec<u64>> {
 
 /// Trophic levels (Levine 1980): basal nodes (no incoming edges) have level 1; every other
 /// node's level is 1 plus the in-weight-averaged level of its predecessors. Requires every
-/// node to be reachable from a basal node. Directed graphs only.
+/// node to be reachable from a basal node. Directed graphs only. The linear system is solved
+/// by Gauss–Seidel sweeps over the strongly connected components in dependency order, with
+/// dense LU as the fallback.
 #[pyfunction]
 #[pyo3(signature = (graph, weighted=false, skip_self_loops=false))]
 pub fn trophic_levels(
@@ -636,8 +641,9 @@ pub fn trophic_levels(
     let rest: Vec<usize> = (0..n).filter(|&v| has_in[v]).collect();
     let pos: FxHashMap<usize, usize> = rest.iter().enumerate().map(|(i, &v)| (v, i)).collect();
     let m = rest.len();
-    let mut a = na::DMatrix::<f64>::identity(m, m);
-    let mut b = na::DVector::<f64>::from_element(m, 1.0);
+    let mut p_rows: SparseRows = vec![Vec::new(); m];
+    let mut b = vec![1.0f64; m];
+    let mut succ: Vec<Vec<usize>> = vec![Vec::new(); m];
     for (i, &v) in rest.iter().enumerate() {
         if in_w[v] == 0.0 {
             return Err(err(unreachable_msg));
@@ -645,7 +651,10 @@ pub fn trophic_levels(
         for &(u, w) in &w_in[v] {
             let p = w / in_w[v];
             match pos.get(&u) {
-                Some(&j) => a[(i, j)] -= p,
+                Some(&j) => {
+                    p_rows[i].push((j, p));
+                    succ[j].push(i);
+                }
                 None => b[i] += p, // basal predecessor, level 1
             }
         }
@@ -655,10 +664,29 @@ pub fn trophic_levels(
         levels.insert(ids[v], 1.0);
     }
     if m == 0 {
-        // Every node is basal (nalgebra's LU aborts on a 0 × 0 system)
         return Ok(levels);
     }
-    let y = a.lu().solve(&b).ok_or_else(|| err(unreachable_msg))?;
+    // With positive weights P is substochastic and leaks to the basal nodes, so its
+    // spectral radius is below 1 and Gauss–Seidel converges; in dependency order it
+    // is exact on the acyclic parts. A slow or failing iteration falls back to LU.
+    let order = components_in_dependency_order(&succ);
+    let sweep_cost = m + p_rows.iter().map(Vec::len).sum::<usize>();
+    let y = match fixed_point(&p_rows, &b, &order, true, dense_budget(m, sweep_cost, 20)) {
+        Some(y) => y,
+        None => {
+            let mut a = na::DMatrix::<f64>::identity(m, m);
+            for (i, row) in p_rows.iter().enumerate() {
+                for &(j, p) in row {
+                    a[(i, j)] -= p;
+                }
+            }
+            let y = a
+                .lu()
+                .solve(&na::DVector::from_vec(b))
+                .ok_or_else(|| err(unreachable_msg))?;
+            y.iter().copied().collect()
+        }
+    };
     for (i, &v) in rest.iter().enumerate() {
         levels.insert(ids[v], y[i]);
     }
