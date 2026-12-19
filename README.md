@@ -439,7 +439,7 @@ documentation has 68 tasks compared in all, and the time of every method at grow
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/rich-iannone/edgecase/main/assets/readme/benchmarks.dark.svg">
-    <img src="https://raw.githubusercontent.com/rich-iannone/edgecase/main/assets/readme/benchmarks.light.svg" width="760" alt="A bar chart of the speed-up over NetworkX, on a log scale, of EdgeCase and igraph on 9 tasks. EdgeCase's speed-ups: Build from an edge list 5.1×, Connected components 4.0×, PageRank 6.5×, Distances from one node 2.3×, Triangles per node 9.2×, Average clustering 35×, k-core decomposition 13×, Louvain communities 62×, Exact betweenness 85×.">
+    <img src="https://raw.githubusercontent.com/rich-iannone/edgecase/main/assets/readme/benchmarks.light.svg" width="760" alt="A bar chart of the speed-up over NetworkX, on a log scale, of EdgeCase and igraph on 9 tasks. EdgeCase's speed-ups: Build from an edge list 5.1×, Connected components 4.0×, PageRank 6.5×, Distances from one node 5.1×, Triangles per node 9.2×, Average clustering 126×, k-core decomposition 20×, Louvain communities 62×, Exact betweenness 85×.">
   </picture>
 </p>
 
@@ -448,10 +448,10 @@ documentation has 68 tasks compared in all, and the time of every method at grow
 | Build from an edge list |  7.32 ms |  7.11 ms |  37.1 ms | 5.43 ms |                   5.1× |
 | Connected components    |  2.16 ms |  1.85 ms |  8.63 ms | 2.53 ms |                   4.0× |
 | PageRank                |  10.8 ms |  13.6 ms |  69.6 ms | 20.9 ms |                   6.5× |
-| Distances from one node |  3.68 ms |  3.75 ms |  8.56 ms | 1.85 ms |                   2.3× |
+| Distances from one node |  2.26 ms |  2.28 ms |  11.4 ms | 2.68 ms |                   5.1× |
 | Triangles per node      |  7.81 ms |  20.4 ms |  71.6 ms | 16.6 ms |                   9.2× |
-| Average clustering      |  9.82 ms |  23.2 ms |   346 ms | 5.02 ms |                    35× |
-| k-core decomposition    |  3.48 ms |  3.44 ms |  43.9 ms | 1.65 ms |                    13× |
+| Average clustering      |  3.63 ms |  7.58 ms |   459 ms | 6.65 ms |                   126× |
+| k-core decomposition    |  2.73 ms |  2.72 ms |  55.1 ms | 2.24 ms |                    20× |
 | Louvain communities     |  18.1 ms |  17.9 ms |   1.13 s | 66.3 ms |                    62× |
 | Exact betweenness       |   264 ms |   2.07 s |     22 s |  376 ms |                    85× |
 
