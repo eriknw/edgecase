@@ -4,9 +4,11 @@
 //! Capacities follow `maximum_flow()`: the edge attribute named by `capacity`, else a `capacity`
 //! attribute, else the edge weight on a weighted graph, else 1.0. Self-loops are ignored.
 
+use crate::algorithms::csr::Csr;
 use crate::algorithms::flow::{edmonds_karp, get_edge_capacity};
 use crate::graph::Graph;
 use pyo3::prelude::*;
+use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BinaryHeap, VecDeque};
 
@@ -541,65 +543,105 @@ pub fn triadic_census(graph: &Graph) -> PyResult<Vec<(String, u64)>> {
             "triadic_census() requires a directed graph",
         ));
     }
-    let (ids, idx) = sorted_ids(graph);
-    let n = ids.len();
-    let mut succ: Vec<FxHashSet<usize>> = vec![FxHashSet::default(); n];
-    let mut pred: Vec<FxHashSet<usize>> = vec![FxHashSet::default(); n];
-    for e in graph.get_edges_internal() {
-        if e.source == e.target {
-            continue;
-        }
-        let (a, b) = (idx[&e.source], idx[&e.target]);
-        succ[a].insert(b);
-        pred[b].insert(a);
-    }
-    let nbrs: Vec<FxHashSet<usize>> = (0..n)
-        .map(|v| succ[v].union(&pred[v]).copied().collect())
-        .collect();
-    let code = |v: usize, u: usize, w: usize| -> usize {
-        let mut c = 0;
-        if succ[v].contains(&u) {
-            c |= 1;
-        }
-        if succ[u].contains(&v) {
-            c |= 2;
-        }
-        if succ[v].contains(&w) {
-            c |= 4;
-        }
-        if succ[w].contains(&v) {
-            c |= 8;
-        }
-        if succ[u].contains(&w) {
-            c |= 16;
-        }
-        if succ[w].contains(&u) {
-            c |= 32;
-        }
-        c
-    };
-    let mut census = [0u64; 16];
+    // Each node's neighbors (either way), ascending, each with the dyad's arcs: bit 0 for the
+    // arc to the neighbor, bit 1 for the arc back
+    let out = Csr::successors(graph);
+    let inn = Csr::predecessors(graph);
+    let n = out.len();
+    let mut start = Vec::with_capacity(n + 1);
+    let mut dyads: Vec<(u32, u8)> = Vec::with_capacity(out.targets.len() + inn.targets.len());
+    start.push(0);
     for v in 0..n {
-        for &u in &nbrs[v] {
-            if u <= v {
-                continue;
-            }
-            let mut s: FxHashSet<usize> = nbrs[v].union(&nbrs[u]).copied().collect();
-            s.remove(&u);
-            s.remove(&v);
-            for &w in &s {
-                if u < w || (v < w && w < u && !nbrs[v].contains(&w)) {
-                    census[TRICODES[code(v, u, w)] - 1] += 1;
+        let (to, from) = (out.neighbors(v), inn.neighbors(v));
+        let (mut i, mut j) = (0, 0);
+        while i < to.len() || j < from.len() {
+            let (x, y) = (to.get(i).copied(), from.get(j).copied());
+            let next = match (x, y) {
+                (Some(x), Some(y)) if x == y => {
+                    (i, j) = (i + 1, j + 1);
+                    (x, 3)
+                }
+                (Some(x), Some(y)) if x < y => {
+                    i += 1;
+                    (x, 1)
+                }
+                (Some(x), None) => {
+                    i += 1;
+                    (x, 1)
+                }
+                (_, Some(y)) => {
+                    j += 1;
+                    (y, 2)
+                }
+                (None, None) => unreachable!(),
+            };
+            dyads.push(next);
+        }
+        start.push(dyads.len());
+    }
+    let near = |v: usize| &dyads[start[v]..start[v + 1]];
+    let mut census = (0..n)
+        .into_par_iter()
+        .map(|v| {
+            let mut census = [0u64; 16];
+            for &(u, vu) in near(v) {
+                let u = u as usize;
+                if u <= v {
+                    continue;
+                }
+                // The third nodes w joined to v or u, from both lists merged in order, with the
+                // arcs between v and w and between u and w
+                let (a, b) = (near(v), near(u));
+                let (mut i, mut j, mut joined) = (0, 0, 0u64);
+                while i < a.len() || j < b.len() {
+                    let (w, vw, uw) = match (a.get(i), b.get(j)) {
+                        (Some(&(x, bx)), Some(&(y, by))) if x == y => {
+                            (i, j) = (i + 1, j + 1);
+                            (x, bx, by)
+                        }
+                        (Some(&(x, bx)), Some(&(y, _))) if x < y => {
+                            i += 1;
+                            (x, bx, 0)
+                        }
+                        (Some(&(x, bx)), None) => {
+                            i += 1;
+                            (x, bx, 0)
+                        }
+                        (_, Some(&(y, by))) => {
+                            j += 1;
+                            (y, 0, by)
+                        }
+                        (None, None) => unreachable!(),
+                    };
+                    let w = w as usize;
+                    if w == u || w == v {
+                        continue;
+                    }
+                    joined += 1;
+                    if u < w || (v < w && w < u && vw == 0) {
+                        // Bits: v->u, u->v, v->w, w->v, u->w, w->u
+                        let code = vu as usize | (vw as usize) << 2 | (uw as usize) << 4;
+                        census[TRICODES[code] - 1] += 1;
+                    }
+                }
+                let rest = (n as u64) - joined - 2;
+                if vu == 3 {
+                    census[2] += rest; // 102
+                } else {
+                    census[1] += rest; // 012
                 }
             }
-            let rest = (n - s.len() - 2) as u64;
-            if succ[v].contains(&u) && succ[u].contains(&v) {
-                census[2] += rest; // 102
-            } else {
-                census[1] += rest; // 012
-            }
-        }
-    }
+            census
+        })
+        .reduce(
+            || [0u64; 16],
+            |mut a, b| {
+                for (x, y) in a.iter_mut().zip(b) {
+                    *x += y;
+                }
+                a
+            },
+        );
     let nf = n as u64;
     let total = if n >= 3 {
         nf * (nf - 1) * (nf - 2) / 6
