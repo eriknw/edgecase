@@ -1,4 +1,4 @@
-use crate::graph::Graph;
+use crate::graph::{Graph, NodeSlots};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 /// Count weakly connected components in a graph.
@@ -23,38 +23,138 @@ fn weak_components(graph: &Graph, mut each: impl FnMut(Vec<u64>)) {
         return;
     }
 
-    let mut predecessors: FxHashMap<u64, Vec<u64>> = FxHashMap::default();
-    if graph.is_directed() {
-        for edge in graph.get_edges_internal() {
-            predecessors
-                .entry(edge.target)
-                .or_default()
-                .push(edge.source);
-        }
-    }
+    let slots = NodeSlots::new(graph);
+    let predecessors = graph
+        .is_directed()
+        .then(|| Predecessors::new(graph, &slots));
     let successors = graph.get_adjacency_list();
 
-    let mut visited: FxHashSet<u64> = FxHashSet::with_capacity_and_hasher(n, Default::default());
+    let mut visited = vec![false; slots.len];
     let mut stack: Vec<u64> = Vec::new();
     for &node_id in &node_ids {
-        if !visited.insert(node_id) {
+        if std::mem::replace(&mut visited[slots.slot(node_id)], true) {
             continue;
         }
         let mut component: Vec<u64> = Vec::new();
         stack.push(node_id);
         while let Some(current) = stack.pop() {
             component.push(current);
-            for next in [successors.get(&current), predecessors.get(&current)]
-                .into_iter()
-                .flatten()
-                .flatten()
-            {
-                if visited.insert(*next) {
-                    stack.push(*next);
+            let after = successors.get(&current).map_or(&[][..], Vec::as_slice);
+            let before = predecessors
+                .as_ref()
+                .map_or(&[][..], |p| p.of(slots.slot(current)));
+            for &next in after.iter().chain(before) {
+                if !std::mem::replace(&mut visited[slots.slot(next)], true) {
+                    stack.push(next);
                 }
             }
         }
         each(component);
+    }
+}
+
+/// Each node's predecessors (the sources of the edges into it, in the order of the edges),
+/// laid end to end by node slot
+struct Predecessors {
+    start: Vec<usize>,
+    sources: Vec<u64>,
+}
+
+impl Predecessors {
+    fn new(graph: &Graph, slots: &NodeSlots) -> Self {
+        let edges = graph.get_edges_internal();
+        let mut start = vec![0usize; slots.len + 1];
+        for edge in edges {
+            start[slots.slot(edge.target) + 1] += 1;
+        }
+        for k in 0..slots.len {
+            start[k + 1] += start[k];
+        }
+        let mut fill = start.clone();
+        let mut sources = vec![0u64; edges.len()];
+        for edge in edges {
+            let at = &mut fill[slots.slot(edge.target)];
+            sources[*at] = edge.source;
+            *at += 1;
+        }
+        Predecessors { start, sources }
+    }
+
+    fn of(&self, slot: usize) -> &[u64] {
+        &self.sources[self.start[slot]..self.start[slot + 1]]
+    }
+}
+
+/// Kosaraju's algorithm on a directed graph, calling `each` on every strongly connected
+/// component's nodes: the components in the order found by searching the transposed graph in
+/// reverse finishing order, each in the order of that search
+fn kosaraju(graph: &Graph, mut each: impl FnMut(Vec<u64>)) {
+    let node_ids: Vec<u64> = graph.get_node_ids();
+    let slots = NodeSlots::new(graph);
+    let adj_list = graph.get_adjacency_list();
+    let successors = |node: u64| adj_list.get(&node).map_or(&[][..], Vec::as_slice);
+
+    // Step 1: every node in the order its depth-first search finishes
+    let mut visited = vec![false; slots.len];
+    let mut finished: Vec<u64> = Vec::with_capacity(node_ids.len());
+    for &node_id in &node_ids {
+        if !std::mem::replace(&mut visited[slots.slot(node_id)], true) {
+            depth_first_slots(
+                node_id,
+                &successors,
+                &slots,
+                &mut visited,
+                |_| {},
+                |node| finished.push(node),
+            );
+        }
+    }
+
+    // Step 2: search the transposed graph in reverse finishing order
+    let predecessors = Predecessors::new(graph, &slots);
+    let predecessors = |node: u64| predecessors.of(slots.slot(node));
+    visited.fill(false);
+    while let Some(node) = finished.pop() {
+        if !std::mem::replace(&mut visited[slots.slot(node)], true) {
+            let mut component: Vec<u64> = Vec::new();
+            depth_first_slots(
+                node,
+                &predecessors,
+                &slots,
+                &mut visited,
+                |n| component.push(n),
+                |_| {},
+            );
+            each(component);
+        }
+    }
+}
+
+/// `depth_first()` with each node's neighbors from `next` and `visited` a table by node slot
+fn depth_first_slots<'a>(
+    start: u64,
+    next: &impl Fn(u64) -> &'a [u64],
+    slots: &NodeSlots,
+    visited: &mut [bool],
+    mut enter: impl FnMut(u64),
+    mut exit: impl FnMut(u64),
+) {
+    enter(start);
+    let mut path: Vec<(u64, &[u64])> = vec![(start, next(start))];
+    while let Some((node, rest)) = path.last_mut() {
+        match rest.split_first() {
+            Some((&neighbor, tail)) => {
+                *rest = tail;
+                if !std::mem::replace(&mut visited[slots.slot(neighbor)], true) {
+                    enter(neighbor);
+                    path.push((neighbor, next(neighbor)));
+                }
+            }
+            None => {
+                exit(*node);
+                path.pop();
+            }
+        }
     }
 }
 
@@ -78,49 +178,8 @@ pub fn count_strongly_connected_components(graph: &Graph) -> Result<usize, Strin
         return Ok(count_weakly_connected_components(graph));
     }
 
-    let node_ids: Vec<u64> = graph.get_node_ids();
-    let n = node_ids.len();
-
-    if n == 0 {
-        return Ok(0);
-    }
-
-    // Step 1: Fill vertices in stack according to their finishing times
-    let mut visited: FxHashSet<u64> = FxHashSet::with_capacity_and_hasher(n, Default::default());
-    let mut stack: Vec<u64> = Vec::with_capacity(n);
-
-    let adj_list = graph.get_adjacency_list();
-    for &node_id in &node_ids {
-        if visited.insert(node_id) {
-            depth_first(
-                node_id,
-                adj_list,
-                &mut visited,
-                |_| {},
-                |node| stack.push(node),
-            );
-        }
-    }
-
-    // Step 2: Create transposed graph (reverse all edges)
-    let mut transposed: FxHashMap<u64, Vec<u64>> =
-        FxHashMap::with_capacity_and_hasher(n, Default::default());
-
-    for edge in graph.get_edges_internal() {
-        transposed.entry(edge.target).or_default().push(edge.source);
-    }
-
-    // Step 3: Do DFS on transposed graph in reverse finish order
-    visited.clear();
     let mut component_count = 0;
-
-    while let Some(node) = stack.pop() {
-        if visited.insert(node) {
-            depth_first(node, &transposed, &mut visited, |_| {}, |_| {});
-            component_count += 1;
-        }
-    }
-
+    kosaraju(graph, |_| component_count += 1);
     Ok(component_count)
 }
 
@@ -185,56 +244,8 @@ pub fn strongly_connected_components(graph: &Graph) -> Result<Vec<Vec<u64>>, Str
         return Ok(weakly_connected_components(graph));
     }
 
-    let node_ids: Vec<u64> = graph.get_node_ids();
-    let n = node_ids.len();
-
-    if n == 0 {
-        return Ok(Vec::new());
-    }
-
-    // Step 1: Fill vertices in stack according to their finishing times
-    let mut visited: FxHashSet<u64> = FxHashSet::with_capacity_and_hasher(n, Default::default());
-    let mut stack: Vec<u64> = Vec::with_capacity(n);
-
-    let adj_list = graph.get_adjacency_list();
-    for &node_id in &node_ids {
-        if visited.insert(node_id) {
-            depth_first(
-                node_id,
-                adj_list,
-                &mut visited,
-                |_| {},
-                |node| stack.push(node),
-            );
-        }
-    }
-
-    // Step 2: Create transposed graph (reverse all edges)
-    let mut transposed: FxHashMap<u64, Vec<u64>> =
-        FxHashMap::with_capacity_and_hasher(n, Default::default());
-
-    for edge in graph.get_edges_internal() {
-        transposed.entry(edge.target).or_default().push(edge.source);
-    }
-
-    // Step 3: Do DFS on transposed graph in reverse finish order, collecting components
-    visited.clear();
     let mut components: Vec<Vec<u64>> = Vec::new();
-
-    while let Some(node) = stack.pop() {
-        if visited.insert(node) {
-            let mut component: Vec<u64> = Vec::new();
-            depth_first(
-                node,
-                &transposed,
-                &mut visited,
-                |n| component.push(n),
-                |_| {},
-            );
-            components.push(component);
-        }
-    }
-
+    kosaraju(graph, |component| components.push(component));
     Ok(components)
 }
 
