@@ -439,13 +439,13 @@ documentation has 68 tasks compared in all, and the time of every method at grow
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/rich-iannone/edgecase/main/assets/readme/benchmarks.dark.svg">
-    <img src="https://raw.githubusercontent.com/rich-iannone/edgecase/main/assets/readme/benchmarks.light.svg" width="760" alt="A bar chart of the speed-up over NetworkX, on a log scale, of EdgeCase and igraph on 9 tasks. EdgeCase's speed-ups: Build from an edge list 1.3×, Connected components 4.0×, PageRank 6.5×, Distances from one node 2.3×, Triangles per node 9.2×, Average clustering 35×, k-core decomposition 13×, Louvain communities 62×, Exact betweenness 85×.">
+    <img src="https://raw.githubusercontent.com/rich-iannone/edgecase/main/assets/readme/benchmarks.light.svg" width="760" alt="A bar chart of the speed-up over NetworkX, on a log scale, of EdgeCase and igraph on 9 tasks. EdgeCase's speed-ups: Build from an edge list 5.1×, Connected components 4.0×, PageRank 6.5×, Distances from one node 2.3×, Triangles per node 9.2×, Average clustering 35×, k-core decomposition 13×, Louvain communities 62×, Exact betweenness 85×.">
   </picture>
 </p>
 
 | Task                    | EdgeCase | 1 thread | NetworkX |  igraph | Speed-up over NetworkX |
 | :---------------------- | -------: | -------: | -------: | ------: | ---------------------: |
-| Build from an edge list |  29.9 ms |  31.6 ms |  37.4 ms | 5.88 ms |                   1.3× |
+| Build from an edge list |  7.32 ms |  7.11 ms |  37.1 ms | 5.43 ms |                   5.1× |
 | Connected components    |  2.16 ms |  1.85 ms |  8.63 ms | 2.53 ms |                   4.0× |
 | PageRank                |  10.8 ms |  13.6 ms |  69.6 ms | 20.9 ms |                   6.5× |
 | Distances from one node |  3.68 ms |  3.75 ms |  8.56 ms | 1.85 ms |                   2.3× |
