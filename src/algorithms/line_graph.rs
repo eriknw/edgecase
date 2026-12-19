@@ -9,9 +9,11 @@
 //!
 //! - `line_graph`: Construct the line graph of a given graph
 
-use crate::graph::{Edge, Graph, Node};
+use crate::graph::{Graph, Node};
+use pyo3::intern;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
+use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 /// Construct the line graph L(G) of a graph G.
@@ -49,8 +51,8 @@ pub fn line_graph(graph: &Graph, create_using_directed: Option<bool>) -> PyResul
         return Ok(lg);
     }
 
-    // Map from original edge IDs to line graph node IDs
-    let mut edge_to_node: FxHashMap<u64, u64> = FxHashMap::default();
+    // The line graph node of each edge, by the edge's position in `edges_internal`
+    let mut node_of: Vec<u64> = Vec::with_capacity(edges_internal.len());
 
     // Create a node in L(G) for each edge in G
     // First, detect if there are multi-edges (multiple edges between same endpoints)
@@ -70,13 +72,13 @@ pub fn line_graph(graph: &Graph, create_using_directed: Option<bool>) -> PyResul
         for edge in edges_internal {
             // Create attributes dict with original edge endpoints
             let attrs = PyDict::new(py);
-            attrs.set_item("original_edge_id", edge.id)?;
-            attrs.set_item("original_source", edge.source)?;
-            attrs.set_item("original_target", edge.target)?;
+            attrs.set_item(intern!(py, "original_edge_id"), edge.id)?;
+            attrs.set_item(intern!(py, "original_source"), edge.source)?;
+            attrs.set_item(intern!(py, "original_target"), edge.target)?;
 
             // Get original edge weight if available
             if let Some(weight) = edge.weight {
-                attrs.set_item("original_weight", weight)?;
+                attrs.set_item(intern!(py, "original_weight"), weight)?;
             }
 
             // Create label from original edge
@@ -94,115 +96,83 @@ pub fn line_graph(graph: &Graph, create_using_directed: Option<bool>) -> PyResul
                 attributes: Some(attrs.into()),
             };
 
-            let node_id = lg.add_node_rust(node)?;
-            edge_to_node.insert(edge.id, node_id);
+            node_of.push(lg.add_node_rust(node)?);
         }
         Ok(())
     })?;
 
-    // Build adjacency structure: for each vertex, track which edges are incident to it
-    // For undirected: an edge (u,v) is incident to both u and v
-    // For directed: an edge (u,v) has u as source and v as target
-    let mut vertex_to_edges: FxHashMap<u64, Vec<u64>> = FxHashMap::default();
+    // Pairs of positions in `edges_internal`, one per line graph edge
+    let mut pairs: Vec<(u32, u32)> = Vec::new();
 
     if graph.is_directed() {
-        // For directed graphs, we need separate tracking for outgoing/incoming
-        // Edge (u,v) -> (v,w): edges leaving v connect to edge (u,v)'s target
-        let mut vertex_outgoing: FxHashMap<u64, Vec<u64>> = FxHashMap::default();
-
-        for edge in edges_internal {
+        // For directed line graph: connect edge1 to edge2 if edge1.target == edge2.source
+        // i.e., if edge1 = (u,v) and edge2 = (v,w), then edge1 -> edge2 in L(G). Each
+        // (edge1, edge2) comes up once, so there's nothing to deduplicate.
+        let mut vertex_outgoing: FxHashMap<u64, Vec<u32>> = FxHashMap::default();
+        for (k, edge) in edges_internal.iter().enumerate() {
             vertex_outgoing
                 .entry(edge.source)
                 .or_default()
-                .push(edge.id);
+                .push(k as u32);
         }
-
-        // For directed line graph: connect edge1 to edge2 if edge1.target == edge2.source
-        // i.e., if edge1 = (u,v) and edge2 = (v,w), then edge1 -> edge2 in L(G)
-        let mut added_edges: FxHashSet<(u64, u64)> = FxHashSet::default();
-
-        for edge in edges_internal {
-            let lg_node1 = edge_to_node[&edge.id];
-
+        for (k, edge) in edges_internal.iter().enumerate() {
             // Find all edges that start from where this edge ends
             if let Some(outgoing_from_target) = vertex_outgoing.get(&edge.target) {
-                for other_edge_id in outgoing_from_target {
-                    if edge.id == *other_edge_id {
-                        continue; // Skip self (though this shouldn't happen for simple graphs)
-                    }
-
-                    let lg_node2 = edge_to_node[other_edge_id];
-
-                    // Add directed edge in line graph
-                    let edge_pair = (lg_node1, lg_node2);
-                    if !added_edges.contains(&edge_pair) {
-                        // Create edge struct directly
-                        let new_edge = Edge {
-                            id: 0,
-                            source: lg_node1,
-                            target: lg_node2,
-                            weight: None,
-                            attributes: None,
-                        };
-                        lg.add_edge_rust(new_edge)?;
-                        added_edges.insert(edge_pair);
-                    }
-                }
+                let k = k as u32;
+                pairs.extend(
+                    outgoing_from_target
+                        .iter()
+                        .filter(|&&o| o != k)
+                        .map(|&o| (k, o)),
+                );
             }
         }
     } else {
         // For undirected graphs: edges are adjacent if they share any endpoint
-        for edge in edges_internal {
+        let mut vertex_to_edges: FxHashMap<u64, Vec<u32>> = FxHashMap::default();
+        for (k, edge) in edges_internal.iter().enumerate() {
             vertex_to_edges
                 .entry(edge.source)
                 .or_default()
-                .push(edge.id);
+                .push(k as u32);
             if edge.source != edge.target {
                 // Don't add twice for self-loops
                 vertex_to_edges
                     .entry(edge.target)
                     .or_default()
-                    .push(edge.id);
+                    .push(k as u32);
             }
         }
 
-        // Connect nodes in L(G) if their corresponding edges share a vertex
-        let mut added_edges: FxHashSet<(u64, u64)> = FxHashSet::default();
+        // All edges incident to a vertex are pairwise adjacent in L(G), each pair ordered by
+        // line graph node ID
+        let at_vertex: Vec<&Vec<u32>> = vertex_to_edges.values().collect();
+        let node_of = &node_of;
+        pairs = at_vertex
+            .par_iter()
+            .with_min_len(64)
+            .flat_map_iter(|edges| {
+                edges.iter().enumerate().flat_map(move |(i, &e1)| {
+                    edges[i + 1..].iter().map(move |&e2| {
+                        if node_of[e1 as usize] < node_of[e2 as usize] {
+                            (e1, e2)
+                        } else {
+                            (e2, e1)
+                        }
+                    })
+                })
+            })
+            .collect();
 
-        for edges_at_vertex in vertex_to_edges.values() {
-            // All edges incident to this vertex are pairwise adjacent in L(G)
-            let n = edges_at_vertex.len();
-            for i in 0..n {
-                for j in (i + 1)..n {
-                    let edge1 = edges_at_vertex[i];
-                    let edge2 = edges_at_vertex[j];
-
-                    let lg_node1 = edge_to_node[&edge1];
-                    let lg_node2 = edge_to_node[&edge2];
-
-                    // Ensure consistent ordering to avoid duplicates
-                    let (n1, n2) = if lg_node1 < lg_node2 {
-                        (lg_node1, lg_node2)
-                    } else {
-                        (lg_node2, lg_node1)
-                    };
-
-                    if !added_edges.contains(&(n1, n2)) {
-                        // Create edge struct directly
-                        let new_edge = Edge {
-                            id: 0,
-                            source: n1,
-                            target: n2,
-                            weight: None,
-                            attributes: None,
-                        };
-                        lg.add_edge_rust(new_edge)?;
-                        added_edges.insert((n1, n2));
-                    }
-                }
-            }
+        // Two edges share both endpoints only if they're parallel, and then they'd be joined
+        // twice
+        if has_multi_edges {
+            let mut added_edges: FxHashSet<(u32, u32)> = FxHashSet::default();
+            pairs.retain(|&pair| added_edges.insert(pair));
         }
     }
+
+    lg.add_plain_edges(&node_of, &pairs);
 
     Ok(lg)
 }
@@ -246,6 +216,7 @@ pub fn line_graph_node_mapping(line_graph: &Graph) -> PyResult<Py<PyDict>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::graph::Edge;
 
     #[test]
     fn test_line_graph_empty() {
