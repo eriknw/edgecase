@@ -422,3 +422,39 @@ class TestBipartiteModularity:
         assert step.code == "G.bipartite_modularity(communities, top_nodes=top_nodes)"
         assert step.delta.node_groups == {"A": 0, "B": 0, "C": 1, "D": 1}
         assert step.narration == "Bipartite modularity of 2 communities: Q = 0.500."
+
+
+# =============================================================================
+# The partition in the step log
+# =============================================================================
+
+
+class TestPartitionInSteps:
+    """A partition given as groups is logged keyed by label (the ID for a node without one), in
+    node ID order, as one given as a dict is."""
+
+    @staticmethod
+    def _graph():
+        # IDs 1 to 5: "b", "a", "c", then two nodes without labels
+        return (
+            ec.Graph()
+            .add_nodes(["b", "a", "c"])
+            .add_path_graph(2, label=False)
+            .add_edges([("b", "a"), ("a", "c")])
+        )
+
+    @pytest.mark.parametrize(
+        "score",
+        [
+            lambda g, p: g.modularity(p),
+            lambda g, p: g.partition_quality(p),
+            lambda g, p: g.constant_potts_model(p),
+            lambda g, p: g.bipartite_modularity(p, top_nodes=["a", 5]),
+        ],
+    )
+    def test_groups_and_dict_log_the_same(self, score):
+        g = self._graph()
+        assert score(g, [["c", 4], [5, "a", 1]]) == score(g, {3: 0, 4: 0, 5: 1, 2: 1, 1: 1})
+        groups, by_dict = (step.delta.node_groups for step in g.steps[-2:])
+        assert list(groups.items()) == [("b", 1), ("a", 1), ("c", 0), ("4", 0), ("5", 1)]
+        assert groups == by_dict and list(groups) == list(by_dict)
