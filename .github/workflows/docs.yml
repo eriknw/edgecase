@@ -31,6 +31,11 @@ jobs:
         with:
           python-version: "3.12"
 
+      # The site shows the version it documents: a release's on its tag, and otherwise a
+      # development release past the latest one (0.2.1.dev12)
+      - name: Set the version from Git
+        run: python scripts/set_version.py
+
       # The editable install compiles the Rust extension
       - uses: dtolnay/rust-toolchain@stable
 
