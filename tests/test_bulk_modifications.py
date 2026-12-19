@@ -441,6 +441,23 @@ class TestFullyConnectNodesWS:
         # Should add A-C and B-C (A-B already exists)
         assert G.count_edges() == 3
 
+    @pytest.mark.parametrize("directed", [False, True])
+    def test_fully_connect_many_nodes(self, directed):
+        """Every pair is joined once, beside the edges already there, however many nodes."""
+        G = ec.Graph(directed=directed).add_cycle_graph(60)
+        selected = list(range(1, 61, 2))
+        G.select_nodes_by_id(selected)
+        G.fully_connect_nodes_ws(type="clique")
+        arcs = [(s, t) for _, s, t in G.get_edges_as_tuples()]
+        pairs = [(s, t) if directed else (min(s, t), max(s, t)) for s, t in arcs]
+        assert len(pairs) == len(set(pairs))
+        for i, u in enumerate(selected):
+            for v in selected[i + 1 :]:
+                assert (u, v) in pairs and (not directed or (v, u) in pairs)
+        # the cycle's edges never join two odd nodes, so each of the clique's are new
+        expected = 60 + len(selected) * (len(selected) - 1) // (1 if directed else 2)
+        assert len(arcs) == expected
+
 
 class TestAddReverseEdgesWS:
     """Test add_reverse_edges_ws() method."""
