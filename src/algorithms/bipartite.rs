@@ -9,6 +9,7 @@
 //! - `maximal_extendability`: The largest k for which every k independent edges extend to a
 //!   perfect matching
 
+use crate::algorithms::csr::{reach_from, Csr};
 use crate::graph::Graph;
 use pyo3::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -300,30 +301,6 @@ pub fn bipartite_degree_centrality(graph: &Graph, which: u8) -> PyResult<FxHashM
     Ok(result)
 }
 
-/// Hop distances from `source` to every reachable node.
-///
-/// Must be a FIFO queue: each node's distance is fixed when it is first discovered, which
-/// is only the shortest distance if nodes are expanded in breadth-first order. (A LIFO
-/// stack explores depth-first and can overstate distances on graphs with cycles.)
-fn bfs_distances(adj: &FxHashMap<u64, Vec<u64>>, source: u64) -> FxHashMap<u64, f64> {
-    let mut dist: FxHashMap<u64, f64> = FxHashMap::default();
-    dist.insert(source, 0.0);
-    let mut queue: std::collections::VecDeque<u64> = std::collections::VecDeque::from([source]);
-
-    while let Some(current) = queue.pop_front() {
-        let current_dist = dist[&current];
-        if let Some(neighbors) = adj.get(&current) {
-            for &neighbor in neighbors {
-                if let std::collections::hash_map::Entry::Vacant(e) = dist.entry(neighbor) {
-                    e.insert(current_dist + 1.0);
-                    queue.push_back(neighbor);
-                }
-            }
-        }
-    }
-    dist
-}
-
 /// Closeness centrality for nodes in one partition of a bipartite graph.
 ///
 /// Follows NetworkX (Borgatti and Halgin): for a node on a side of `n` nodes, with `m`
@@ -351,16 +328,20 @@ pub fn bipartite_closeness_centrality(graph: &Graph, which: u8) -> PyResult<FxHa
     let m = other_set.len() as f64;
     let total_nodes = target_set.len() + other_set.len();
 
+    // A breadth-first search from each node of the side, in parallel
+    let csr = Csr::ignoring_direction(graph);
+    let sources: Vec<usize> = target_set
+        .iter()
+        .map(|&id| csr.positions.get(id) as usize)
+        .collect();
+    let reach = reach_from(&csr, &sources);
+
     let mut result = FxHashMap::default();
-    let adj = undirected_adjacency(graph);
-
-    for &node_id in &target_set {
-        let distances = bfs_distances(&adj, node_id);
-        let total_dist: f64 = distances.values().sum();
-
+    for (&node_id, r) in target_set.iter().zip(reach) {
+        let total_dist = r.total as f64;
         let centrality = if total_dist > 0.0 && total_nodes > 1 {
             // Scale by the share of the other nodes that can be reached
-            let reached = (distances.len() - 1) as f64 / (total_nodes - 1) as f64;
+            let reached = (r.reached - 1) as f64 / (total_nodes - 1) as f64;
             (m + 2.0 * (n - 1.0)) / total_dist * reached
         } else {
             0.0
