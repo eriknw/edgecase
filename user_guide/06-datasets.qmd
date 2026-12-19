@@ -242,22 +242,21 @@ and its cores, and says what those show. The co-authorship networks are simplifi
 
 ## Very large networks
 
-Three registered datasets are too large to ship with the package:
+Two registered datasets are too large to ship with the package:
 
 | Name | Nodes | Edges | Directed | Download |
 |---|---|---|---|---|
-| `web_google` ([`web_google()`](../reference/web_google.qmd)) | 875,713 | 5,105,039 | yes | 10 MB |
-| `roadnet_pa` | 1,087,562 | 1,541,514 | no | 5 MB |
-| `soc_livejournal` ([`soc_livejournal()`](../reference/soc_livejournal.qmd)) | 4,847,571 | 68,993,773 | yes | 120 MB |
+| `web_google` ([`web_google()`](../reference/web_google.qmd)) | 875,713 | 5,105,039 | yes | 21 MB |
+| `roadnet_pa` | 1,087,562 | 1,541,514 | no | 6 MB |
 
 The first call downloads the data and stores it in `~/.cache/edgecase/datasets/`, and later calls
 read it from there. Set the environment variable `EDGECASE_NO_DOWNLOAD=1` to turn downloading off,
 for example on a machine without network access; loading a dataset that isn't on disk then raises a
 `RuntimeError` instead. Once on disk, `web_google` loads in about a second with under 1 GB of
-memory, and `soc_livejournal` in about 10 seconds with 8 GB.
+memory.
 
 ```python
-web = ec.web_google()   # downloads about 10 MB the first time
+web = ec.web_google()   # downloads about 21 MB the first time
 ```
 
 ## The dataset registry
