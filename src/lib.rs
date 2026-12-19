@@ -133,6 +133,10 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m
     )?)?;
     m.add_function(wrap_pyfunction!(
+        algorithms::community_detection::modularity_of_groups,
+        m
+    )?)?;
+    m.add_function(wrap_pyfunction!(
         algorithms::community_detection::constant_potts_model,
         m
     )?)?;
