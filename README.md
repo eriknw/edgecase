@@ -460,24 +460,8 @@ EdgeCase to one core. Reproduce with `scripts/benchmarks/run_compare.py` and `re
 
 <!-- benchmarks:end -->
 
-A few notes, to be fair to everyone:
-
-- **igraph builds graphs faster.** Building from an edge list is a little faster than in
-  NetworkX but takes five times as long as in igraph, which works from integer pairs. The
-  generators are 2 to 11 times faster than NetworkX's, while igraph's are up to 2.6 times faster
-  for random graphs and 22 times faster for a grid. Building is a one-time cost, which the first
-  algorithm call usually repays.
-- **Some of the speed comes from using every core.** EdgeCase runs betweenness, closeness,
-  triangles and clustering in parallel, as it does by default; the 1-thread column shows what
-  it does on one core, as NetworkX and igraph run. Held to one thread, exact betweenness takes
-  2.1 s, still 11× faster than NetworkX but slower than igraph.
-- **igraph is a C library and is often faster.** Across the 54 tasks on the benchmarks page
-  that both libraries run, EdgeCase is faster on 17, among them PageRank, triangles, Louvain,
-  Leiden and closeness, and in the median task igraph is about 1.6× as fast.
-- **Faster doesn't mean looser.** Every task's answer is checked against NetworkX's and
-  igraph's. Louvain finds partitions of the same quality as NetworkX's (modularity 0.730
-  against 0.731 on `condmat`), and EdgeCase's PageRank at its default settings is closer to
-  the fully converged answer than NetworkX's default (largest error 8.5e-9 against 5.4e-5).
+Speed and correctness are both priorities. A lot of effort goes into making the graph methods
+fast, and every task's answer is checked against NetworkX's and igraph's.
 
 ## Tested and validated
 
