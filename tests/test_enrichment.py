@@ -102,6 +102,21 @@ class TestSubgraphEnrichment:
         for value, result in results.items():
             assert 0.0 <= result["p_value"] <= 1.0
 
+    @pytest.mark.parametrize("n_sub", [1, 40, 1500, 2999])
+    def test_hypergeometric_matches_scipy(self, n_sub):
+        stats = pytest.importorskip("scipy.stats")
+        g = ec.Graph().add_nodes([str(i) for i in range(3000)])
+        ids = g.get_node_ids(limit=None)
+        g.set_node_attrs("set", {nid: "in" if i % 7 < 2 else "out" for i, nid in enumerate(ids)})
+        # The subgraph leans towards "in", so the tail p-values run from 1 down to tiny ones
+        sub = [nid for i, nid in enumerate(ids) if i % 7 < 3][:n_sub]
+        taken = set(sub)
+        sub += [nid for nid in ids if nid not in taken][: n_sub - len(sub)]
+        result = g.subgraph_enrichment(sub, "set")
+        for r in result.values():
+            ref = stats.hypergeom.sf(r["k"] - 1, r["N"], r["K"], r["n"])
+            assert r["p_value"] == pytest.approx(min(ref, 1.0), rel=1e-9, abs=1e-300)
+
     def test_subgraph_equals_full_graph(self, annotated_graph):
         g = annotated_graph
         all_ids = g.get_node_ids()
