@@ -103542,7 +103542,7 @@ class Graph:
         Edge weights are ignored, parallel edges act as resistors in parallel, and self-loops are
         ignored. The value grows with the number of nodes, so compare graphs of similar size, or
         divide by the number of node pairs for an average resistance. The computation is a dense
-        `O(n^3)` eigendecomposition, which becomes slow for graphs with many thousands of nodes.
+        `O(n^3)` factorization, which becomes slow for graphs with tens of thousands of nodes.
 
         Returns
         -------
@@ -103564,15 +103564,18 @@ class Graph:
         the non-zero Laplacian eigenvalues, which makes small $\lambda_2$ (poor expansion)
         inflate $Kf$ and sharp expander graphs bring it down. Complete graphs saturate the
         lower bound $Kf \ge n - 1$; disconnected graphs give $+\infty$ because some
-        resistances diverge (detected as more than one zero eigenvalue). Cost is $O(n^3)$
-        via full Laplacian eigendecomposition, and only undirected inputs make sense
-        because the electrical analogue requires reversibility.
+        resistances diverge (detected as more than one connected component). Adding $J/n$
+        (the all-ones matrix over $n$) to $L$ turns its zero eigenvalue into 1 and leaves
+        the rest alone, so $\sum_{k \ge 2} 1/\lambda_k = \operatorname{tr}((L + J/n)^{-1}) - 1$,
+        and that trace is the squared Frobenius norm of $R^{-1}$ for the Cholesky factor $R$.
+        Cost is $O(n^3)$, and only undirected inputs make sense because the electrical
+        analogue requires reversibility.
 
         See Also
         --------
         wiener_index : Sum path distances instead of resistances.
         resistance_distance_matrix : The resistances that the index adds up.
-        laplacian_spectrum : The eigenvalues the index is computed from.
+        laplacian_spectrum : The eigenvalues in the spectral form of the index.
         kemeny_constant : A related measure of random walks.
 
         Examples
