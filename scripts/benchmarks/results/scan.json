@@ -399,7 +399,40 @@
         "trophic_levels"
       ],
       "load_start": 3.09
+    },
+    {
+      "date": "2026-12-18",
+      "methods": [
+        "approximate_current_flow_betweenness_centrality",
+        "closeness_vitality",
+        "constraint",
+        "coreness",
+        "current_flow_betweenness_centrality",
+        "current_flow_betweenness_centrality_subset",
+        "current_flow_closeness_centrality",
+        "edge_current_flow_betweenness_centrality",
+        "edge_current_flow_betweenness_centrality_subset",
+        "k_core",
+        "kirchhoff_index",
+        "multi_source_shortest_path_length",
+        "node_vitality",
+        "reciprocity",
+        "resistance_distance_matrix",
+        "second_order_centrality",
+        "simrank_star_similarity_pair",
+        "single_source_shortest_path_length",
+        "tree_decomposition"
+      ],
+      "load_start": 2.87
+    },
+    {
+      "date": "2026-12-19",
+      "methods": [
+        "resistance_distance_matrix",
+        "tree_decomposition"
+      ],
+      "load_start": 2.92
     }
   ],
-  "load_end": 2.08
+  "load_end": 6.61
 }
