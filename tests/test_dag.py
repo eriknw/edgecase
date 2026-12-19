@@ -385,3 +385,24 @@ class TestDagExtras:
             key=lambda n: -n
         ) == [2, 1]
         assert cyc.moral_graph().count_edges() == 1
+
+    def test_all_pairs_lca_matches_single_pair(self):
+        # more than 64 nodes spreads the ancestor bitsets over several words; a few pairs take
+        # the search from the queried nodes, all pairs the pass in topological order
+        for seed in range(6):
+            rnd = random.Random(seed)
+            n = rnd.choice([5, 70, 150])
+            g = ec.Graph(directed=True).add_nodes([str(x) for x in range(n)])
+            g.add_edges(
+                [(str(u), str(u + rnd.randint(1, 9))) for u in range(n - 9) for _ in range(2)]
+            )
+            g.delete_node(g.get_id_from_label("3"))
+            ids = sorted(g.get_node_ids(limit=None))
+            few = [(rnd.choice(ids), rnd.choice(ids)) for _ in range(3)]
+            for pairs in (None, few):
+                todo = few if pairs else list(itertools.combinations_with_replacement(ids, 2))
+                one = g.all_pairs_lowest_common_ancestor(pairs=pairs)
+                every = g.all_pairs_all_lowest_common_ancestors(pairs=pairs)
+                for u, v in todo:
+                    assert one.get((u, v)) == g.lowest_common_ancestor(u, v)
+                    assert every.get((u, v), []) == g.all_lowest_common_ancestors(u, v)
