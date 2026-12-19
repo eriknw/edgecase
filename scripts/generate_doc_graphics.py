@@ -7,8 +7,8 @@ Outputs:
     assets/graphs/<method>.dark.svg
     assets/graphs/README.md      (maintainer index; not linked from the site)
 
-The design system and per-family recipes live in DOC_GRAPHICS_PLAN.md; the
-code lives in scripts/doc_graphics/.
+The code, with the design system and per-family recipes, lives in
+scripts/doc_graphics/.
 """
 
 import sys

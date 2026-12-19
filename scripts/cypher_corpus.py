@@ -30,7 +30,7 @@ Run it from the repository root, with EdgeCase's environment:
 The scanner sorts the features it finds into three kinds:
 
 - the features EdgeCase's Cypher could add, which the order ranks;
-- the features it leaves out on purpose: writing (decision C of `GRAPHRAG_PLAN.md`), `LOAD CSV`,
+- the features it leaves out on purpose: writing (a query only reads the graph), `LOAD CSV`,
   the APOC and GDS plugins, and administration commands;
 - what isn't Cypher at all, such as `!=` and string escapes that Neo4j rejects.
 

@@ -7,7 +7,7 @@ SVG strings, so the same geometry can be (a) serialized for both themes and
 
 Figures are composed from a small set of *templates* that fix where panels,
 arrows, and captions go. Families of methods share a template and a visual
-encoding, which is where the cohesion comes from. See DOC_GRAPHICS_PLAN.md.
+encoding, which is where the cohesion comes from.
 """
 
 from __future__ import annotations

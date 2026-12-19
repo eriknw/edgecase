@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Check that no page of the built docs passes the page budget (VISUALIZATION_PLAN.md, W9).
+"""Check that no page of the built docs passes the page budget.
 
 A page carries its plots' outputs inline (SVG, images, and the viewer's data and code), so a page
 of large or many plots can grow past what a reader should have to download. This lists the
 largest pages of the site and exits 1 if any HTML file passes the limit, in bytes gzipped, as a
-server sends it (and as §8 states the budget of a docs figure); their raw bytes are listed too.
+server sends it (and as a docs figure's budget is counted); their raw bytes are listed too.
 The docs workflow runs it after the build.
 
 Usage:

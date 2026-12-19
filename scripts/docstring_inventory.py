@@ -40,7 +40,7 @@ LEVELS = ROOT / "scripts" / "docstring_levels.csv"
 
 LEVEL_ORDER = ["-", "L0", "L1", "L2", "L3"]
 
-# The reference sections each phase of the plan (§10) works through.
+# The reference sections that each phase of the docstring work goes through.
 PHASES = {
     0: ["Visualization", "Step Log"],
     1: [

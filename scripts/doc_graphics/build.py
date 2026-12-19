@@ -57,7 +57,7 @@ def write_readme(figs: list[Figure]) -> None:
         "the slug is the `Graph` method name with `_` replaced by `-`. Docstrings",
         "reference the `.light.svg` file; the lightbox swaps in the dark sibling.",
         "",
-        "See `DOC_GRAPHICS_PLAN.md` at the repo root for the design system.",
+        "The design system lives in `scripts/doc_graphics/core.py`.",
         "",
     ]
     fam = None
