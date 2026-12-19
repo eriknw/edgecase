@@ -1,3 +1,5 @@
+import re
+
 import pytest
 import edgecase as ec
 
@@ -296,3 +298,49 @@ class TestStructuralGeneratorsUnlabelled:
         assert sorted(tuple(sorted((s, t))) for _, s, t in g.get_edges_as_tuples()) == [
             (new[0], new[1]), (new[0], new[2]), (new[1], new[2])
         ]
+
+
+class TestGeneratedNodesAndEdges:
+    """The steps the generators share: adding the new nodes (refusing labels already in use) and
+    the edges between them, which the Rust generators hand over as `IndexPairs`."""
+
+    def test_index_pairs_read_like_a_list_of_tuples(self):
+        pairs = ec._core.grid_2d_edges(2, 3)
+        assert len(pairs) == 7
+        assert list(pairs) == [(0, 1), (0, 3), (1, 2), (1, 4), (2, 5), (3, 4), (4, 5)]
+        assert pairs[0] == (0, 1) and pairs[-1] == (4, 5) and pairs[-7] == (0, 1)
+        for index in (7, -8):
+            with pytest.raises(IndexError):
+                pairs[index]
+
+    def test_grid_labels_and_edge_order(self):
+        g = ec.Graph().add_grid_2d(2, 3)
+        assert g.get_edges_str_repr(use_labels=True) == [
+            "(0,0)--(0,1)", "(0,0)--(1,0)", "(0,1)--(0,2)", "(0,1)--(1,1)", "(0,2)--(1,2)",
+            "(1,0)--(1,1)", "(1,1)--(1,2)",
+        ]
+
+    @pytest.mark.parametrize(
+        "existing, build, taken",
+        [
+            # The numbered nodes would be labelled "2" to "7", their IDs
+            ("5", lambda g: g.add_path_graph(6), "['5']"),
+            ("(0,1)", lambda g: g.add_grid_2d(2, 2), "['(0,1)']"),
+        ],
+    )
+    def test_labels_in_use_add_nothing(self, existing, build, taken):
+        g = ec.Graph().add_nodes([existing])
+        with pytest.raises(ValueError, match=rf"Generated label\(s\) {re.escape(taken)} already"):
+            build(g)
+        assert g.count_nodes() == 1 and g.count_edges() == 0 and len(g.steps) == 1
+
+    def test_pairs_the_rust_path_cant_take(self):
+        g = ec.Graph()
+        ids = g._add_generated_nodes(3, False, None)
+        # Lists as pairs, and a negative index, still work as Python indexing does
+        g._add_generated_edges(ids, [[0, 1], (1, -1)], None)
+        ends = [(s, t) for _, s, t in g.get_edges_as_tuples()]
+        assert ends == [(ids[0], ids[1]), (ids[1], ids[2])]
+        with pytest.raises(IndexError):
+            g._add_generated_edges(ids, [(0, 3)], None)
+        assert g.count_edges() == 2
