@@ -2,7 +2,7 @@
 
 use crate::graph::{Graph, NodeSlots};
 use pyo3::prelude::*;
-use pyo3::types::PyDict;
+use pyo3::types::{PyDict, PyFloat};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 /// Calculate betweenness centrality for all nodes using Brandes' algorithm
@@ -1695,16 +1695,16 @@ pub fn degree_centrality<'py>(
     };
 
     let slots = NodeSlots::new(graph);
-    let mut deg = vec![0.0f64; slots.len];
+    let mut deg = vec![0usize; slots.len];
 
     // On undirected graphs both endpoints always count, whatever the mode
     let undirected = !graph.is_directed();
     for e in graph.get_edges_internal() {
         if count_out || undirected {
-            deg[slots.slot(e.source)] += 1.0;
+            deg[slots.slot(e.source)] += 1;
         }
         if count_in || undirected {
-            deg[slots.slot(e.target)] += 1.0;
+            deg[slots.slot(e.target)] += 1;
         }
     }
 
@@ -1712,14 +1712,17 @@ pub fn degree_centrality<'py>(
     let ids = slots.sorted_ids(graph);
     let n = ids.len();
     let scale = if n <= 1 { 0.0 } else { 1.0 / (n - 1) as f64 };
+    // One score object for each distinct degree, shared by the nodes that have it
+    let mut scores: Vec<Option<Bound<'py, PyFloat>>> = Vec::new();
     let out = PyDict::new(py);
     for &id in &ids {
-        let score = if n <= 1 {
-            1.0
-        } else {
-            deg[slots.slot(id)] * scale
-        };
-        out.set_item(id, score)?;
+        let d = deg[slots.slot(id)];
+        if scores.len() <= d {
+            scores.resize(d + 1, None);
+        }
+        let score = scores[d]
+            .get_or_insert_with(|| PyFloat::new(py, if n <= 1 { 1.0 } else { d as f64 * scale }));
+        out.set_item(id, &*score)?;
     }
     Ok(out)
 }
