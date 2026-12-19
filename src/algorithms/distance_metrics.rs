@@ -14,9 +14,11 @@
 //! - Klein, D. J. & Randić, M. (1993). Resistance Distance.
 //!   J. Math. Chem. 12: 81-95.
 
+use crate::algorithms::cholesky::{cholesky, lower_inverse, spd_inverse};
+use crate::algorithms::eigen::symmetric_eigenvalues;
 use crate::algorithms::sparse_solve::{conjugate_gradient, dense_budget, SparseRows};
 use crate::graph::Graph;
-use nalgebra::{DMatrix, SymmetricEigen};
+use nalgebra::DMatrix;
 use pyo3::prelude::*;
 use rustc_hash::FxHashMap;
 use std::collections::VecDeque;
@@ -325,8 +327,7 @@ pub fn estrada_index(graph: &Graph) -> PyResult<f64> {
     }
 
     // Compute eigendecomposition
-    let eigen = SymmetricEigen::new(adj_matrix);
-    let eigenvalues = &eigen.eigenvalues;
+    let eigenvalues = symmetric_eigenvalues(adj_matrix);
 
     // Sum exp(λ_i) for all eigenvalues
     let estrada: f64 = eigenvalues.iter().map(|&lambda| lambda.exp()).sum();
@@ -451,6 +452,11 @@ impl ResistanceSetup {
     /// Cholesky inverse is exact; a pseudoinverse via eigendecomposition loses accuracy when
     /// the Laplacian has repeated eigenvalues (e.g. ~1e-4 error on a 5-cycle).
     fn component_gamma(&self, members: &[usize]) -> PyResult<DMatrix<f64>> {
+        spd_inverse(self.shifted_laplacian(members)).ok_or_else(not_positive_definite)
+    }
+
+    /// L + J/m for the component made of `members` (m nodes), indexed by position in `members`
+    fn shifted_laplacian(&self, members: &[usize]) -> DMatrix<f64> {
         let m = members.len();
         let local: FxHashMap<usize, usize> =
             members.iter().enumerate().map(|(k, &i)| (i, k)).collect();
@@ -464,16 +470,14 @@ impl ResistanceSetup {
                 laplacian[(b, b)] += 1.0;
             }
         }
-
         laplacian
-            .cholesky()
-            .map(|chol| chol.inverse())
-            .ok_or_else(|| {
-                pyo3::exceptions::PyValueError::new_err(
-                    "Resistance distance computation failed: Laplacian system is not positive definite",
-                )
-            })
     }
+}
+
+fn not_positive_definite() -> PyErr {
+    pyo3::exceptions::PyValueError::new_err(
+        "Resistance distance computation failed: Laplacian system is not positive definite",
+    )
 }
 
 /// Compute the resistance distance between two nodes in a graph.
@@ -652,7 +656,7 @@ pub fn resistance_distance_matrix<'py>(
 /// - For a path graph Pn: Kf = n(n²-1)/6
 /// - For a complete graph Kn: Kf = n-1
 /// - For a cycle graph Cn: Kf = n(n²-1)/12
-/// - Time complexity: O(n³) for eigendecomposition
+/// - Time complexity: O(n³), for a Cholesky factorization of L + J/n and its inverse
 ///
 /// # References
 /// - Gutman, I. & Mohar, B. (1996). The quasi-Wiener and the Kirchhoff indices coincide.
@@ -667,61 +671,23 @@ pub fn kirchhoff_index(graph: &Graph) -> PyResult<f64> {
         ));
     }
 
-    let node_ids = graph.get_node_ids();
-    let n = node_ids.len();
+    let setup = ResistanceSetup::new(graph);
+    let n = setup.node_ids.len();
 
     if n <= 1 {
         return Ok(0.0);
     }
-
-    // Create node_id to index mapping
-    let node_to_idx: FxHashMap<u64, usize> = node_ids
-        .iter()
-        .enumerate()
-        .map(|(idx, &node_id)| (node_id, idx))
-        .collect();
-
-    // Build Laplacian matrix
-    let mut laplacian = DMatrix::<f64>::zeros(n, n);
-
-    for edge in graph.get_edges_internal() {
-        if let (Some(&i), Some(&j)) = (node_to_idx.get(&edge.source), node_to_idx.get(&edge.target))
-        {
-            if i != j {
-                laplacian[(i, j)] -= 1.0;
-                laplacian[(j, i)] -= 1.0;
-                laplacian[(i, i)] += 1.0;
-                laplacian[(j, j)] += 1.0;
-            }
-        }
-    }
-
-    // Compute eigenvalues of Laplacian
-    let eigen = SymmetricEigen::new(laplacian);
-    let eigenvalues = &eigen.eigenvalues;
-
-    // Threshold for considering an eigenvalue as zero
-    let threshold = 1e-10;
-
-    // Kirchhoff index = n * Σ(1/λ_k) for non-zero eigenvalues
-    let mut sum_inv_eigenvalues = 0.0;
-    let mut zero_eigenvalue_count = 0;
-
-    for &lambda in eigenvalues.iter() {
-        if lambda.abs() < threshold {
-            zero_eigenvalue_count += 1;
-        } else {
-            sum_inv_eigenvalues += 1.0 / lambda;
-        }
-    }
-
-    // For a connected graph, there should be exactly one zero eigenvalue
-    // More than one indicates disconnected components
-    if zero_eigenvalue_count > 1 {
+    if setup.component.iter().any(|&c| c != setup.component[0]) {
         return Ok(f64::INFINITY);
     }
 
-    Ok((n as f64) * sum_inv_eigenvalues)
+    // L + J/n has the eigenvalues 1/λ_k of the Laplacian's nonzero ones, and 1 for the
+    // constant vector, so Σ 1/λ_k = tr((L + J/n)⁻¹) - 1, and the trace of the inverse is
+    // the squared Frobenius norm of the inverse Cholesky factor
+    let members: Vec<usize> = (0..n).collect();
+    let factor = cholesky(setup.shifted_laplacian(&members)).ok_or_else(not_positive_definite)?;
+    let trace: f64 = lower_inverse(&factor).iter().map(|y| y * y).sum();
+    Ok((n as f64) * (trace - 1.0))
 }
 
 #[cfg(test)]
