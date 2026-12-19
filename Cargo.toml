@@ -1,6 +1,8 @@
 [package]
 name = "edgecase-core"
-version = "0.1.0"
+# A placeholder: the release workflow sets the version from the tag, with
+# scripts/set_version.py, and the Python package takes it from here
+version = "0.0.0"
 edition = "2021"
 rust-version = "1.85"
 authors = ["Rich Iannone <riannone@me.com>"]
