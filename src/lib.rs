@@ -23,6 +23,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<graph::Node>()?;
     m.add_class::<graph::Edge>()?;
     m.add_class::<graph::AdaStar>()?;
+    m.add_class::<algorithms::generators::IndexPairs>()?;
     m.add_class::<vectors::Vector>()?;
     m.add_function(wrap_pyfunction!(vectors::vectors_from_bytes, m)?)?;
     m.add_function(wrap_pyfunction!(vectors::vectors_to_bytes, m)?)?;
@@ -121,6 +122,10 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<algorithms::dag::ReachIndex>()?;
     m.add_function(wrap_pyfunction!(
         algorithms::dag::lowest_common_ancestor,
+        m
+    )?)?;
+    m.add_function(wrap_pyfunction!(
+        algorithms::dag::lowest_common_ancestors_of_pairs,
         m
     )?)?;
     m.add_function(wrap_pyfunction!(
@@ -1086,6 +1091,10 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     )?)?;
     m.add_function(wrap_pyfunction!(
         algorithms::special_generators::adjacency_second_eigenvalue,
+        m
+    )?)?;
+    m.add_function(wrap_pyfunction!(
+        algorithms::special_generators::grid_2d_edges,
         m
     )?)?;
     m.add_function(wrap_pyfunction!(
