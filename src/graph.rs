@@ -4,7 +4,7 @@ use crate::algorithms::sparse_eigen::{CsrMatrix, RankOneUpdate, SymmetricOperato
 use crate::utils::Seed;
 use nalgebra as na;
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyList, PySet, PyTuple};
+use pyo3::types::{PyBytes, PyDict, PyList, PySet, PyString, PyTuple};
 use rand::seq::SliceRandom;
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
@@ -902,6 +902,72 @@ impl Graph {
         self.push_edge(edge);
         edge_id
     }
+
+    /// Store checked edges (both ends of each exist), as `insert_edge()` does one at a time, with
+    /// the next IDs and the next of `attributes` for each. When the ends span a compact range of
+    /// IDs, the new neighbors are gathered per node first so that each node's adjacency list is
+    /// looked up and extended once rather than once per edge.
+    fn insert_edges(
+        &mut self,
+        ends: &[(u64, u64)],
+        mut attributes: impl Iterator<Item = Option<Py<PyDict>>>,
+    ) {
+        let (low, high) = ends.iter().fold((u64::MAX, 0), |(low, high), &(s, t)| {
+            (low.min(s).min(t), high.max(s).max(t))
+        });
+        let span = (high.saturating_sub(low) as usize).saturating_add(1);
+        if ends.len() < 64 || span > 2 * ends.len() + 64 {
+            for &(source, target) in ends {
+                self.insert_edge(Edge::new(
+                    0,
+                    source,
+                    target,
+                    None,
+                    attributes.next().flatten(),
+                ));
+            }
+            return;
+        }
+        // Neighbor lists of the nodes in `low..=high`, laid end to end in edge order
+        let slot = |id: u64| (id - low) as usize;
+        let mut offsets = vec![0usize; span + 1];
+        for &(source, target) in ends {
+            offsets[slot(source) + 1] += 1;
+            if !self.directed {
+                offsets[slot(target) + 1] += 1;
+            }
+        }
+        for k in 0..span {
+            offsets[k + 1] += offsets[k];
+        }
+        let mut fill = offsets.clone();
+        let mut neighbors = vec![0u64; offsets[span]];
+        for &(source, target) in ends {
+            neighbors[fill[slot(source)]] = target;
+            fill[slot(source)] += 1;
+            if !self.directed {
+                neighbors[fill[slot(target)]] = source;
+                fill[slot(target)] += 1;
+            }
+        }
+        for k in 0..span {
+            if offsets[k] < offsets[k + 1] {
+                self.adjacency_list
+                    .entry(low + k as u64)
+                    .or_default()
+                    .extend_from_slice(&neighbors[offsets[k]..offsets[k + 1]]);
+            }
+        }
+        self.edges.reserve(ends.len());
+        self.edge_creation_order.reserve(ends.len());
+        for &(source, target) in ends {
+            let edge_id = self.next_edge_id;
+            self.next_edge_id += 1;
+            self.edge_creation_order.push(edge_id);
+            let attributes = attributes.next().flatten();
+            self.push_edge(Edge::new(edge_id, source, target, None, attributes));
+        }
+    }
 }
 
 /// Slots for per-node tables, so a pass over the edges can count into a `Vec` instead of a hash
@@ -1077,6 +1143,257 @@ impl Graph {
             });
         }
         Ok(())
+    }
+
+    /// Add `n` nodes for a structural generator, with the next free IDs in order: labelled
+    /// `labels` if given, otherwise each by its own ID as text if `numbered`, otherwise not at
+    /// all, and with each node's attributes (or `None`) if given. Returns `None`, or, adding
+    /// nothing, the labels the graph already has (none if a label is only repeated in `labels`).
+    #[pyo3(name = "_add_generated_nodes", signature = (n, numbered, labels=None, attributes=None))]
+    fn add_generated_nodes(
+        &mut self,
+        n: usize,
+        numbered: bool,
+        labels: Option<Vec<String>>,
+        attributes: Option<Vec<Option<Py<PyDict>>>>,
+    ) -> PyResult<Option<Vec<String>>> {
+        if labels.as_ref().is_some_and(|l| l.len() != n)
+            || attributes.as_ref().is_some_and(|a| a.len() != n)
+        {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "labels and attributes must have one entry per node",
+            ));
+        }
+        let given = labels.is_some();
+        let start = self.next_node_id;
+        let labels = labels.or_else(|| {
+            numbered.then(|| (start..start + n as u64).map(|id| id.to_string()).collect())
+        });
+        if let Some(labels) = &labels {
+            let taken: Vec<String> = labels
+                .iter()
+                .filter(|label| self.node_labels.contains_key(label.as_str()))
+                .cloned()
+                .collect();
+            if !taken.is_empty() {
+                return Ok(Some(taken));
+            }
+            // Labels made from distinct IDs can't repeat
+            let mut seen: FxHashSet<&str> = FxHashSet::default();
+            if given && !labels.iter().all(|label| seen.insert(label)) {
+                return Ok(Some(Vec::new()));
+            }
+        }
+
+        self.nodes.reserve(n);
+        self.node_labels
+            .reserve(if labels.is_some() { n } else { 0 });
+        self.adjacency_list.reserve(n);
+        self.node_creation_order.reserve(n);
+        let mut labels = labels.map(|l| l.into_iter());
+        let mut attributes = attributes.map(|a| a.into_iter());
+        for _ in 0..n {
+            self.insert_node(Node {
+                id: 0,
+                label: labels.as_mut().and_then(|l| l.next()),
+                attributes: attributes.as_mut().and_then(|a| a.next().flatten()),
+            });
+        }
+        Ok(None)
+    }
+
+    /// Add an edge from `node_ids[i]` to `node_ids[j]` for each `(i, j)` of `pairs`, a list of
+    /// tuples or an `IndexPairs`, at once, with `rel` as each edge's relationship type if given.
+    /// Returns `false`, adding nothing, unless every pair is two integer indexes into
+    /// `node_ids` (not negative) and every node of `node_ids` exists.
+    #[pyo3(name = "_add_index_edges", signature = (node_ids, pairs, rel=None))]
+    fn add_index_edges(
+        &mut self,
+        py: Python,
+        node_ids: Vec<u64>,
+        pairs: &Bound<'_, PyAny>,
+        rel: Option<&str>,
+    ) -> PyResult<bool> {
+        if !node_ids.iter().all(|id| self.nodes.contains_key(id)) {
+            return Ok(false);
+        }
+        let mut ends: Vec<(u64, u64)> = Vec::new();
+        if let Ok(pairs) = pairs.downcast::<crate::algorithms::generators::IndexPairs>() {
+            ends.reserve(pairs.get().0.len());
+            for &(i, j) in &pairs.get().0 {
+                let (Some(&source), Some(&target)) = (node_ids.get(i), node_ids.get(j)) else {
+                    return Ok(false);
+                };
+                ends.push((source, target));
+            }
+        } else if let Ok(pairs) = pairs.downcast::<PyList>() {
+            ends.reserve(pairs.len());
+            for pair in pairs.iter() {
+                let Ok(pair) = pair.downcast::<PyTuple>() else {
+                    return Ok(false);
+                };
+                if pair.len() != 2 {
+                    return Ok(false);
+                }
+                let index = |k: usize| -> Option<u64> {
+                    let i: usize = pair.get_borrowed_item(k).ok()?.extract().ok()?;
+                    node_ids.get(i).copied()
+                };
+                let (Some(source), Some(target)) = (index(0), index(1)) else {
+                    return Ok(false);
+                };
+                ends.push((source, target));
+            }
+        } else {
+            return Ok(false);
+        }
+
+        let mut attributes = Vec::new();
+        if let Some(rel) = rel {
+            attributes.reserve(ends.len());
+            for _ in 0..ends.len() {
+                let dict = PyDict::new(py);
+                dict.set_item("rel", rel)?;
+                attributes.push(Some(dict.unbind()));
+            }
+        }
+        self.insert_edges(&ends, attributes.into_iter());
+        Ok(true)
+    }
+
+    /// Build this empty graph from `edges`, a list of `(source, target)` tuples of node labels
+    /// given as strings or integers (which stand for their decimal text), for
+    /// `Graph.from_edges()`. The nodes are the `initial` labels, with their `attributes` if
+    /// given, then every other endpoint in order of first appearance. Returns the labels (the
+    /// given string objects where there are some) and the positions among them of each edge's
+    /// source and target, as native-endian 32-bit integers (64-bit if there are more than 2^32
+    /// labels); or `None`, adding nothing, if the graph isn't empty or an item of `edges` isn't
+    /// such a tuple.
+    #[pyo3(name = "_add_label_pairs", signature = (edges, initial, attributes=None))]
+    fn add_label_pairs<'py>(
+        &mut self,
+        py: Python<'py>,
+        edges: &Bound<'py, PyList>,
+        initial: Vec<Bound<'py, PyString>>,
+        attributes: Option<Vec<Option<Py<PyDict>>>>,
+    ) -> PyResult<Option<(Vec<Bound<'py, PyString>>, Py<PyBytes>, Py<PyBytes>)>> {
+        use pyo3::types::PyInt;
+        if !self.nodes.is_empty() || !self.edges.is_empty() {
+            return Ok(None);
+        }
+        // The position of a label among `labels`, adding it if it's new, found by the hash of
+        // its text (so no copy of the text is kept as a key, and a repeat of the same string
+        // object needs no comparison); `None` for a label that isn't valid UTF-8, or one whose
+        // hash is shared with a different label, both left to the general path of
+        // `from_edges()`
+        fn locate<'py>(
+            string: &Bound<'py, PyString>,
+            labels: &mut Vec<Bound<'py, PyString>>,
+            by_hash: &mut FxHashMap<u64, usize>,
+        ) -> Option<usize> {
+            use std::collections::hash_map::Entry;
+            use std::hash::BuildHasher;
+            let text = string.to_str().ok()?;
+            match by_hash.entry(rustc_hash::FxBuildHasher.hash_one(text)) {
+                Entry::Occupied(entry) => {
+                    let at = *entry.get();
+                    let known = &labels[at];
+                    (known.is(string) || known.to_str().ok()? == text).then_some(at)
+                }
+                Entry::Vacant(entry) => {
+                    entry.insert(labels.len());
+                    labels.push(string.clone());
+                    Some(labels.len() - 1)
+                }
+            }
+        }
+        let mut by_hash: FxHashMap<u64, usize> = FxHashMap::default();
+        // Positions of the integer labels seen so far
+        let mut by_number: FxHashMap<i64, usize> = FxHashMap::default();
+        let mut labels: Vec<Bound<'py, PyString>> = Vec::with_capacity(initial.len());
+        for label in &initial {
+            if locate(label, &mut labels, &mut by_hash).is_none() {
+                return Ok(None);
+            }
+        }
+        let mut ends: Vec<usize> = Vec::with_capacity(2 * edges.len());
+        for item in edges.iter() {
+            let Ok(pair) = item.downcast_exact::<PyTuple>() else {
+                return Ok(None);
+            };
+            if pair.len() != 2 {
+                return Ok(None);
+            }
+            for k in 0..2 {
+                let end = pair.get_borrowed_item(k)?;
+                let at = if let Ok(string) = end.downcast_exact::<PyString>() {
+                    locate(string, &mut labels, &mut by_hash)
+                } else if end.downcast_exact::<PyInt>().is_ok() {
+                    let Ok(number) = end.extract::<i64>() else {
+                        return Ok(None);
+                    };
+                    match by_number.get(&number) {
+                        Some(&at) => Some(at),
+                        None => {
+                            let string = PyString::new(py, &number.to_string());
+                            let at = locate(&string, &mut labels, &mut by_hash);
+                            if let Some(at) = at {
+                                by_number.insert(number, at);
+                            }
+                            at
+                        }
+                    }
+                } else {
+                    None
+                };
+                let Some(at) = at else {
+                    return Ok(None);
+                };
+                ends.push(at);
+            }
+        }
+
+        let n = labels.len();
+        let first = self.next_node_id;
+        self.nodes.reserve(n);
+        self.node_labels.reserve(n);
+        self.adjacency_list.reserve(n);
+        self.node_creation_order.reserve(n);
+        let mut attributes = attributes.map(|a| a.into_iter());
+        for label in &labels {
+            self.insert_node(Node {
+                id: 0,
+                label: Some(label.to_str()?.to_owned()),
+                attributes: attributes.as_mut().and_then(|a| a.next().flatten()),
+            });
+        }
+        let pairs: Vec<(u64, u64)> = ends
+            .chunks_exact(2)
+            .map(|pair| (first + pair[0] as u64, first + pair[1] as u64))
+            .collect();
+        self.insert_edges(&pairs, std::iter::empty());
+
+        let wide = n > 1 << 32;
+        let width = if wide { 8 } else { 4 };
+        let mut sources = Vec::with_capacity(edges.len() * width);
+        let mut targets = Vec::with_capacity(edges.len() * width);
+        for (k, &at) in ends.iter().enumerate() {
+            let bytes = if k % 2 == 0 {
+                &mut sources
+            } else {
+                &mut targets
+            };
+            if wide {
+                bytes.extend_from_slice(&(at as u64).to_ne_bytes());
+            } else {
+                bytes.extend_from_slice(&(at as u32).to_ne_bytes());
+            }
+        }
+        Ok(Some((
+            labels,
+            PyBytes::new(py, &sources).unbind(),
+            PyBytes::new(py, &targets).unbind(),
+        )))
     }
 
     /// Add an edge to the graph
@@ -1302,33 +1619,72 @@ impl Graph {
 
     /// A partition given as groups of nodes (int IDs or labels) as `{node ID: group}`, in the
     /// order listed, with the nonempty groups numbered 0, 1, ...; or `None` if a node doesn't
-    /// resolve (see `resolve_node_ids()`) or is listed twice
+    /// resolve (see `resolve_node_ids()`) or is listed twice. With `labelled`, also the same
+    /// partition as `by_label_or_id()` gives it, its keys the given label strings where there
+    /// are some.
+    #[pyo3(signature = (groups, labelled=false))]
+    #[allow(clippy::type_complexity)]
     pub fn membership_from_groups<'py>(
         &self,
         py: Python<'py>,
         groups: Vec<Bound<'py, PyAny>>,
-    ) -> PyResult<Option<Bound<'py, PyDict>>> {
+        labelled: bool,
+    ) -> PyResult<Option<(Bound<'py, PyDict>, Option<Bound<'py, PyDict>>)>> {
         let slots = NodeSlots::new(self);
-        let mut seen = vec![false; slots.len];
+        // For each slot, its position in `listed` (`usize::MAX` if not listed yet)
+        let mut seen = vec![usize::MAX; slots.len];
+        // Each node as listed: its ID, its group, and its label if given as a label
+        let mut listed: Vec<(u64, usize, Option<Bound<'py, PyAny>>)> = Vec::new();
         let membership = PyDict::new(py);
         let mut code = 0usize;
         for group in &groups {
             let mut empty = true;
             for node in group.try_iter()? {
-                let Some(id) = self.resolve_node(&node?) else {
+                let node = node?;
+                let Some(id) = self.resolve_node(&node) else {
                     return Ok(None);
                 };
-                if std::mem::replace(&mut seen[slots.slot(id)], true) {
+                let slot = slots.slot(id);
+                if seen[slot] != usize::MAX {
                     return Ok(None);
                 }
                 membership.set_item(id, code)?;
                 empty = false;
+                if labelled {
+                    seen[slot] = listed.len();
+                    // A string resolves only as a label, so it is this node's label
+                    let label = node
+                        .downcast_exact::<pyo3::types::PyString>()
+                        .is_ok_and(|s| s.to_str().is_ok_and(|text| !text.is_empty()))
+                        .then_some(node);
+                    listed.push((id, code, label));
+                } else {
+                    seen[slot] = 0;
+                }
             }
             if !empty {
                 code += 1;
             }
         }
-        Ok(Some(membership))
+        if !labelled {
+            return Ok(Some((membership, None)));
+        }
+        // Slots run in node ID order
+        let by_label = PyDict::new(py);
+        for &at in &seen {
+            if at == usize::MAX {
+                continue;
+            }
+            let (id, code, label) = &listed[at];
+            match label {
+                Some(label) => by_label.set_item(label, code)?,
+                None => match self.nodes.get(id).and_then(|node| node.label.as_deref()) {
+                    Some(label) if !label.is_empty() => by_label.set_item(label, code)?,
+                    _ => by_label.set_item(id.to_string(), code)?,
+                },
+            }
+        }
+        Ok(Some((membership, Some(by_label))))
     }
 
     /// `membership` (`{node ID: value}`) keyed by `labels_or_ids()` instead, in node ID order,
@@ -1338,16 +1694,21 @@ impl Graph {
         py: Python<'py>,
         membership: &Bound<'py, PyDict>,
     ) -> PyResult<Option<Bound<'py, PyDict>>> {
-        let mut entries: Vec<(u64, Bound<'py, PyAny>)> = Vec::with_capacity(membership.len());
+        // Slots run in node ID order
+        let slots = NodeSlots::new(self);
+        let mut entries: Vec<Option<(u64, Bound<'py, PyAny>)>> = vec![None; slots.len];
         for (node, value) in membership.iter() {
-            let Ok(id) = node.extract::<u64>() else {
+            let Some((id, slot)) = node
+                .extract::<u64>()
+                .ok()
+                .and_then(|id| Some((id, slots.get(id)?)))
+            else {
                 return Ok(None);
             };
-            entries.push((id, value));
+            entries[slot] = Some((id, value));
         }
-        entries.sort_unstable_by_key(|&(id, _)| id);
         let out = PyDict::new(py);
-        for (id, value) in entries {
+        for (id, value) in entries.into_iter().flatten() {
             let Some(node) = self.nodes.get(&id) else {
                 return Ok(None);
             };
@@ -1576,50 +1937,69 @@ impl Graph {
     /// target, oldest edge first, as native-endian 32-bit integers (64-bit if there are more
     /// than 2^32 labels).
     #[pyo3(name = "_additions_since")]
-    fn additions_since(
+    fn additions_since<'py>(
         &self,
-        py: Python,
+        py: Python<'py>,
         mark: (usize, usize, u64, u64),
-    ) -> (Vec<String>, usize, Py<PyBytes>, Py<PyBytes>) {
-        let (node_len, edge_len, _, _) = mark;
-        let label_of = |id: u64| match self.nodes.get(&id).and_then(|n| n.label.as_ref()) {
-            Some(label) if !label.is_empty() => label.clone(),
-            _ => id.to_string(),
+    ) -> (Vec<Bound<'py, PyString>>, usize, Py<PyBytes>, Py<PyBytes>) {
+        let (node_len, edge_len, next_node, _) = mark;
+        let new_nodes = self.node_creation_order.get(node_len..).unwrap_or_default();
+        let mut labels: Vec<Bound<'py, PyString>> = Vec::new();
+        // Each listed node's position among the labels: in a table for the IDs handed out since
+        // the mark (usually all the added nodes), otherwise in a map
+        let span = self.next_node_id.saturating_sub(next_node) as usize;
+        let span = if span <= 2 * new_nodes.len() + 64 {
+            span
+        } else {
+            0
         };
-        let mut labels: Vec<String> = Vec::new();
-        let mut position: FxHashMap<u64, usize> = FxHashMap::default();
-        for &id in self.node_creation_order.get(node_len..).unwrap_or_default() {
-            if self.nodes.contains_key(&id) && !position.contains_key(&id) {
-                position.insert(id, labels.len());
-                labels.push(label_of(id));
+        let mut table: Vec<usize> = vec![usize::MAX; span];
+        let mut map: FxHashMap<u64, usize> = FxHashMap::default();
+        let mut position = |id: u64, labels: &mut Vec<Bound<'py, PyString>>| -> usize {
+            let slot = match id.checked_sub(next_node) {
+                Some(offset) if (offset as usize) < span => &mut table[offset as usize],
+                _ => map.entry(id).or_insert(usize::MAX),
+            };
+            if *slot != usize::MAX {
+                return *slot;
+            }
+            *slot = labels.len();
+            labels.push(match self.nodes.get(&id).and_then(|n| n.label.as_deref()) {
+                Some(label) if !label.is_empty() => PyString::new(py, label),
+                _ => PyString::new(py, &id.to_string()),
+            });
+            *slot
+        };
+        for &id in new_nodes {
+            if self.nodes.contains_key(&id) {
+                position(id, &mut labels);
             }
         }
         let added = labels.len();
 
         // Edges are only appended, and removing one keeps the order of the rest, so the added
-        // edges still there are the run of them at the end
-        let new_edges: FxHashSet<u64> = self
-            .edge_creation_order
-            .get(edge_len..)
-            .unwrap_or_default()
-            .iter()
-            .copied()
-            .collect();
-        let count = self
-            .edges
-            .iter()
-            .rev()
-            .take_while(|e| new_edges.contains(&e.id))
-            .count();
+        // edges still there are the run of them at the end. Every edge older than the mark has
+        // an ID below the counter's value then, so when no edge since has been given a lower
+        // ID, the new edges are those with IDs from that value on.
+        let new_edge_ids = self.edge_creation_order.get(edge_len..).unwrap_or_default();
+        let next_edge = mark.3;
+        let new_edges: FxHashSet<u64> = if new_edge_ids.iter().all(|&id| id >= next_edge) {
+            FxHashSet::default()
+        } else {
+            new_edge_ids.iter().copied().collect()
+        };
+        let is_new = |id: u64| {
+            if new_edges.is_empty() {
+                id >= next_edge
+            } else {
+                new_edges.contains(&id)
+            }
+        };
+        let count = self.edges.iter().rev().take_while(|e| is_new(e.id)).count();
         let mut ends: Vec<usize> = Vec::with_capacity(2 * count);
         for edge in &self.edges[self.edges.len() - count..] {
             for id in [edge.source, edge.target] {
-                let next = labels.len();
-                let at = *position.entry(id).or_insert_with(|| {
-                    labels.push(label_of(id));
-                    next
-                });
-                ends.push(at);
+                ends.push(position(id, &mut labels));
             }
         }
 
@@ -5361,8 +5741,9 @@ impl Graph {
     /// inner value = number of walks of length `walk_length` from source to target
     ///
     /// # Time Complexity
-    /// O(V³ × log k) using fast matrix exponentiation where V is number of vertices
-    /// and k is walk_length
+    /// O(V × k × (V + E)) by stepping each node's walk counts along the edges k times, or
+    /// O(V³ × log k) by repeated squaring of the adjacency matrix when that is cheaper (long
+    /// walks on dense graphs). Counts above u64::MAX saturate at u64::MAX either way.
     #[inline]
     pub fn count_walks(&self, walk_length: usize) -> PyResult<FxHashMap<u64, FxHashMap<u64, u64>>> {
         // Get sorted list of node IDs for consistent matrix indexing
@@ -5377,47 +5758,31 @@ impl Graph {
             id_to_idx.insert(node_id, idx);
         }
 
-        // Build adjacency matrix
-        let mut adj_matrix = vec![vec![0u64; n]; n];
-
+        // Edge multiplicities as an n × n row-major matrix; an undirected edge counts both ways
+        // (so an undirected self-loop counts 2)
+        let mut adj = vec![0u64; n * n];
         for edge in &self.edges {
             if self.deleted_edge_ids.contains(&edge.id) {
                 continue;
             }
-
-            let source_idx = id_to_idx[&edge.source];
-            let target_idx = id_to_idx[&edge.target];
-
-            // Add edge (in directed graphs, only source -> target)
-            adj_matrix[source_idx][target_idx] += 1;
-
-            // In undirected graphs, also add reverse edge
+            let s = id_to_idx[&edge.source];
+            let t = id_to_idx[&edge.target];
+            adj[s * n + t] += 1;
             if !self.directed {
-                adj_matrix[target_idx][source_idx] += 1;
+                adj[t * n + s] += 1;
             }
         }
 
-        // Compute A^walk_length using fast matrix exponentiation
-        let result_matrix = if walk_length == 0 {
-            // A^0 = Identity matrix
-            let mut identity = vec![vec![0u64; n]; n];
-            for (i, row) in identity.iter_mut().enumerate() {
-                row[i] = 1;
-            }
-            identity
-        } else {
-            matrix_power(&adj_matrix, walk_length)
-        };
+        let counts = walk_counts(&adj, n, walk_length);
 
         // Convert result matrix to nested HashMap with node IDs
         let mut result = FxHashMap::with_capacity_and_hasher(n, Default::default());
         for (i, &source_id) in node_ids.iter().enumerate() {
             let mut target_map = FxHashMap::with_capacity_and_hasher(n, Default::default());
-
-            for (j, &target_id) in node_ids.iter().enumerate() {
-                target_map.insert(target_id, result_matrix[i][j]);
+            let row = &counts[i * n..(i + 1) * n];
+            for (&target_id, &count) in node_ids.iter().zip(row) {
+                target_map.insert(target_id, count);
             }
-
             result.insert(source_id, target_map);
         }
 
@@ -6279,6 +6644,7 @@ impl Graph {
     /// β > 0: cooperative relations (powerful neighbors increase power)
     /// β < 0: competitive relations (weak neighbors increase power)
     /// β = 1/λ_max: equivalent to eigenvector centrality
+    /// Solved by fixed-point sweeps when |β| is below 1/λ_max, otherwise by dense LU
     /// Returns empty HashMap if matrix is singular
     #[inline]
     fn get_bonacich_power_centrality(&self, beta: f64, normalized: bool) -> FxHashMap<u64, f64> {
@@ -6296,35 +6662,51 @@ impl Graph {
             _node_to_idx.insert(id, idx);
         }
 
-        // Build adjacency matrix A using nalgebra
-        let mut a_matrix = na::DMatrix::<f64>::zeros(n, n);
+        // Rows of A, each neighbor once
+        let mut rows: Vec<Vec<usize>> = vec![Vec::new(); n];
         for (&node, neighbors) in &self.adjacency_list {
-            let i = _node_to_idx[&node];
-            for &neighbor in neighbors {
-                let j = _node_to_idx[&neighbor];
-                a_matrix[(i, j)] = 1.0;
+            let row = &mut rows[_node_to_idx[&node]];
+            row.extend(neighbors.iter().map(|neighbor| _node_to_idx[neighbor]));
+            row.sort_unstable();
+            row.dedup();
+        }
+
+        // x = A 1 + β A x converges when β A has spectral radius below 1, which is also
+        // the regime where the solve is well-conditioned; Gauss–Seidel is used when β A is
+        // nonnegative. Otherwise, or if the sweeps stall, solve (I - β A) x = A 1 by LU.
+        let a_ones: Vec<f64> = rows.iter().map(|row| row.len() as f64).collect();
+        let m: Vec<Vec<(usize, f64)>> = rows
+            .iter()
+            .map(|row| row.iter().map(|&j| (j, beta)).collect())
+            .collect();
+        let order: Vec<usize> = (0..n).collect();
+        let sweep_cost = n + rows.iter().map(Vec::len).sum::<usize>();
+        let budget = crate::algorithms::sparse_solve::dense_budget(n, sweep_cost, 20);
+        let solution = match crate::algorithms::sparse_solve::fixed_point(
+            &m,
+            &a_ones,
+            &order,
+            beta >= 0.0,
+            budget,
+        ) {
+            Some(x) => na::DVector::from_vec(x),
+            None => {
+                let mut i_minus_beta_a = na::DMatrix::<f64>::identity(n, n);
+                for (i, row) in rows.iter().enumerate() {
+                    for &j in row {
+                        i_minus_beta_a[(i, j)] -= beta;
+                    }
+                }
+                let lu = i_minus_beta_a.lu();
+                if !lu.is_invertible() {
+                    // Matrix is singular, return empty map
+                    return FxHashMap::default();
+                }
+                match lu.solve(&na::DVector::from_vec(a_ones)) {
+                    Some(sol) => sol,
+                    None => return FxHashMap::default(),
+                }
             }
-        }
-
-        // Compute (I - β*A)
-        let identity = na::DMatrix::<f64>::identity(n, n);
-        let i_minus_beta_a = &identity - beta * &a_matrix;
-
-        // Solve (I - β*A) * x = A * 1
-        // This is equivalent to x = (I - β*A)^(-1) * A * 1
-        let ones = na::DVector::<f64>::from_element(n, 1.0);
-        let a_ones = &a_matrix * &ones;
-
-        // Use LU decomposition to solve the system
-        let lu = i_minus_beta_a.lu();
-        if !lu.is_invertible() {
-            // Matrix is singular, return empty map
-            return FxHashMap::default();
-        }
-
-        let solution = match lu.solve(&a_ones) {
-            Some(sol) => sol,
-            None => return FxHashMap::default(),
         };
 
         // Extract centrality scores
@@ -11452,49 +11834,117 @@ impl AdaStar {
 // Matrix Operations for Walk Counting
 // ============================================================================
 
-/// Multiply two square matrices
-#[inline]
-fn multiply_matrices(a: &[Vec<u64>], b: &[Vec<u64>]) -> Vec<Vec<u64>> {
-    let n = a.len();
-    let mut result = vec![vec![0u64; n]; n];
-
+/// The n × n row-major product of two n × n row-major matrices, saturating at u64::MAX
+fn multiply_matrices(a: &[u64], b: &[u64], n: usize) -> Vec<u64> {
+    let mut result = vec![0u64; n * n];
     for i in 0..n {
-        for j in 0..n {
-            for k in 0..n {
-                result[i][j] = result[i][j].saturating_add(a[i][k].saturating_mul(b[k][j]));
+        let out = &mut result[i * n..(i + 1) * n];
+        for (k, &a_ik) in a[i * n..(i + 1) * n].iter().enumerate() {
+            if a_ik == 0 {
+                continue;
+            }
+            for (o, &b_kj) in out.iter_mut().zip(&b[k * n..(k + 1) * n]) {
+                *o = o.saturating_add(a_ik.saturating_mul(b_kj));
             }
         }
     }
-
     result
 }
 
-/// Compute matrix power using fast exponentiation
-/// Time complexity: O(n³ × log k) where n is matrix size and k is the power
-#[inline]
-fn matrix_power(matrix: &[Vec<u64>], power: usize) -> Vec<Vec<u64>> {
-    let n = matrix.len();
-
+/// `A^power` for the n × n row-major matrix `A` of edge multiplicities, with every entry
+/// saturating at u64::MAX (all entries are non-negative, so an entry saturates exactly when
+/// its true value reaches u64::MAX)
+///
+/// Repeated squaring costs about `log2(power) + popcount(power)` dense products of `O(n³)`.
+/// Stepping each row's counts along the nonzero entries instead costs `O(power × (n + nnz))`
+/// per row, which is far cheaper on sparse graphs and short walks, so that is used whenever
+/// its estimate is lower.
+fn walk_counts(adj: &[u64], n: usize, power: usize) -> Vec<u64> {
     if power == 0 {
-        // Return identity matrix
-        let mut identity = vec![vec![0u64; n]; n];
-        for (i, row) in identity.iter_mut().enumerate() {
-            row[i] = 1;
+        let mut identity = vec![0u64; n * n];
+        for i in 0..n {
+            identity[i * n + i] = 1;
         }
         return identity;
     }
-
     if power == 1 {
-        return matrix.to_vec();
+        return adj.to_vec();
     }
 
-    // Fast exponentiation: A^k = (A^(k/2))^2 if k is even
-    //                      A^k = A × A^(k-1) if k is odd
-    if power % 2 == 0 {
-        let half_power = matrix_power(matrix, power / 2);
-        multiply_matrices(&half_power, &half_power)
-    } else {
-        let sub_power = matrix_power(matrix, power - 1);
-        multiply_matrices(matrix, &sub_power)
+    // Out-neighbors of each row with their multiplicities
+    let rows: Vec<Vec<(usize, u64)>> = (0..n)
+        .map(|i| {
+            adj[i * n..(i + 1) * n]
+                .iter()
+                .enumerate()
+                .filter(|(_, &m)| m > 0)
+                .map(|(j, &m)| (j, m))
+                .collect()
+        })
+        .collect();
+    let nnz: usize = rows.iter().map(Vec::len).sum();
+
+    let products = (usize::BITS - power.leading_zeros() - 1 + power.count_ones() - 1) as f64;
+    let dense_cost = products * (n as f64).powi(3);
+    let sparse_cost = n as f64 * power as f64 * (n + nnz) as f64;
+    if dense_cost < sparse_cost {
+        return dense_power(adj, n, power);
     }
+
+    let mut result = vec![0u64; n * n];
+    let mut cur = vec![0u64; n];
+    let mut next = vec![0u64; n];
+    // The nonzero entries of `cur` and `next`, so each step touches only reached nodes
+    let mut cur_nodes: Vec<usize> = Vec::with_capacity(n);
+    let mut next_nodes: Vec<usize> = Vec::with_capacity(n);
+    for i in 0..n {
+        cur[i] = 1;
+        cur_nodes.push(i);
+        for _ in 0..power {
+            for &u in &cur_nodes {
+                let c = cur[u];
+                for &(v, m) in &rows[u] {
+                    if next[v] == 0 {
+                        next_nodes.push(v);
+                    }
+                    next[v] = next[v].saturating_add(c.saturating_mul(m));
+                }
+                cur[u] = 0;
+            }
+            cur_nodes.clear();
+            std::mem::swap(&mut cur, &mut next);
+            std::mem::swap(&mut cur_nodes, &mut next_nodes);
+            if cur_nodes.is_empty() {
+                break;
+            }
+        }
+        let out = &mut result[i * n..(i + 1) * n];
+        for &u in &cur_nodes {
+            out[u] = cur[u];
+            cur[u] = 0;
+        }
+        cur_nodes.clear();
+    }
+    result
+}
+
+/// `A^power` by repeated squaring, for `power >= 2`
+fn dense_power(adj: &[u64], n: usize, power: usize) -> Vec<u64> {
+    let mut result: Option<Vec<u64>> = None;
+    let mut base = adj.to_vec();
+    let mut p = power;
+    loop {
+        if p & 1 == 1 {
+            result = Some(match result {
+                None => base.clone(),
+                Some(r) => multiply_matrices(&r, &base, n),
+            });
+        }
+        p >>= 1;
+        if p == 0 {
+            break;
+        }
+        base = multiply_matrices(&base, &base, n);
+    }
+    result.expect("power >= 1")
 }
