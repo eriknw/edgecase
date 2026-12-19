@@ -15,8 +15,9 @@ DATA_DIR = Path(__file__).parent / "data"
 # Cache directory for downloaded datasets
 CACHE_DIR = Path.home() / ".cache" / "edgecase" / "datasets"
 
-# Base URL for dataset downloads (GitHub releases)
-DATASET_BASE_URL = "https://github.com/rich-iannone/edgecase/releases/download/datasets-v1"
+# Base URL for dataset downloads: the repository's data/ folder, on main, where the files stay
+# put so that every release can download them
+DATASET_BASE_URL = "https://raw.githubusercontent.com/rich-iannone/edgecase/main/data"
 
 # Allow users to disable auto-download
 ALLOW_DOWNLOAD = os.environ.get("EDGECASE_NO_DOWNLOAD", "0") != "1"
@@ -239,8 +240,8 @@ DATASET_REGISTRY = {
         "description": "Road network of Pennsylvania",
         "location": "remote",
         "compressed": "roadnet_pa.mtx.gz",
-        "size_mb": 20,
-        "compressed_mb": 5,
+        "size_mb": 21,
+        "compressed_mb": 6,
     },
     "web_google": {
         "filename": "web_google.mtx",
@@ -252,21 +253,8 @@ DATASET_REGISTRY = {
         "source": "SNAP",
         "location": "remote",
         "compressed": "web_google.mtx.gz",
-        "size_mb": 45,
-        "compressed_mb": 10,
-    },
-    "soc_livejournal": {
-        "filename": "soc_livejournal.mtx",
-        "name": "LiveJournal Social Network",
-        "nodes": 4847571,
-        "edges": 68993773,
-        "directed": True,
-        "description": "LiveJournal online social network",
-        "source": "SNAP",
-        "location": "remote",
-        "compressed": "soc_livejournal.mtx.gz",
-        "size_mb": 600,
-        "compressed_mb": 120,
+        "size_mb": 70,
+        "compressed_mb": 21,
     },
 }
 
@@ -305,10 +293,10 @@ def get_dataset_info(name: str) -> dict:
     ```
 
     Only the registry is read, so the size of a remote dataset can be checked before anything is
-    downloaded. The LiveJournal network has almost 69 million arcs:
+    downloaded. The Google web graph has over 5 million arcs:
 
     ```{python}
-    info = ec.get_dataset_info("soc_livejournal")
+    info = ec.get_dataset_info("web_google")
     print(f"{info['edges']:,} arcs, {info['compressed_mb']} MB to download")
 
     info["location"]
@@ -1659,7 +1647,6 @@ def web_google() -> Graph:
     --------
     Graph.pagerank : Rank the pages by the links into them.
     Graph.strongly_connected_components : The pages that can all reach each other.
-    soc_livejournal : The other large directed network that's downloaded on first use.
 
     Notes
     -----
@@ -1713,86 +1700,6 @@ def web_google() -> Graph:
     downloaded.
     """
     return load_dataset("web_google")
-
-
-def soc_livejournal() -> Graph:
-    """
-    LiveJournal social network.
-
-    The friendships among the members of LiveJournal, a free online community for journals and
-    blogs, where members list which others are their friends. Each node is a member and each arc
-    runs from a member to one they list. The members are numbered, without their names.
-
-    Network Properties:
-
-    - 4,847,571 nodes (members)
-    - 68,993,773 arcs (friends listed), 518,382 of them self-loops
-    - Directed, unweighted
-    - Average degree: 28.47, in and out together
-    - 1,876 weak components, the largest with 4,843,953 members (99.9%)
-
-    The graph isn't bundled with the package. The first call downloads it and caches it in
-    `~/.cache/edgecase/datasets/`, and later calls read it from there (see `load_dataset()`).
-    Loading it takes about 10 seconds and 8 GB of memory.
-
-    Returns
-    -------
-    Graph
-        The LiveJournal social network
-
-    See Also
-    --------
-    Graph.reciprocity : The share of friends listed who list the member back.
-    Graph.strongly_connected_components : The members who can all reach each other.
-    web_google : The other large directed network that's downloaded on first use.
-
-    Notes
-    -----
-    Backstrom, L., Huttenlocher, D., Kleinberg, J. and Lan, X. (2006). Group formation in large
-    social networks: membership, growth, and evolution. *Proceedings of the 12th ACM SIGKDD
-    International Conference on Knowledge Discovery and Data Mining*, 44-54.
-
-    Leskovec, J., Lang, K., Dasgupta, A. and Mahoney, M. (2009). Community structure in large
-    networks: natural cluster sizes and the absence of large well-defined clusters. *Internet
-    Mathematics*, 6(1), 29-123.
-
-    Examples
-    --------
-    The examples aren't run here, as the graph is downloaded. Three quarters of the friends
-    listed, 74%, list the member back, against 31% of the links in `web_google()`:
-
-    ```python
-    import edgecase as ec
-
-    lj = ec.soc_livejournal()
-    lj.count_nodes(), lj.count_edges(), round(lj.reciprocity(), 2)
-    # (4847571, 68993773, 0.74)
-    ```
-
-    Most members list few friends. Half have four arcs out or fewer, 539,119 have none, and the
-    one with the most has 20,293:
-
-    ```python
-    ids = lj.get_node_ids(limit=None)
-    arcs_out = sorted(lj.get_out_degree(n) for n in ids)
-    arcs_out[len(arcs_out) // 2], arcs_out.count(0), arcs_out[-1]
-    # (4, 539119, 20293)
-    ```
-
-    Even so, 79% of the members, 3,828,682, can all reach each other along the arcs, and all but
-    3,618 are in one weak component:
-
-    ```python
-    strong = max(lj.strongly_connected_components(), key=len)
-    weak = max(lj.weakly_connected_components(), key=len)
-    len(strong), len(weak)
-    # (3828682, 4843953)
-    ```
-
-    [Datasets](../user-guide/datasets.qmd#very-large-networks) describes the networks that are
-    downloaded.
-    """
-    return load_dataset("soc_livejournal")
 
 
 # Teams of the 2000 Division I-A season, each with its conference (numbered as in the source file)
@@ -3422,9 +3329,9 @@ def load_dataset(name: str, directed: bool = None, weighted: bool = False) -> Gr
     Notes
     -----
     Sixteen datasets are bundled with the package, as gzipped Matrix Market files (see
-    `list_available_datasets()`). The three remote ones, `roadnet_pa`, `web_google` and
-    `soc_livejournal`, are downloaded on first use from the project's GitHub releases and cached
-    in `~/.cache/edgecase/datasets/`. Set `EDGECASE_NO_DOWNLOAD=1` to turn the download off.
+    `list_available_datasets()`). The two remote ones, `roadnet_pa` and `web_google`, are
+    downloaded on first use from the project's GitHub repository and cached in
+    `~/.cache/edgecase/datasets/`. Set `EDGECASE_NO_DOWNLOAD=1` to turn the download off.
 
     Examples
     --------
@@ -3517,7 +3424,6 @@ __all__ = [
     "enron",
     "gnutella",
     "web_google",
-    "soc_livejournal",
     "load_dataset",
     "list_available_datasets",
     "list_registered_datasets",
