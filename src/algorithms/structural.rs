@@ -1,9 +1,12 @@
 //! Structural analysis algorithms
 //! Includes triangle counting, clustering coefficients, and transitivity
 
+use crate::algorithms::csr::Csr;
 use crate::graph::Graph;
+use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Count triangles in the graph
 /// Returns a HashMap mapping node ID to the number of triangles that include that node
@@ -63,88 +66,95 @@ fn simple_adjacency(graph: &Graph) -> FxHashMap<u64, Vec<u64>> {
     simple
 }
 
-/// Distinct undirected edges as (u, v) pairs with u < v, taken from a simple adjacency
-fn simple_undirected_edges(adj: &FxHashMap<u64, Vec<u64>>) -> Vec<(u64, u64)> {
-    adj.iter()
-        .flat_map(|(&u, nbrs)| nbrs.iter().filter(move |&&v| v > u).map(move |&v| (u, v)))
-        .collect()
+/// Count triangles in undirected graphs, from `triangles_per_node()`
+fn count_triangles_undirected(graph: &Graph, triangle_count: &mut FxHashMap<u64, usize>) {
+    let csr = Csr::successors(graph);
+    for (&id, count) in csr.ids.iter().zip(triangles_per_node(&csr)) {
+        triangle_count.insert(id, count);
+    }
 }
 
-/// Count triangles in undirected graphs
-/// Uses the NodeIterator algorithm: for each edge (u,v), count common neighbors
-/// OPTIMIZED: Uses sorted adjacency vectors and a merge-style intersection
-/// PARALLELIZED: Uses Rayon for parallel edge processing on very large graphs
-#[inline]
-fn count_triangles_undirected(graph: &Graph, triangle_count: &mut FxHashMap<u64, usize>) {
-    use rayon::prelude::*;
+/// The simple graph `csr` with each edge kept only from its lower-ranked end, ranking the
+/// nodes by degree, as (offsets, targets) in the layout of `Csr`
+///
+/// Every node then keeps fewer than sqrt(2m) neighbors, so walking two steps along kept
+/// edges finds each triangle once, from its lowest-ranked corner, in O(m^1.5) time.
+fn orient_by_degree(csr: &Csr) -> (Vec<usize>, Vec<u32>) {
+    let n = csr.len();
+    let mut order: Vec<u32> = (0..n as u32).collect();
+    order.sort_unstable_by_key(|&i| (csr.neighbors(i as usize).len(), i));
+    let mut rank = vec![0u32; n];
+    for (r, &i) in order.iter().enumerate() {
+        rank[i as usize] = r as u32;
+    }
+    let mut offsets = Vec::with_capacity(n + 1);
+    let mut targets = Vec::with_capacity(csr.targets.len() / 2);
+    offsets.push(0);
+    for i in 0..n {
+        let r = rank[i];
+        targets.extend(csr.neighbors(i).iter().filter(|&&j| rank[j as usize] > r));
+        offsets.push(targets.len());
+    }
+    (offsets, targets)
+}
 
-    let n = graph.get_node_ids().len();
-    let adj_vecs = simple_adjacency(graph);
-
-    // Each distinct edge once, normalized to u < v regardless of its stored direction
-    let edges = simple_undirected_edges(&adj_vecs);
-
-    // Count the common neighbors w > v of edge (u, v); each triangle is found exactly once
-    let count_edge = |local_map: &mut FxHashMap<u64, usize>, u: u64, v: u64| {
-        if let (Some(u_neighbors), Some(v_neighbors)) = (adj_vecs.get(&u), adj_vecs.get(&v)) {
-            let mut i = 0;
-            let mut j = 0;
-
-            while i < u_neighbors.len() && j < v_neighbors.len() {
-                let un = u_neighbors[i];
-                let vn = v_neighbors[j];
-
-                if un == vn {
-                    if un > v {
-                        *local_map.entry(u).or_insert(0) += 1;
-                        *local_map.entry(v).or_insert(0) += 1;
-                        *local_map.entry(un).or_insert(0) += 1;
+/// Each node's triangles in the simple undirected graph `csr`, in the order of `csr.ids`
+fn triangles_per_node(csr: &Csr) -> Vec<usize> {
+    let n = csr.len();
+    let (offsets, targets) = orient_by_degree(csr);
+    let kept = |u: usize| &targets[offsets[u]..offsets[u + 1]];
+    let counts: Vec<AtomicUsize> = (0..n).map(|_| AtomicUsize::new(0)).collect();
+    // `mark[w] == u` while `u`'s kept neighbors are marked; stale marks name other nodes
+    (0..n).into_par_iter().with_min_len(256).for_each_init(
+        || vec![u32::MAX; n],
+        |mark, u| {
+            let us = u as u32;
+            for &v in kept(u) {
+                mark[v as usize] = us;
+            }
+            let mut found = 0;
+            for &v in kept(u) {
+                for &w in kept(v as usize) {
+                    if mark[w as usize] == us {
+                        found += 1;
+                        counts[v as usize].fetch_add(1, Ordering::Relaxed);
+                        counts[w as usize].fetch_add(1, Ordering::Relaxed);
                     }
-                    i += 1;
-                    j += 1;
-                } else if un < vn {
-                    i += 1;
-                } else {
-                    j += 1;
                 }
             }
-        }
-    };
+            counts[u].fetch_add(found, Ordering::Relaxed);
+        },
+    );
+    counts.into_iter().map(AtomicUsize::into_inner).collect()
+}
 
-    // Parallelize triangle counting only for very large graphs
-    // Threshold chosen to avoid Rayon overhead on medium graphs
-    let local_counts: FxHashMap<u64, usize> = if edges.len() >= 50000 {
-        edges
-            .par_iter()
-            .fold(
-                || FxHashMap::with_capacity_and_hasher(n / 10, Default::default()),
-                |mut local_map, &(u, v)| {
-                    count_edge(&mut local_map, u, v);
-                    local_map
-                },
-            )
-            .reduce(
-                || FxHashMap::with_capacity_and_hasher(n / 10, Default::default()),
-                |mut acc, local_map| {
-                    for (node, count) in local_map {
-                        *acc.entry(node).or_insert(0) += count;
-                    }
-                    acc
-                },
-            )
-    } else {
-        // Sequential for small graphs
-        let mut local_map = FxHashMap::with_capacity_and_hasher(n, Default::default());
-        for &(u, v) in edges.iter() {
-            count_edge(&mut local_map, u, v);
-        }
-        local_map
-    };
-
-    // Merge local counts into the result
-    for (node, count) in local_counts {
-        *triangle_count.entry(node).or_insert(0) += count;
-    }
+/// The number of triangles in the simple undirected graph `csr`
+fn triangle_total(csr: &Csr) -> usize {
+    let n = csr.len();
+    let (offsets, targets) = orient_by_degree(csr);
+    let kept = |u: usize| &targets[offsets[u]..offsets[u + 1]];
+    (0..n)
+        .into_par_iter()
+        .with_min_len(256)
+        .map_init(
+            || vec![u32::MAX; n],
+            |mark, u| {
+                let us = u as u32;
+                for &v in kept(u) {
+                    mark[v as usize] = us;
+                }
+                kept(u)
+                    .iter()
+                    .map(|&v| {
+                        kept(v as usize)
+                            .iter()
+                            .filter(|&&w| mark[w as usize] == us)
+                            .count()
+                    })
+                    .sum::<usize>()
+            },
+        )
+        .sum()
 }
 
 /// Count triangles in directed graphs
@@ -196,8 +206,6 @@ pub fn list_triangles(graph: &Graph) -> Vec<(u64, u64, u64)> {
 /// Compact forward algorithm with sorted adjacency lists
 /// PARALLELIZED: Uses Rayon for parallel node processing on large graphs
 fn list_triangles_undirected(graph: &Graph, triangles: &mut Vec<(u64, u64, u64)>) {
-    use rayon::prelude::*;
-
     let node_ids = graph.get_node_ids();
     let n = node_ids.len();
 
@@ -305,47 +313,23 @@ pub fn transitivity(graph: &Graph) -> Option<f64> {
 }
 
 /// Compute transitivity for undirected graphs
-/// Optimized: uses SIMD-accelerated intersection of sorted adjacency lists
 fn transitivity_undirected(graph: &Graph) -> Option<f64> {
-    use crate::algorithms::simd_intersection::count_intersection_sorted_above;
-
-    // Sorted, deduplicated neighbors without self-loops, so degrees are simple-graph degrees
-    let sorted_adj = simple_adjacency(graph);
-
+    let csr = Csr::successors(graph);
     // Count connected triples: C(degree, 2) per node
-    let connected_triples: usize = sorted_adj
-        .values()
-        .map(|neighbors| {
-            let degree = neighbors.len();
-            if degree >= 2 {
-                degree * (degree - 1) / 2
-            } else {
-                0
-            }
+    let connected_triples: usize = (0..csr.len())
+        .map(|i| {
+            let degree = csr.neighbors(i).len();
+            degree * degree.saturating_sub(1) / 2
         })
         .sum();
-
     if connected_triples == 0 {
         return None;
     }
-
-    // Count triangles using SIMD-accelerated sorted intersection, once per distinct edge
-    let mut total_triangles: usize = 0;
-
-    for (u, v) in simple_undirected_edges(&sorted_adj) {
-        if let (Some(u_neighbors), Some(v_neighbors)) = (sorted_adj.get(&u), sorted_adj.get(&v)) {
-            // Count common neighbors > v
-            total_triangles += count_intersection_sorted_above(u_neighbors, v_neighbors, v);
-        }
-    }
-
-    Some(3.0 * total_triangles as f64 / connected_triples as f64)
+    Some(3.0 * triangle_total(&csr) as f64 / connected_triples as f64)
 }
 
 /// Compute transitivity for directed graphs
 fn transitivity_directed(graph: &Graph) -> Option<f64> {
-    use rayon::prelude::*;
-
     let triangle_counts = count_triangles(graph);
     let total_triangles: usize = triangle_counts.values().sum();
 
@@ -390,39 +374,24 @@ fn transitivity_directed(graph: &Graph) -> Option<f64> {
 ///
 /// Degrees count distinct neighbors other than the node itself, so parallel edges and
 /// self-loops don't lower the coefficient. Returns None for nodes with degree < 2.
-/// PARALLELIZED: Uses Rayon for parallel coefficient computation on large graphs
 #[inline]
 pub fn local_clustering_coefficient(graph: &Graph) -> FxHashMap<u64, Option<f64>> {
-    use rayon::prelude::*;
-
     if graph.is_directed() {
         return local_clustering_directed(graph);
     }
 
-    let triangle_counts = count_triangles(graph);
-    let adj = simple_adjacency(graph);
-    let node_ids = graph.get_node_ids();
-    let n = node_ids.len();
-
-    let coefficient = |node_id: &u64| -> (u64, Option<f64>) {
-        let degree = adj.get(node_id).map_or(0, |neighbors| neighbors.len());
+    let csr = Csr::successors(graph);
+    let triangles = triangles_per_node(&csr);
+    let coefficient = |i: usize| -> (u64, Option<f64>) {
+        let degree = csr.neighbors(i).len();
         if degree < 2 {
-            return (*node_id, None);
+            return (csr.ids[i], None);
         }
-
         // triangles / C(d, 2)
-        let triangles = triangle_counts.get(node_id).copied().unwrap_or(0) as f64;
         let pairs = (degree * (degree - 1)) as f64;
-        (*node_id, Some(2.0 * triangles / pairs))
+        (csr.ids[i], Some(2.0 * triangles[i] as f64 / pairs))
     };
-
-    // Parallelize for very large graphs
-    // High threshold to avoid Rayon overhead on medium graphs
-    if n >= 10000 {
-        node_ids.par_iter().map(coefficient).collect()
-    } else {
-        node_ids.iter().map(coefficient).collect()
-    }
+    (0..csr.len()).map(coefficient).collect()
 }
 
 /// Count the values two sorted, deduplicated slices have in common
@@ -453,8 +422,6 @@ fn count_common(a: &[u64], b: &[u64]) -> usize {
 /// Degrees count distinct neighbors other than the node itself (parallel arcs count once,
 /// self-loops not at all). Returns None for nodes with fewer than 2 distinct neighbors.
 fn local_clustering_directed(graph: &Graph) -> FxHashMap<u64, Option<f64>> {
-    use rayon::prelude::*;
-
     let succ = simple_adjacency(graph);
     let mut pred: FxHashMap<u64, Vec<u64>> =
         FxHashMap::with_capacity_and_hasher(succ.len(), Default::default());
