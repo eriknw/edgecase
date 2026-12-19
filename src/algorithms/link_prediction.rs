@@ -10,27 +10,51 @@
 //! - Resource allocation index
 //! - Preferential attachment
 
+use crate::algorithms::csr::Csr;
 use crate::graph::Graph;
 use pyo3::prelude::*;
+use rayon::prelude::*;
 use rustc_hash::FxHashSet;
 
-/// Get common neighbors of two nodes as a set.
-///
-/// Helper function used by multiple link prediction methods.
-fn get_common_neighbors_set(graph: &Graph, u: u64, v: u64) -> FxHashSet<u64> {
-    let neighbors_u: FxHashSet<u64> = graph.neighbors(u).unwrap_or_default().into_iter().collect();
-    let neighbors_v: FxHashSet<u64> = graph.neighbors(v).unwrap_or_default().into_iter().collect();
-
-    neighbors_u.intersection(&neighbors_v).copied().collect()
+/// Each node's distinct neighbors (successors, when directed), a self-loop making a node its
+/// own neighbor
+fn neighbor_sets(graph: &Graph) -> Csr {
+    Csr::successors_with_loops(graph)
 }
 
-/// Get neighbors as a set for a node.
-fn get_neighbors_set(graph: &Graph, node: u64) -> FxHashSet<u64> {
-    graph
-        .neighbors(node)
-        .unwrap_or_default()
-        .into_iter()
-        .collect()
+/// The values two ascending slices have in common, in ascending order
+fn common<'a>(a: &'a [u32], b: &'a [u32]) -> impl Iterator<Item = u32> + 'a {
+    let (mut i, mut j) = (0, 0);
+    std::iter::from_fn(move || {
+        while i < a.len() && j < b.len() {
+            match a[i].cmp(&b[j]) {
+                std::cmp::Ordering::Less => i += 1,
+                std::cmp::Ordering::Greater => j += 1,
+                std::cmp::Ordering::Equal => {
+                    i += 1;
+                    j += 1;
+                    return Some(a[i - 1]);
+                }
+            }
+        }
+        None
+    })
+}
+
+/// `score(neighbors of u, neighbors of v)` for each pair, in parallel, in the given order
+fn score_pairs<T: Send>(
+    graph: &Graph,
+    ebunch: Option<Vec<(u64, u64)>>,
+    score: impl Fn(&Csr, &[u32], &[u32]) -> T + Sync,
+) -> PyResult<Vec<(u64, u64, T)>> {
+    let pairs = get_node_pairs(graph, ebunch)?;
+    let sets = neighbor_sets(graph);
+    let of = |id: u64| sets.neighbors(sets.positions.get(id) as usize);
+    Ok(pairs
+        .into_par_iter()
+        .with_min_len(256)
+        .map(|(u, v)| (u, v, score(&sets, of(u), of(v))))
+        .collect())
 }
 
 /// Compute the common neighbors count for pairs of nodes.
@@ -57,15 +81,7 @@ pub fn common_neighbors(
     graph: &Graph,
     ebunch: Option<Vec<(u64, u64)>>,
 ) -> PyResult<Vec<(u64, u64, usize)>> {
-    let pairs = get_node_pairs(graph, ebunch)?;
-    let mut results = Vec::with_capacity(pairs.len());
-
-    for (u, v) in pairs {
-        let common = get_common_neighbors_set(graph, u, v);
-        results.push((u, v, common.len()));
-    }
-
-    Ok(results)
+    score_pairs(graph, ebunch, |_, a, b| common(a, b).count())
 }
 
 /// Compute the Jaccard coefficient for pairs of nodes.
@@ -92,26 +108,15 @@ pub fn jaccard_coefficient(
     graph: &Graph,
     ebunch: Option<Vec<(u64, u64)>>,
 ) -> PyResult<Vec<(u64, u64, f64)>> {
-    let pairs = get_node_pairs(graph, ebunch)?;
-    let mut results = Vec::with_capacity(pairs.len());
-
-    for (u, v) in pairs {
-        let neighbors_u = get_neighbors_set(graph, u);
-        let neighbors_v = get_neighbors_set(graph, v);
-
-        let intersection_size = neighbors_u.intersection(&neighbors_v).count();
-        let union_size = neighbors_u.union(&neighbors_v).count();
-
-        let score = if union_size == 0 {
+    score_pairs(graph, ebunch, |_, a, b| {
+        let intersection = common(a, b).count();
+        let union = a.len() + b.len() - intersection;
+        if union == 0 {
             0.0
         } else {
-            intersection_size as f64 / union_size as f64
-        };
-
-        results.push((u, v, score));
-    }
-
-    Ok(results)
+            intersection as f64 / union as f64
+        }
+    })
 }
 
 /// Compute the Adamic-Adar index for pairs of nodes.
@@ -139,26 +144,14 @@ pub fn adamic_adar_index(
     graph: &Graph,
     ebunch: Option<Vec<(u64, u64)>>,
 ) -> PyResult<Vec<(u64, u64, f64)>> {
-    let pairs = get_node_pairs(graph, ebunch)?;
-    let mut results = Vec::with_capacity(pairs.len());
-
-    for (u, v) in pairs {
-        let common = get_common_neighbors_set(graph, u, v);
-        let mut score = 0.0;
-
-        for w in common {
-            let degree = get_neighbors_set(graph, w).len();
-            if degree > 1 {
-                score += 1.0 / (degree as f64).ln();
-            }
-            // If degree <= 1, log would be <= 0, which is undefined/problematic
-            // We skip such neighbors (they don't contribute to the score)
-        }
-
-        results.push((u, v, score));
-    }
-
-    Ok(results)
+    score_pairs(graph, ebunch, |sets, a, b| {
+        // A common neighbor of degree 1 has a log of 0, so it's skipped
+        common(a, b)
+            .map(|w| sets.neighbors(w as usize).len())
+            .filter(|&degree| degree > 1)
+            .map(|degree| 1.0 / (degree as f64).ln())
+            .sum()
+    })
 }
 
 /// Compute the resource allocation index for pairs of nodes.
@@ -187,24 +180,11 @@ pub fn resource_allocation_index(
     graph: &Graph,
     ebunch: Option<Vec<(u64, u64)>>,
 ) -> PyResult<Vec<(u64, u64, f64)>> {
-    let pairs = get_node_pairs(graph, ebunch)?;
-    let mut results = Vec::with_capacity(pairs.len());
-
-    for (u, v) in pairs {
-        let common = get_common_neighbors_set(graph, u, v);
-        let mut score = 0.0;
-
-        for w in common {
-            let degree = get_neighbors_set(graph, w).len();
-            if degree > 0 {
-                score += 1.0 / degree as f64;
-            }
-        }
-
-        results.push((u, v, score));
-    }
-
-    Ok(results)
+    score_pairs(graph, ebunch, |sets, a, b| {
+        common(a, b)
+            .map(|w| 1.0 / sets.neighbors(w as usize).len() as f64)
+            .sum()
+    })
 }
 
 /// Compute the preferential attachment score for pairs of nodes.
@@ -232,17 +212,7 @@ pub fn preferential_attachment(
     graph: &Graph,
     ebunch: Option<Vec<(u64, u64)>>,
 ) -> PyResult<Vec<(u64, u64, usize)>> {
-    let pairs = get_node_pairs(graph, ebunch)?;
-    let mut results = Vec::with_capacity(pairs.len());
-
-    for (u, v) in pairs {
-        let degree_u = get_neighbors_set(graph, u).len();
-        let degree_v = get_neighbors_set(graph, v).len();
-        let score = degree_u * degree_v;
-        results.push((u, v, score));
-    }
-
-    Ok(results)
+    score_pairs(graph, ebunch, |_, a, b| a.len() * b.len())
 }
 
 /// Get node pairs to compute link prediction scores for.
@@ -253,15 +223,14 @@ fn get_node_pairs(graph: &Graph, ebunch: Option<Vec<(u64, u64)>>) -> PyResult<Ve
     match ebunch {
         Some(pairs) => {
             // Validate that all nodes exist
-            let node_ids: FxHashSet<u64> = graph.get_node_ids().into_iter().collect();
             for (u, v) in &pairs {
-                if !node_ids.contains(u) {
+                if !graph.has_node_id(*u) {
                     return Err(pyo3::exceptions::PyValueError::new_err(format!(
                         "Node {} does not exist in the graph",
                         u
                     )));
                 }
-                if !node_ids.contains(v) {
+                if !graph.has_node_id(*v) {
                     return Err(pyo3::exceptions::PyValueError::new_err(format!(
                         "Node {} does not exist in the graph",
                         v
