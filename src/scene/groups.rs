@@ -1,5 +1,5 @@
-// The groups of nodes that the viewer draws as one stand-in each where they are small on screen
-// (W16): a tree of them over a graph laid out whole. At its top are the plot's clusters where it
+// The groups of nodes that the viewer draws as one stand-in each where they are small on screen:
+// a tree of them over a graph laid out whole. At its top are the plot's clusters where it
 // has them (the payload's "cluster" column), in their order, and then the nodes in none; in each
 // of those, the cells of an octree over the nodes' positions (a quadtree in 2D), split until a
 // cell holds at most `GROUP_LEAF` nodes. A node that would be alone in its cell is in the cell

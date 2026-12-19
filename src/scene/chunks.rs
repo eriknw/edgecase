@@ -1,4 +1,4 @@
-//! The chunks of a summary that opens as it is zoomed into (W15): for each block of a `BlockTree`
+//! The chunks of a summary that opens as it is zoomed into: for each block of a `BlockTree`
 //! under a top block that the summary draws, its piece in the payload's format (`ECV1`, see
 //! `payload.rs`) with a header of its own, so that the viewer decodes one as it decodes the scene.
 //!

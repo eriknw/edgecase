@@ -1,4 +1,4 @@
-//! The positions of a `BlockTree`'s pieces (W15): each piece laid out on its own and fitted into
+//! The positions of a `BlockTree`'s pieces: each piece laid out on its own and fitted into
 //! its block's disc, so that a block opens into its children where it is drawn.
 //!
 //! - **Sizes.** A child's disc has an area in proportion to its nodes, as the summary's discs

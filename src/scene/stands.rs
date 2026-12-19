@@ -1,4 +1,4 @@
-// A large graph's SVG and images drawn as the viewer draws it (W16): where a group of its nodes
+// A large graph's SVG and images drawn as the viewer draws it: where a group of its nodes
 // (see `groups.rs`) is small at the camera, as one stand-in, a disc at its nodes' middle as wide
 // as they spread, in their mean colors, which thins toward its edge, and its edges drawn once
 // each, between what is drawn of their ends, one between the same two where one is a stand-in

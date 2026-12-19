@@ -1,4 +1,4 @@
-//! The levels of a summary that opens as it is zoomed into (W15): a tree of blocks under those
+//! The levels of a summary that opens as it is zoomed into: a tree of blocks under those
 //! of `block_summary()`, each block's piece (its children and the edges at its level) small
 //! enough to lay out and draw at once.
 
