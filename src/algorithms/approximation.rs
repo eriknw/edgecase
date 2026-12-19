@@ -12,9 +12,10 @@ use pyo3::prelude::*;
 use rand::seq::SliceRandom;
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
+use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, VecDeque};
+use std::collections::{BTreeSet, BinaryHeap, VecDeque};
 
 fn sorted_ids(graph: &Graph) -> (Vec<u64>, FxHashMap<u64, usize>) {
     let mut ids = graph.get_node_ids();
@@ -979,6 +980,28 @@ fn simple_sets(graph: &Graph, idx: &FxHashMap<u64, usize>) -> Vec<FxHashSet<usiz
     adj
 }
 
+/// The number of pairs of `v`'s neighbors that aren't adjacent: the edges eliminating `v`
+/// would add. `seen` is all false, and is left so.
+fn fill_in(adj: &[FxHashSet<usize>], v: usize, seen: &mut [bool]) -> usize {
+    let nbrs = &adj[v];
+    for &u in nbrs {
+        seen[u] = true;
+    }
+    // Each edge between two neighbors, once from each end
+    let ends: usize = nbrs
+        .iter()
+        .map(|&u| adj[u].iter().filter(|&&x| seen[x]).count())
+        .sum();
+    for &u in nbrs {
+        seen[u] = false;
+    }
+    let d = nbrs.len();
+    d * d.saturating_sub(1) / 2 - ends / 2
+}
+
+/// Neighbors whose fill-ins are found again on several threads, at least
+const PARALLEL_FILLS: usize = 64;
+
 /// Tree decomposition by greedy elimination: `(width, bags as node IDs, bag edges)`.
 #[pyfunction]
 #[pyo3(signature = (graph, heuristic="min_fill_in"))]
@@ -998,11 +1021,25 @@ pub fn tree_decomposition(
     let (ids, idx) = sorted_ids(graph);
     let n = ids.len();
     let mut adj = simple_sets(graph, &idx);
-    let mut alive: Vec<usize> = (0..n).collect();
     let mut is_alive = vec![true; n];
+    let mut remaining = n;
+    // Twice the number of edges left, so the rest is a clique when it's r(r - 1)
+    let mut edge_ends: usize = adj.iter().map(FxHashSet::len).sum();
     let mut heap: BinaryHeap<Reverse<(usize, usize, usize)>> = BinaryHeap::new();
     let mut counter = 0;
-    if !min_fill {
+    // For min_fill_in, every node's (fill-in, degree), kept current, and the nodes ordered by
+    // them and then by ID; the first is the one eliminated next
+    let mut key = vec![(0usize, 0usize); n];
+    let mut queue: BTreeSet<(usize, usize, usize)> = BTreeSet::new();
+    let mut mark = vec![usize::MAX; n];
+    let mut added: Vec<(usize, usize)> = Vec::new();
+    let mut seen = vec![false; n];
+    if min_fill {
+        for v in 0..n {
+            key[v] = (fill_in(&adj, v, &mut seen), adj[v].len());
+            queue.insert((key[v].0, key[v].1, v));
+        }
+    } else {
         for v in 0..n {
             heap.push(Reverse((adj[v].len(), counter, v)));
             counter += 1;
@@ -1010,36 +1047,13 @@ pub fn tree_decomposition(
     }
     let mut stack: Vec<(usize, Vec<usize>)> = Vec::new();
     loop {
-        let remaining = alive.len();
         let pick = if remaining == 0 {
             None
         } else if min_fill {
-            let mut order = alive.clone();
-            order.sort_by_key(|&v| adj[v].len()); // stable: ties keep ID order
-            if adj[order[0]].len() == remaining - 1 {
+            if edge_ends == remaining * (remaining - 1) {
                 None
             } else {
-                let mut best: Option<usize> = None;
-                let mut best_fill = usize::MAX;
-                for &v in &order {
-                    let nbrs = &adj[v];
-                    let mut fill = 0usize;
-                    for &u in nbrs {
-                        fill += nbrs
-                            .iter()
-                            .filter(|&&x| x != u && !adj[u].contains(&x))
-                            .count();
-                    }
-                    let fill = fill / 2;
-                    if fill < best_fill {
-                        best_fill = fill;
-                        best = Some(v);
-                        if fill == 0 {
-                            break;
-                        }
-                    }
-                }
-                best
+                queue.first().map(|&(_, _, v)| v)
             }
         } else {
             let mut found = None;
@@ -1058,19 +1072,56 @@ pub fn tree_decomposition(
         let Some(v) = pick else { break };
         let mut nbrs: Vec<usize> = adj[v].iter().copied().collect();
         nbrs.sort_unstable();
+        added.clear();
         for (i, &a) in nbrs.iter().enumerate() {
             for &b in &nbrs[i + 1..] {
-                adj[a].insert(b);
-                adj[b].insert(a);
+                if adj[a].insert(b) {
+                    adj[b].insert(a);
+                    edge_ends += 2;
+                    added.push((a, b));
+                }
             }
         }
         for &u in &nbrs {
             adj[u].remove(&v);
         }
+        edge_ends -= 2 * nbrs.len();
         adj[v].clear();
         is_alive[v] = false;
-        alive.retain(|&x| x != v);
-        if !min_fill {
+        remaining -= 1;
+        if min_fill {
+            // Only the neighbors' neighborhoods changed, so their keys are found again. Any
+            // other node's fill-in drops by one for each added edge joining two of its
+            // neighbors, the edges eliminating v added being few, as v's fill-in was least.
+            queue.remove(&(key[v].0, key[v].1, v));
+            let fills: Vec<usize> = if nbrs.len() >= PARALLEL_FILLS {
+                nbrs.par_iter()
+                    .map_init(|| vec![false; n], |seen, &u| fill_in(&adj, u, seen))
+                    .collect()
+            } else {
+                nbrs.iter().map(|&u| fill_in(&adj, u, &mut seen)).collect()
+            };
+            for (&u, fill) in nbrs.iter().zip(fills) {
+                mark[u] = v;
+                queue.remove(&(key[u].0, key[u].1, u));
+                key[u] = (fill, adj[u].len());
+                queue.insert((key[u].0, key[u].1, u));
+            }
+            for &(a, b) in &added {
+                let (small, large) = if adj[a].len() <= adj[b].len() {
+                    (a, b)
+                } else {
+                    (b, a)
+                };
+                for &x in &adj[small] {
+                    if mark[x] != v && adj[large].contains(&x) {
+                        queue.remove(&(key[x].0, key[x].1, x));
+                        key[x].0 -= 1;
+                        queue.insert((key[x].0, key[x].1, x));
+                    }
+                }
+            }
+        } else {
             for &u in &nbrs {
                 heap.push(Reverse((adj[u].len(), counter, u)));
                 counter += 1;
@@ -1078,19 +1129,33 @@ pub fn tree_decomposition(
         }
         stack.push((v, nbrs));
     }
+    let alive: Vec<usize> = (0..n).filter(|&v| is_alive[v]).collect();
     let mut bags: Vec<Vec<usize>> = vec![alive.clone()];
     let mut bag_sets: Vec<FxHashSet<usize>> = vec![alive.iter().copied().collect()];
+    // The bags holding each node, in the order they were made
+    let mut node_bags: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for &x in &alive {
+        node_bags[x].push(0);
+    }
     let mut width = alive.len() as i64 - 1;
     let mut edges = Vec::new();
     while let Some((v, nbrs)) = stack.pop() {
-        let old = bag_sets
-            .iter()
-            .position(|bag| nbrs.iter().all(|x| bag.contains(x)))
-            .unwrap_or(0);
+        // The first bag holding all of nbrs is among those holding the rarest of them
+        let old = match nbrs.iter().min_by_key(|&&x| node_bags[x].len()) {
+            None => Some(0),
+            Some(&rarest) => node_bags[rarest]
+                .iter()
+                .copied()
+                .find(|&b| nbrs.iter().all(|x| bag_sets[b].contains(x))),
+        }
+        .unwrap_or(0);
         let mut bag = nbrs.clone();
         bag.push(v);
         bag.sort_unstable();
         width = width.max(bag.len() as i64 - 1);
+        for &x in &bag {
+            node_bags[x].push(bags.len());
+        }
         bag_sets.push(bag.iter().copied().collect());
         bags.push(bag);
         edges.push((old, bags.len() - 1));
