@@ -63,6 +63,7 @@ pub mod simd_intersection;
 pub mod simrank;
 pub mod spanning_trees;
 pub mod sparse_eigen;
+pub mod sparse_solve;
 pub mod special_generators;
 pub mod string_similarity;
 pub mod structural;
