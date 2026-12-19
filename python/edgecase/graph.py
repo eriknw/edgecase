@@ -86810,13 +86810,17 @@ class Graph:
         result = [list(e) if edges else list(n) for n, e in blocks]
 
         if self._recording_depth == 0:
-            groups: dict[str, int] = {}
+            first: dict[int, int] = {}
             counts: dict[int, int] = {}
             for i, (nodes, _) in enumerate(blocks):
                 for n in nodes:
-                    groups.setdefault(self._node_label(n), i)
+                    first.setdefault(n, i)
                     counts[n] = counts.get(n, 0) + 1
-            cuts = [self._node_label(n) for n in sorted(counts) if counts[n] > 1]
+            labels = dict(zip(first, self._node_labels(first)))
+            groups: dict[str, int] = {}
+            for n, i in first.items():
+                groups.setdefault(labels[n], i)
+            cuts = [labels[n] for n in sorted(counts) if counts[n] > 1]
             narration = f"{len(blocks)} biconnected component{'s' if len(blocks) != 1 else ''}"
             narration += f"; articulation points: {', '.join(cuts)}." if cuts else "."
             self._record_step(
@@ -93283,7 +93287,7 @@ class Graph:
                 KIND_QUERY,
                 "greedy_color",
                 f"G.greedy_color({', '.join(args)})",
-                delta=StepDelta(node_groups={self._node_label(n): c for n, c in colors.items()}),
+                delta=StepDelta(node_groups=dict(zip(self._node_labels(colors), colors.values()))),
                 result=colors,
                 narration=f"greedy_color() used {k} color{'s' if k != 1 else ''}.",
             )
