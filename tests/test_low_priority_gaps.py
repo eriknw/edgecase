@@ -384,6 +384,22 @@ class TestAutomorphismCosets:
             assert sorted(cosets[v]) == expected
             assert cosets[v][1:] == sorted(cosets[v][1:])
 
+    @pytest.mark.parametrize(
+        ("make", "order"),
+        [
+            (lambda: ec.Graph().add_cycle_graph(80), 160),
+            (lambda: ec.Graph().add_hypercube_graph(5), 2**5 * math.factorial(5)),
+            (lambda: ec.Graph().add_star_graph(9), math.factorial(8)),
+            (lambda: ec.Graph().add_grid_graph([7, 7]), 8),
+            (lambda: ec.Graph().add_full_graph(7), math.factorial(7)),
+            (lambda: ec.Graph(directed=True).add_cycle_graph(50), 50),
+            (lambda: ec.Graph().add_balanced_tree(2, 4), 2**15),
+        ],
+    )
+    def test_larger_group_orders(self, make, order):
+        # Large groups and large graphs that lose their symmetry once a few nodes are fixed
+        assert math.prod(len(c) for c in make().automorphism_cosets().values()) == order
+
     def test_petersen_group_order(self):
         # NetworkX's analyze_symmetry misses coset members here (its cosets multiply to 80)
         p = ec.Graph().add_named_graph("petersen")
