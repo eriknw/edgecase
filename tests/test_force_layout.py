@@ -1,6 +1,6 @@
-"""The force layout shared with the viewer (W2 of the visualization plan): the Rust simulation
-against the viewer's `simulation()` in `viewer.js`, run side by side from the same start, in two
-dimensions and three, and the multilevel layout that runs it on ever coarser graphs."""
+"""The force layout shared with the viewer: the Rust simulation against the viewer's
+`simulation()` in `viewer.js`, run side by side from the same start, in two dimensions and
+three, and the multilevel layout that runs it on ever coarser graphs."""
 
 import json
 import math

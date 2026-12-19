@@ -1,4 +1,6 @@
-"""Regression tests for the "Inconsistencies" section of BUGS.md."""
+"""Regression tests for places where methods disagreed: how unknown IDs, negative counts and
+seeds are handled, partial work before an error, shared attribute dicts, the IDs and labels of
+derived graphs and generators, and opt-in weights."""
 
 import networkx as nx
 import pytest

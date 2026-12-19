@@ -1,4 +1,4 @@
-"""The budget tests of VISUALIZATION_PLAN.md (§8, W9): a plot at the top of M, and the docs' pages.
+"""The budget tests: a plot of a large graph, and the docs' pages.
 
 A sparse random graph of 20,000 nodes is plotted with the defaults, as a notebook would show it,
 and its time, bytes and elements are held to ceilings: a docs figure's 1 MB gzipped and 20,000

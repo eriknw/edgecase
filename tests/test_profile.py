@@ -1,5 +1,5 @@
-"""`Graph.plot_profile()` (VISUALIZATION_PLAN.md, W10): the counts that it charts, its charts and
-their tooltips, its themes, the graphs with nothing to chart, and its size on a large graph."""
+"""`Graph.plot_profile()`: the counts that it charts, its charts and their tooltips, its themes,
+the graphs with nothing to chart, and its size on a large graph."""
 
 import collections
 import gzip
