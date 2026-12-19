@@ -31,7 +31,7 @@ use rand::prelude::*;
 use rand_chacha::ChaCha8Rng;
 use rustc_hash::FxHashSet;
 
-use super::generators::{check_probability, key, make_rng, EdgeList};
+use super::generators::{check_probability, key, make_rng, EdgeList, IndexPairs};
 
 type Positions = Vec<Vec<f64>>;
 
@@ -241,7 +241,7 @@ pub(crate) fn degree_list(name: &str, seq: &[i64]) -> PyResult<Vec<usize>> {
 /// the leftover stubs can't form any new edge, and the whole construction restarts.
 #[pyfunction]
 #[pyo3(signature = (n, d, seed=None))]
-pub fn random_regular_edges(n: usize, d: usize, seed: Option<Seed>) -> PyResult<EdgeList> {
+pub fn random_regular_edges(n: usize, d: usize, seed: Option<Seed>) -> PyResult<IndexPairs> {
     let seed = seed.map(u64::from);
     if (n * d) % 2 != 0 {
         return value_error(format!("n * d must be even, got n={} and d={}", n, d));
@@ -250,14 +250,12 @@ pub fn random_regular_edges(n: usize, d: usize, seed: Option<Seed>) -> PyResult<
         return value_error(format!("d must be less than n, got n={} and d={}", n, d));
     }
     if d == 0 {
-        return Ok(Vec::new());
+        return Ok(IndexPairs(Vec::new()));
     }
     let mut rng = make_rng(seed);
     for _attempt in 0..10_000 {
         if let Some(edges) = try_regular(&mut rng, n, d) {
-            let mut edges: EdgeList = edges.into_iter().collect();
-            edges.sort_unstable();
-            return Ok(edges);
+            return Ok(IndexPairs(edges.into_sorted()));
         }
     }
     value_error(format!(
@@ -266,8 +264,92 @@ pub fn random_regular_edges(n: usize, d: usize, seed: Option<Seed>) -> PyResult<
     ))
 }
 
-fn try_regular(rng: &mut ChaCha8Rng, n: usize, d: usize) -> Option<FxHashSet<(usize, usize)>> {
-    let mut edges: FxHashSet<(usize, usize)> = FxHashSet::default();
+/// The edges of a graph whose nodes have at most `d` neighbors each, as `(smaller, larger)`
+/// pairs: for a small `d` in a table of each node's neighbors, which is faster than a hash set
+enum BoundedEdges {
+    Table {
+        d: usize,
+        neighbors: Vec<usize>,
+        degree: Vec<usize>,
+    },
+    Hashed(FxHashSet<(usize, usize)>),
+}
+
+impl BoundedEdges {
+    fn new(n: usize, d: usize) -> Self {
+        if d <= 32 {
+            BoundedEdges::Table {
+                d,
+                neighbors: vec![0; n * d],
+                degree: vec![0; n],
+            }
+        } else {
+            BoundedEdges::Hashed(FxHashSet::default())
+        }
+    }
+
+    fn contains(&self, (a, b): (usize, usize)) -> bool {
+        match self {
+            BoundedEdges::Table {
+                d,
+                neighbors,
+                degree,
+            } => neighbors[a * d..a * d + degree[a]].contains(&b),
+            BoundedEdges::Hashed(edges) => edges.contains(&(a, b)),
+        }
+    }
+
+    /// Add the edge if it's new (each end must have fewer than `d` neighbors), returning
+    /// whether it was
+    fn insert(&mut self, (a, b): (usize, usize)) -> bool {
+        if self.contains((a, b)) {
+            return false;
+        }
+        match self {
+            BoundedEdges::Table {
+                d,
+                neighbors,
+                degree,
+            } => {
+                for (u, v) in [(a, b), (b, a)] {
+                    neighbors[u * *d + degree[u]] = v;
+                    degree[u] += 1;
+                }
+            }
+            BoundedEdges::Hashed(edges) => {
+                edges.insert((a, b));
+            }
+        }
+        true
+    }
+
+    fn into_sorted(self) -> EdgeList {
+        match self {
+            BoundedEdges::Table {
+                d,
+                neighbors,
+                degree,
+            } => {
+                let mut edges = EdgeList::with_capacity(degree.iter().sum::<usize>() / 2);
+                for (a, &k) in degree.iter().enumerate() {
+                    let start = edges.len();
+                    let row = &neighbors[a * d..a * d + k];
+                    edges.extend(row.iter().filter(|&&b| b > a).map(|&b| (a, b)));
+                    edges[start..].sort_unstable();
+                }
+                edges
+            }
+            BoundedEdges::Hashed(edges) => {
+                let mut edges: EdgeList = edges.into_iter().collect();
+                edges.sort_unstable();
+                edges
+            }
+        }
+    }
+}
+
+fn try_regular(rng: &mut ChaCha8Rng, n: usize, d: usize) -> Option<BoundedEdges> {
+    let mut edges = BoundedEdges::new(n, d);
     let mut stubs: Vec<usize> = (0..n).flat_map(|v| std::iter::repeat_n(v, d)).collect();
     while !stubs.is_empty() {
         stubs.shuffle(rng);
@@ -284,7 +366,7 @@ fn try_regular(rng: &mut ChaCha8Rng, n: usize, d: usize) -> Option<FxHashSet<(us
             || nodes
                 .iter()
                 .enumerate()
-                .any(|(i, &a)| nodes[..i].iter().any(|&b| !edges.contains(&key(a, b))));
+                .any(|(i, &a)| nodes[..i].iter().any(|&b| !edges.contains(key(a, b))));
         if !suitable {
             return None;
         }
@@ -725,17 +807,17 @@ fn prufer_tree(n: usize, seq: &[usize]) -> EdgeList {
 /// Uniformly random labeled tree on `n` nodes, from a uniformly random Prüfer sequence.
 #[pyfunction]
 #[pyo3(signature = (n, seed=None))]
-pub fn random_labeled_tree_edges(n: usize, seed: Option<Seed>) -> PyResult<EdgeList> {
+pub fn random_labeled_tree_edges(n: usize, seed: Option<Seed>) -> PyResult<IndexPairs> {
     let seed = seed.map(u64::from);
     if n == 0 {
         return value_error("a tree needs at least 1 node, got n=0");
     }
     if n == 1 {
-        return Ok(Vec::new());
+        return Ok(IndexPairs(Vec::new()));
     }
     let mut rng = make_rng(seed);
     let seq: Vec<usize> = (0..n - 2).map(|_| rng.gen_range(0..n)).collect();
-    Ok(prufer_tree(n, &seq))
+    Ok(IndexPairs(prufer_tree(n, &seq)))
 }
 
 /// Tree with a power-law degree sequence.
@@ -806,7 +888,7 @@ fn degree_sequence_tree(seq: &[usize]) -> EdgeList {
 /// nodes of next-largest remaining degree, following NetworkX's
 /// `havel_hakimi_graph()`. Node `i` gets degree `degree_sequence[i]`.
 #[pyfunction]
-pub fn havel_hakimi_edges(degree_sequence: Vec<i64>) -> PyResult<EdgeList> {
+pub fn havel_hakimi_edges(degree_sequence: Vec<i64>) -> PyResult<IndexPairs> {
     let seq = degree_list("degree_sequence", &degree_sequence)?;
     if !is_graphical(&seq) {
         return value_error("degree_sequence is not graphical: no simple graph has these degrees");
@@ -852,7 +934,7 @@ pub fn havel_hakimi_edges(degree_sequence: Vec<i64>) -> PyResult<EdgeList> {
         }
     }
     edges.sort_unstable();
-    Ok(edges)
+    Ok(IndexPairs(edges))
 }
 
 /// Directed configuration model: random pairing of out-stubs with in-stubs.
@@ -1381,7 +1463,7 @@ fn neighbor_switch(
 /// kernel (probability proportional to degree). Edges point from the new node.
 #[pyfunction]
 #[pyo3(signature = (n, kernel=None, seed=None))]
-pub fn gn_edges(n: usize, kernel: Option<Vec<f64>>, seed: Option<Seed>) -> PyResult<EdgeList> {
+pub fn gn_edges(n: usize, kernel: Option<Vec<f64>>, seed: Option<Seed>) -> PyResult<IndexPairs> {
     let seed = seed.map(u64::from);
     if let Some(table) = &kernel {
         if let Some(bad) = table.iter().find(|w| !(w.is_finite() && **w >= 0.0)) {
@@ -1396,7 +1478,7 @@ pub fn gn_edges(n: usize, kernel: Option<Vec<f64>>, seed: Option<Seed>) -> PyRes
         None => d as f64,
     };
     if n <= 1 {
-        return Ok(Vec::new());
+        return Ok(IndexPairs(Vec::new()));
     }
     let mut rng = make_rng(seed);
     let mut degree = vec![0usize; n];
@@ -1418,7 +1500,7 @@ pub fn gn_edges(n: usize, kernel: Option<Vec<f64>>, seed: Option<Seed>) -> PyRes
         degree[target] += 1;
         tree.set(target, weight(degree[target]));
     }
-    Ok(edges)
+    Ok(IndexPairs(edges))
 }
 
 /// Growing network with redirection (Krapivsky and Redner 2001): each new node picks
@@ -1426,7 +1508,7 @@ pub fn gn_edges(n: usize, kernel: Option<Vec<f64>>, seed: Option<Seed>) -> PyRes
 /// target instead.
 #[pyfunction]
 #[pyo3(signature = (n, p, seed=None))]
-pub fn gnr_edges(n: usize, p: f64, seed: Option<Seed>) -> PyResult<EdgeList> {
+pub fn gnr_edges(n: usize, p: f64, seed: Option<Seed>) -> PyResult<IndexPairs> {
     let seed = seed.map(u64::from);
     check_probability("p", p)?;
     let mut rng = make_rng(seed);
@@ -1440,14 +1522,14 @@ pub fn gnr_edges(n: usize, p: f64, seed: Option<Seed>) -> PyResult<EdgeList> {
         successor[source] = target;
         edges.push((source, target));
     }
-    Ok(edges)
+    Ok(IndexPairs(edges))
 }
 
 /// Growing network with copying (Krapivsky and Redner 2005): each new node links to a
 /// uniformly random existing node and to every node that one links to.
 #[pyfunction]
 #[pyo3(signature = (n, seed=None))]
-pub fn gnc_edges(n: usize, seed: Option<Seed>) -> PyResult<EdgeList> {
+pub fn gnc_edges(n: usize, seed: Option<Seed>) -> PyResult<IndexPairs> {
     let seed = seed.map(u64::from);
     let mut rng = make_rng(seed);
     let mut successors: Vec<Vec<usize>> = vec![Vec::new(); n];
@@ -1459,7 +1541,7 @@ pub fn gnc_edges(n: usize, seed: Option<Seed>) -> PyResult<EdgeList> {
         edges.extend(out.iter().map(|&t| (source, t)));
         successors[source] = out;
     }
-    Ok(edges)
+    Ok(IndexPairs(edges))
 }
 
 /// Scale-free directed multigraph (Bollobás, Borgs, Chayes and Riordan 2003).
