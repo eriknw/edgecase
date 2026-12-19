@@ -1,29 +1,8 @@
+use crate::algorithms::csr::{levels_from_all, Csr};
 use crate::graph::Graph;
 use pyo3::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::VecDeque;
-
-/// Compute shortest path distances using BFS (for unweighted graphs)
-fn bfs_distances(graph: &Graph, start: u64) -> Result<FxHashMap<u64, u64>, PyErr> {
-    let mut distances = FxHashMap::default();
-    let mut queue = VecDeque::new();
-
-    queue.push_back(start);
-    distances.insert(start, 0);
-
-    while let Some(current) = queue.pop_front() {
-        let current_dist = distances[&current];
-
-        for neighbor in graph.neighbors(current)? {
-            if let std::collections::hash_map::Entry::Vacant(e) = distances.entry(neighbor) {
-                e.insert(current_dist + 1);
-                queue.push_back(neighbor);
-            }
-        }
-    }
-
-    Ok(distances)
-}
 
 /// Compute global efficiency of a graph.
 ///
@@ -48,18 +27,24 @@ pub fn global_efficiency(graph: &Graph) -> PyResult<f64> {
         return Ok(0.0);
     }
 
-    let mut total_efficiency = 0.0;
-
-    // Compute shortest paths from each node; unreachable pairs contribute 0
-    for &u in &nodes {
-        let distances = bfs_distances(graph, u)?;
-
-        for (&v, &dist) in &distances {
-            if u != v && dist > 0 {
-                total_efficiency += 1.0 / (dist as f64);
-            }
+    // How many ordered pairs are at each distance, from a breadth-first search from every
+    // node; pairs that aren't joined contribute 0
+    let csr = Csr::successors(graph);
+    let mut pairs_at: Vec<u64> = Vec::new();
+    for levels in levels_from_all(&csr, |levels| levels.to_vec()) {
+        if pairs_at.len() < levels.len() {
+            pairs_at.resize(levels.len(), 0);
+        }
+        for (d, count) in levels.into_iter().enumerate() {
+            pairs_at[d] += count as u64;
         }
     }
+    let total_efficiency: f64 = pairs_at
+        .iter()
+        .enumerate()
+        .skip(1)
+        .map(|(d, &count)| count as f64 / d as f64)
+        .sum();
 
     // Average over all ordered pairs of distinct nodes, not just the reachable ones
     Ok(total_efficiency / ((n * (n - 1)) as f64))
