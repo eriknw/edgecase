@@ -5,37 +5,126 @@ use pyo3::types::{IntoPyDict, PyDict};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
 
-fn adjacency_set(graph: &Graph) -> FxHashMap<u64, FxHashSet<u64>> {
-    let directed = graph.is_directed();
-    let mut adj: FxHashMap<u64, FxHashSet<u64>> = FxHashMap::default();
-    for &nid in graph.get_node_ids().iter() {
-        adj.insert(nid, FxHashSet::default());
-    }
-    for &(_, s, t) in graph.edges().iter() {
-        adj.entry(s).or_default().insert(t);
-        if !directed {
-            adj.entry(t).or_default().insert(s);
-        }
-    }
-    adj
+/// Node indices in ID order, with each node's neighbors either way (`nbrs`, for connectivity)
+/// and its out-neighbors (`out`, for the arcs that classify a subgraph), sorted, without
+/// self-loops or repeats.
+struct MotifAdjacency {
+    nbrs: Vec<Vec<u32>>,
+    out: Vec<Vec<u32>>,
 }
 
-fn canonical_key(nodes: &[u64], adj: &FxHashMap<u64, FxHashSet<u64>>, directed: bool) -> u64 {
-    let k = nodes.len();
-    // Build local adjacency matrix (k x k bitmask)
+impl MotifAdjacency {
+    fn new(graph: &Graph) -> Self {
+        let directed = graph.is_directed();
+        let mut ids = graph.get_node_ids();
+        ids.sort_unstable();
+        let index: FxHashMap<u64, u32> = ids
+            .iter()
+            .enumerate()
+            .map(|(i, &id)| (id, i as u32))
+            .collect();
+        let mut nbrs = vec![Vec::new(); ids.len()];
+        let mut out = vec![Vec::new(); ids.len()];
+        for &(_, s, t) in graph.edges().iter() {
+            let (s, t) = (index[&s], index[&t]);
+            if s == t {
+                continue;
+            }
+            out[s as usize].push(t);
+            nbrs[s as usize].push(t);
+            nbrs[t as usize].push(s);
+            if !directed {
+                out[t as usize].push(s);
+            }
+        }
+        for list in nbrs.iter_mut().chain(out.iter_mut()) {
+            list.sort_unstable();
+            list.dedup();
+        }
+        MotifAdjacency { nbrs, out }
+    }
+
+    fn adjacent(&self, a: u32, b: u32) -> bool {
+        self.nbrs[a as usize].binary_search(&b).is_ok()
+    }
+
+    /// The arcs among `sub` as a bitmask, bit by bit over the ordered pairs `(i, j)`, `i != j`,
+    /// in the order `canonical_key()` reads them.
+    fn arc_mask(&self, sub: &[u32]) -> usize {
+        let mut mask = 0;
+        let mut bit = 0;
+        for &a in sub {
+            for &b in sub {
+                if a != b {
+                    if self.out[a as usize].binary_search(&b).is_ok() {
+                        mask |= 1 << bit;
+                    }
+                    bit += 1;
+                }
+            }
+        }
+        mask
+    }
+}
+
+/// Visit every connected induced subgraph of `k` nodes once, by ESU (Wernicke, "Efficient
+/// detection of network motifs", 2006): a subgraph grows from its lowest node `v` only by
+/// nodes above `v` that neighbor the newest node and no earlier one.
+fn for_each_connected_subgraph(adj: &MotifAdjacency, k: usize, visit: &mut impl FnMut(&[u32])) {
+    fn extend(
+        adj: &MotifAdjacency,
+        k: usize,
+        v: u32,
+        sub: &mut Vec<u32>,
+        mut ext: Vec<u32>,
+        visit: &mut impl FnMut(&[u32]),
+    ) {
+        while let Some(w) = ext.pop() {
+            sub.push(w);
+            if sub.len() == k {
+                visit(sub);
+            } else {
+                let mut next = ext.clone();
+                for &u in &adj.nbrs[w as usize] {
+                    if u > v
+                        && !sub.contains(&u)
+                        && !sub[..sub.len() - 1].iter().any(|&s| adj.adjacent(s, u))
+                    {
+                        next.push(u);
+                    }
+                }
+                extend(adj, k, v, sub, next, visit);
+            }
+            sub.pop();
+        }
+    }
+    for v in 0..adj.nbrs.len() as u32 {
+        let ext: Vec<u32> = adj.nbrs[v as usize]
+            .iter()
+            .copied()
+            .filter(|&u| u > v)
+            .collect();
+        let mut sub = vec![v];
+        extend(adj, k, v, &mut sub, ext, visit);
+    }
+}
+
+/// The canonical code of the `k`-node subgraph whose arcs are `mask` (see `arc_mask()`).
+fn canonical_key(mask: usize, k: usize, perms: &[Vec<usize>], directed: bool) -> u64 {
     let mut mat = vec![vec![false; k]; k];
-    for i in 0..k {
-        for j in 0..k {
-            if i != j && adj.get(&nodes[i]).is_some_and(|s| s.contains(&nodes[j])) {
-                mat[i][j] = true;
+    let mut bit = 0;
+    for (i, row) in mat.iter_mut().enumerate() {
+        for (j, cell) in row.iter_mut().enumerate() {
+            if i != j {
+                *cell = (mask >> bit) & 1 == 1;
+                bit += 1;
             }
         }
     }
 
     // Try all permutations and pick the smallest bitmask as the canonical form
-    let perms = permutations(k);
     let mut min_key = u64::MAX;
-    for perm in &perms {
+    for perm in perms {
         let mut key: u64 = 0;
         let mut bit = 0;
         for i in 0..k {
@@ -94,96 +183,6 @@ fn generate_perms(items: &mut Vec<usize>, k: usize, result: &mut Vec<Vec<usize>>
     }
 }
 
-fn is_connected_subgraph(
-    nodes: &[u64],
-    adj: &FxHashMap<u64, FxHashSet<u64>>,
-    directed: bool,
-) -> bool {
-    if nodes.len() <= 1 {
-        return true;
-    }
-    let node_set: FxHashSet<u64> = nodes.iter().copied().collect();
-    let mut visited = FxHashSet::default();
-    let mut stack = vec![nodes[0]];
-    visited.insert(nodes[0]);
-
-    while let Some(v) = stack.pop() {
-        if let Some(nbrs) = adj.get(&v) {
-            for &w in nbrs {
-                if node_set.contains(&w) && visited.insert(w) {
-                    stack.push(w);
-                }
-            }
-        }
-        if directed {
-            // For connectivity check on directed graphs, also follow reverse edges
-            for &u in nodes {
-                if adj.get(&u).is_some_and(|s| s.contains(&v))
-                    && node_set.contains(&u)
-                    && visited.insert(u)
-                {
-                    stack.push(u);
-                }
-            }
-        }
-    }
-    visited.len() == nodes.len()
-}
-
-fn enumerate_connected_subgraphs(
-    size: usize,
-    node_ids: &[u64],
-    adj: &FxHashMap<u64, FxHashSet<u64>>,
-    directed: bool,
-) -> Vec<Vec<u64>> {
-    let mut result = Vec::new();
-    let n = node_ids.len();
-    if size > n {
-        return result;
-    }
-
-    // Enumerate all size-k combinations in sorted index order
-    // and filter for connectivity.
-    let mut combo = vec![0usize; size];
-    enumerate_combos(node_ids, adj, directed, size, 0, 0, &mut combo, &mut result);
-    result
-}
-
-#[allow(clippy::too_many_arguments)] // recursive helper threading its search state
-fn enumerate_combos(
-    node_ids: &[u64],
-    adj: &FxHashMap<u64, FxHashSet<u64>>,
-    directed: bool,
-    size: usize,
-    depth: usize,
-    start: usize,
-    combo: &mut Vec<usize>,
-    result: &mut Vec<Vec<u64>>,
-) {
-    if depth == size {
-        let nodes: Vec<u64> = combo.iter().map(|&i| node_ids[i]).collect();
-        if is_connected_subgraph(&nodes, adj, directed) {
-            result.push(nodes);
-        }
-        return;
-    }
-    let remaining = size - depth;
-    let n = node_ids.len();
-    for i in start..=(n - remaining) {
-        combo[depth] = i;
-        enumerate_combos(
-            node_ids,
-            adj,
-            directed,
-            size,
-            depth + 1,
-            i + 1,
-            combo,
-            result,
-        );
-    }
-}
-
 fn motif_class_name(key: u64, size: usize, directed: bool) -> String {
     if !directed && size == 3 {
         // Undirected 3-node motifs: triangle (3 edges) or path/wedge (2 edges)
@@ -231,18 +230,19 @@ pub fn motif_census(graph: &Graph, size: usize) -> PyResult<BTreeMap<String, u64
     }
 
     let directed = graph.is_directed();
-    let adj = adjacency_set(graph);
+    let adj = MotifAdjacency::new(graph);
 
-    let mut sorted_ids = node_ids.clone();
-    sorted_ids.sort_unstable();
+    // Tally the subgraphs by their arcs as found, and classify each arc pattern once
+    let mut by_mask = vec![0u64; 1 << (size * (size - 1))];
+    for_each_connected_subgraph(&adj, size, &mut |sub| by_mask[adj.arc_mask(sub)] += 1);
 
-    let subgraphs = enumerate_connected_subgraphs(size, &sorted_ids, &adj, directed);
-
+    let perms = permutations(size);
     let mut counts: FxHashMap<u64, u64> = FxHashMap::default();
-    for sg in &subgraphs {
-        if is_connected_subgraph(sg, &adj, directed) {
-            let key = canonical_key(sg, &adj, directed);
-            *counts.entry(key).or_insert(0) += 1;
+    for (mask, &count) in by_mask.iter().enumerate() {
+        if count > 0 {
+            *counts
+                .entry(canonical_key(mask, size, &perms, directed))
+                .or_insert(0) += count;
         }
     }
 
