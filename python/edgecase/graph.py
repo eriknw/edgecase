@@ -95625,9 +95625,10 @@ class Graph:
         it; elimination stops once the remaining nodes form a clique, which becomes the first
         bag. Undoing the eliminations in reverse, each node and its recorded neighbors form a
         new bag, attached to an existing bag that contains those neighbors. Min-degree uses a
-        heap, while min-fill-in recomputes fill-in counts for every node at each step, so it
-        is slower, roughly $O(V^2 \Delta^2)$ for maximum degree $\Delta$. Ties are broken by
-        node ID; the widths match NetworkX's.
+        heap. Min-fill-in keeps every node's fill-in count current: each step recounts it for
+        the eliminated node's neighbors and lowers it for nodes joined to both ends of an added
+        edge, so it is slower, roughly $O(V \Delta^3)$ for the largest degree $\Delta$ reached
+        during elimination. Ties are broken by node ID; the widths match NetworkX's.
 
         See Also
         --------
