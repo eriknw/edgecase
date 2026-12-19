@@ -9,7 +9,6 @@ use rand::seq::SliceRandom;
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::collections::VecDeque;
 
 /// (blocks, cohesion of each block, parent index of each block) from cohesive blocking.
 type CohesiveBlocks = (Vec<Vec<u64>>, Vec<usize>, Vec<Option<usize>>);
@@ -664,6 +663,37 @@ impl Graph {
             .map(|&position| &self.edges[position])
     }
 
+    /// `edge_by_id()` of each ID, in order. Without a built index, one scan finds them all
+    /// (building the index would cost more)
+    pub(crate) fn edges_by_ids(&self, edge_ids: &[u64]) -> Vec<Option<&Edge>> {
+        if self.edge_index.get().is_some() {
+            return edge_ids.iter().map(|&id| self.edge_by_id(id)).collect();
+        }
+        let largest = self.edges.iter().map(|edge| edge.id).max().unwrap_or(0);
+        if largest <= 2 * self.edges.len() as u64 + 64 {
+            // IDs are dense enough to index a table of positions directly
+            let mut position = vec![u32::MAX; largest as usize + 1];
+            for (k, edge) in self.edges.iter().enumerate() {
+                position[edge.id as usize] = k as u32;
+            }
+            return edge_ids
+                .iter()
+                .map(|&id| match position.get(id as usize) {
+                    Some(&k) if k != u32::MAX => Some(&self.edges[k as usize]),
+                    _ => None,
+                })
+                .collect();
+        }
+        let wanted: FxHashSet<u64> = edge_ids.iter().copied().collect();
+        let found: FxHashMap<u64, &Edge> = self
+            .edges
+            .iter()
+            .filter(|edge| wanted.contains(&edge.id))
+            .map(|edge| (edge.id, edge))
+            .collect();
+        edge_ids.iter().map(|id| found.get(id).copied()).collect()
+    }
+
     /// One more than the largest node or edge ID that may be in use (the next ID to give out)
     pub(crate) fn id_bound(&self, nodes: bool) -> u64 {
         if nodes {
@@ -896,6 +926,87 @@ impl Graph {
             self.push_edge(Edge::new(edge_id, source, target, None, attributes));
         }
     }
+
+    /// The nodes of `groups` (node IDs or labels) in the order listed, with the nonempty
+    /// groups numbered 0, 1, ...; or `None` if a node doesn't resolve (see
+    /// `resolve_node_ids()`) or is listed twice. With `labelled`, each node given by a label
+    /// keeps it, for `listed_by_label()`.
+    pub(crate) fn list_groups<'py>(
+        &self,
+        groups: &[Bound<'py, PyAny>],
+        labelled: bool,
+    ) -> PyResult<Option<ListedGroups<'py>>> {
+        let slots = NodeSlots::new(self);
+        let mut at = vec![usize::MAX; slots.len];
+        let mut nodes: Vec<(u64, usize, Option<Bound<'py, PyAny>>)> = Vec::new();
+        let mut code = 0usize;
+        for group in groups {
+            let mut empty = true;
+            for node in group.try_iter()? {
+                let node = node?;
+                let Some(id) = self.resolve_node(&node) else {
+                    return Ok(None);
+                };
+                let slot = slots.slot(id);
+                if at[slot] != usize::MAX {
+                    return Ok(None);
+                }
+                at[slot] = nodes.len();
+                empty = false;
+                // A string resolves only as a label, so it is this node's label
+                let label = (labelled
+                    && node
+                        .downcast_exact::<PyString>()
+                        .is_ok_and(|s| s.to_str().is_ok_and(|text| !text.is_empty())))
+                .then_some(node);
+                nodes.push((id, code, label));
+            }
+            if !empty {
+                code += 1;
+            }
+        }
+        Ok(Some(ListedGroups {
+            slots,
+            at,
+            nodes,
+            groups: code,
+        }))
+    }
+
+    /// The partition `list_groups()` found as `by_label_or_id()` gives it, its keys the given
+    /// label strings where there are some
+    pub(crate) fn listed_by_label<'py>(
+        &self,
+        py: Python<'py>,
+        listed: &ListedGroups<'py>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        // Slots run in node ID order
+        let by_label = PyDict::new(py);
+        for &at in &listed.at {
+            let Some((id, code, label)) = listed.nodes.get(at) else {
+                continue;
+            };
+            match label {
+                Some(label) => by_label.set_item(label, code)?,
+                None => match self.nodes.get(id).and_then(|node| node.label.as_deref()) {
+                    Some(label) if !label.is_empty() => by_label.set_item(label, code)?,
+                    _ => by_label.set_item(id.to_string(), code)?,
+                },
+            }
+        }
+        Ok(by_label)
+    }
+}
+
+/// A partition as `Graph::list_groups()` reads it
+pub(crate) struct ListedGroups<'py> {
+    pub slots: NodeSlots,
+    /// For each slot, the node's position in `nodes` (`usize::MAX` if not listed)
+    pub at: Vec<usize>,
+    /// Each node as listed: its ID, its group, and its label if given as one
+    pub nodes: Vec<(u64, usize, Option<Bound<'py, PyAny>>)>,
+    /// The number of nonempty groups
+    pub groups: usize,
 }
 
 /// Slots for per-node tables, so a pass over the edges can count into a `Vec` instead of a hash
@@ -1092,41 +1203,56 @@ impl Graph {
                 "labels and attributes must have one entry per node",
             ));
         }
-        let given = labels.is_some();
         let start = self.next_node_id;
         let labels = labels.or_else(|| {
             numbered.then(|| (start..start + n as u64).map(|id| id.to_string()).collect())
         });
         if let Some(labels) = &labels {
-            let taken: Vec<String> = labels
-                .iter()
-                .filter(|label| self.node_labels.contains_key(label.as_str()))
-                .cloned()
-                .collect();
-            if !taken.is_empty() {
+            // Map the labels to their IDs-to-be, stopping at one the graph has or one repeated
+            // in `labels` (labels made from distinct IDs can't repeat)
+            self.node_labels.reserve(n);
+            let mut id = start;
+            let clash = labels.iter().position(|label| {
+                if let Some(earlier) = self.node_labels.insert(label.clone(), id) {
+                    if earlier < start {
+                        // The graph's own node: give the label back
+                        self.node_labels.insert(label.clone(), earlier);
+                    }
+                    return true;
+                }
+                id += 1;
+                false
+            });
+            if let Some(k) = clash {
+                // Labels before the clash were all new (a repeat is among them)
+                for label in &labels[..k] {
+                    self.node_labels.remove(label.as_str());
+                }
+                let taken: Vec<String> = labels
+                    .iter()
+                    .filter(|label| self.node_labels.contains_key(label.as_str()))
+                    .cloned()
+                    .collect();
                 return Ok(Some(taken));
-            }
-            // Labels made from distinct IDs can't repeat
-            let mut seen: FxHashSet<&str> = FxHashSet::default();
-            if given && !labels.iter().all(|label| seen.insert(label)) {
-                return Ok(Some(Vec::new()));
             }
         }
 
         self.nodes.reserve(n);
-        self.node_labels
-            .reserve(if labels.is_some() { n } else { 0 });
         self.adjacency_list.reserve(n);
         self.node_creation_order.reserve(n);
         let mut labels = labels.map(|l| l.into_iter());
         let mut attributes = attributes.map(|a| a.into_iter());
-        for _ in 0..n {
-            self.insert_node(Node {
-                id: 0,
+        for id in start..start + n as u64 {
+            let node = Node {
+                id,
                 label: labels.as_mut().and_then(|l| l.next()),
                 attributes: attributes.as_mut().and_then(|a| a.next().flatten()),
-            });
+            };
+            self.node_creation_order.push(id);
+            self.nodes.insert(id, node);
+            self.adjacency_list.entry(id).or_default();
         }
+        self.next_node_id = start + n as u64;
         Ok(None)
     }
 
@@ -1570,61 +1696,19 @@ impl Graph {
         groups: Vec<Bound<'py, PyAny>>,
         labelled: bool,
     ) -> PyResult<Option<(Bound<'py, PyDict>, Option<Bound<'py, PyDict>>)>> {
-        let slots = NodeSlots::new(self);
-        // For each slot, its position in `listed` (`usize::MAX` if not listed yet)
-        let mut seen = vec![usize::MAX; slots.len];
-        // Each node as listed: its ID, its group, and its label if given as a label
-        let mut listed: Vec<(u64, usize, Option<Bound<'py, PyAny>>)> = Vec::new();
+        let Some(listed) = self.list_groups(&groups, labelled)? else {
+            return Ok(None);
+        };
         let membership = PyDict::new(py);
-        let mut code = 0usize;
-        for group in &groups {
-            let mut empty = true;
-            for node in group.try_iter()? {
-                let node = node?;
-                let Some(id) = self.resolve_node(&node) else {
-                    return Ok(None);
-                };
-                let slot = slots.slot(id);
-                if seen[slot] != usize::MAX {
-                    return Ok(None);
-                }
-                membership.set_item(id, code)?;
-                empty = false;
-                if labelled {
-                    seen[slot] = listed.len();
-                    // A string resolves only as a label, so it is this node's label
-                    let label = node
-                        .downcast_exact::<pyo3::types::PyString>()
-                        .is_ok_and(|s| s.to_str().is_ok_and(|text| !text.is_empty()))
-                        .then_some(node);
-                    listed.push((id, code, label));
-                } else {
-                    seen[slot] = 0;
-                }
-            }
-            if !empty {
-                code += 1;
-            }
+        for &(id, code, _) in &listed.nodes {
+            membership.set_item(id, code)?;
         }
-        if !labelled {
-            return Ok(Some((membership, None)));
-        }
-        // Slots run in node ID order
-        let by_label = PyDict::new(py);
-        for &at in &seen {
-            if at == usize::MAX {
-                continue;
-            }
-            let (id, code, label) = &listed[at];
-            match label {
-                Some(label) => by_label.set_item(label, code)?,
-                None => match self.nodes.get(id).and_then(|node| node.label.as_deref()) {
-                    Some(label) if !label.is_empty() => by_label.set_item(label, code)?,
-                    _ => by_label.set_item(id.to_string(), code)?,
-                },
-            }
-        }
-        Ok(Some((membership, Some(by_label))))
+        let by_label = if labelled {
+            Some(self.listed_by_label(py, &listed)?)
+        } else {
+            None
+        };
+        Ok(Some((membership, by_label)))
     }
 
     /// `membership` (`{node ID: value}`) keyed by `labels_or_ids()` instead, in node ID order,
@@ -1677,27 +1761,10 @@ impl Graph {
             let source = self.nodes.get(&edge.source)?.label_or_id();
             Some((source, self.nodes.get(&edge.target)?.label_or_id()))
         };
-        if self.edge_index.get().is_some() {
-            return edge_ids
-                .iter()
-                .map(|id| ends(self.edge_by_id(*id)?))
-                .collect();
-        }
-        // Without the index, one scan finds them all (building it would cost more)
-        let mut slots: FxHashMap<u64, Vec<usize>> = FxHashMap::default();
-        for (i, &id) in edge_ids.iter().enumerate() {
-            slots.entry(id).or_default().push(i);
-        }
-        let mut out: Vec<Option<(String, String)>> = vec![None; edge_ids.len()];
-        for edge in &self.edges {
-            if let Some(positions) = slots.get(&edge.id) {
-                let pair = ends(edge)?;
-                for &i in positions {
-                    out[i] = Some(pair.clone());
-                }
-            }
-        }
-        out.into_iter().collect()
+        self.edges_by_ids(&edge_ids)
+            .into_iter()
+            .map(|edge| ends(edge?))
+            .collect()
     }
 
     /// The ID the next auto-assigned node will get (IDs of deleted nodes are never reused)
@@ -1895,6 +1962,7 @@ impl Graph {
         };
         let mut table: Vec<usize> = vec![usize::MAX; span];
         let mut map: FxHashMap<u64, usize> = FxHashMap::default();
+        let mut text = String::new();
         let mut position = |id: u64, labels: &mut Vec<Bound<'py, PyString>>| -> usize {
             let slot = match id.checked_sub(next_node) {
                 Some(offset) if (offset as usize) < span => &mut table[offset as usize],
@@ -1906,7 +1974,12 @@ impl Graph {
             *slot = labels.len();
             labels.push(match self.nodes.get(&id).and_then(|n| n.label.as_deref()) {
                 Some(label) if !label.is_empty() => PyString::new(py, label),
-                _ => PyString::new(py, &id.to_string()),
+                _ => {
+                    use std::fmt::Write;
+                    text.clear();
+                    let _ = write!(text, "{id}");
+                    PyString::new(py, &text)
+                }
             });
             *slot
         };
@@ -2057,22 +2130,6 @@ impl Graph {
     /// Uses depth-first search to detect cycles in the graph.
     pub fn has_cycles(&self) -> bool {
         crate::algorithms::cycles::has_cycle(self)
-    }
-
-    /// Find all elementary cycles in the graph using Johnson's algorithm
-    ///
-    /// Returns all elementary (simple) cycles as vectors of node IDs.
-    ///
-    /// # Arguments
-    /// * `min_length` - Minimum cycle length to report (default 2.0)
-    ///
-    /// # Returns
-    /// Vector of cycles, where each cycle is a vector of node IDs
-    ///
-    /// # Errors
-    /// Returns error if graph is undirected (cycle enumeration requires directed graphs)
-    pub fn get_cycles(&self, min_length: f64) -> PyResult<Vec<Vec<u64>>> {
-        crate::algorithms::cycles::find_cycles(self, Some(min_length))
     }
 
     /// Get neighbors of a node
@@ -3460,39 +3517,51 @@ impl Graph {
             return true;
         }
 
-        // BFS from first node
-        let start_node = match self.nodes.keys().next() {
-            Some(&node) => node,
-            None => return true,
-        };
-
-        let mut visited: FxHashSet<u64> =
-            FxHashSet::with_capacity_and_hasher(n, Default::default());
-        let mut queue: Vec<u64> = Vec::with_capacity(n);
-        queue.push(start_node);
-        visited.insert(start_node);
-
-        while let Some(current) = queue.pop() {
-            if let Some(neighbors) = self.adjacency_list.get(&current) {
-                for &neighbor in neighbors {
-                    if !visited.contains(&neighbor) {
-                        visited.insert(neighbor);
-                        queue.push(neighbor);
-                    }
+        let slots = NodeSlots::new(self);
+        if self.directed {
+            // Weak connectivity: join the ends of every edge, direction ignored
+            let mut parent: Vec<usize> = (0..slots.len).collect();
+            let find = |parent: &mut [usize], mut x: usize| {
+                while parent[x] != x {
+                    parent[x] = parent[parent[x]];
+                    x = parent[x];
+                }
+                x
+            };
+            let mut parts = n;
+            for edge in &self.edges {
+                let a = find(&mut parent, slots.slot(edge.source));
+                let b = find(&mut parent, slots.slot(edge.target));
+                if a != b {
+                    parent[a] = b;
+                    parts -= 1;
                 }
             }
+            return parts == 1;
+        }
 
-            // For directed graphs, also check reverse edges (weak connectivity)
-            if self.directed {
-                for &(_, source) in self.in_pairs(current) {
-                    if visited.insert(source) {
-                        queue.push(source);
+        // DFS from any node
+        let Some(&start_node) = self.nodes.keys().next() else {
+            return true;
+        };
+        let mut visited = vec![false; slots.len];
+        let mut reached = 1;
+        let mut stack: Vec<u64> = Vec::with_capacity(n);
+        stack.push(start_node);
+        visited[slots.slot(start_node)] = true;
+        while let Some(current) = stack.pop() {
+            if let Some(neighbors) = self.adjacency_list.get(&current) {
+                for &neighbor in neighbors {
+                    let seen = &mut visited[slots.slot(neighbor)];
+                    if !*seen {
+                        *seen = true;
+                        reached += 1;
+                        stack.push(neighbor);
                     }
                 }
             }
         }
-
-        visited.len() == self.num_nodes()
+        reached == n
     }
 
     /// Check if directed graph is a DAG (Directed Acyclic Graph)
@@ -3931,54 +4000,51 @@ impl Graph {
             return None;
         }
 
-        // Fast path 1: Check for self-loops (girth = 1)
-        // This is O(E) but typically very fast due to early termination
-        for edge in &self.edges {
-            if !self.deleted_edge_ids.contains(&edge.id) && edge.source == edge.target {
-                return Some(1);
-            }
+        // Fast path 1: a self-loop is a cycle of length 1
+        if self.edges.iter().any(|edge| edge.source == edge.target) {
+            return Some(1);
         }
 
-        // Fast path 2: Check for multi-edges (girth = 2)
-        // In undirected graphs, parallel edges create a 2-cycle
+        // Fast path 2: in an undirected graph, parallel edges form a 2-cycle (a neighbor
+        // listed twice)
+        let slots = NodeSlots::new(self);
         if !self.directed {
-            let mut seen_pairs: FxHashSet<(u64, u64)> = FxHashSet::default();
-            for edge in &self.edges {
-                if self.deleted_edge_ids.contains(&edge.id) {
-                    continue;
-                }
-                // Normalize pair (smaller, larger) for undirected comparison
-                let pair = if edge.source < edge.target {
-                    (edge.source, edge.target)
-                } else {
-                    (edge.target, edge.source)
-                };
-                if !seen_pairs.insert(pair) {
-                    return Some(2); // Found duplicate edge = 2-cycle
+            let mut listed_by = vec![u64::MAX; slots.len];
+            for (&node, neighbors) in &self.adjacency_list {
+                for &neighbor in neighbors {
+                    let by = &mut listed_by[slots.slot(neighbor)];
+                    if *by == node {
+                        return Some(2);
+                    }
+                    *by = node;
                 }
             }
         }
 
         let mut min_cycle: Option<usize> = None;
-        let mut distances: FxHashMap<u64, usize> =
-            FxHashMap::with_capacity_and_hasher(n, Default::default());
-        let mut parent: FxHashMap<u64, u64> =
-            FxHashMap::with_capacity_and_hasher(n, Default::default());
-        let mut queue = std::collections::VecDeque::with_capacity(n);
+        let mut distance = vec![usize::MAX; slots.len];
+        let mut parent = vec![u64::MAX; slots.len];
+        // The BFS queue, which keeps every node reached so their distances can be reset
+        let mut queue: Vec<u64> = Vec::with_capacity(n);
 
         // BFS from every node. Directed: a cycle through the start closes with an edge back
         // to it, of length dist(u) + 1. Undirected (simple by now): a non-tree edge u-w closes
         // a walk of length dist(u) + dist(w) + 1 containing a cycle, and from a node on a
         // shortest cycle this is exact.
         for &start_node in self.nodes.keys() {
-            distances.clear();
-            parent.clear();
+            for &node in &queue {
+                distance[slots.slot(node)] = usize::MAX;
+            }
             queue.clear();
-            distances.insert(start_node, 0);
-            queue.push_back(start_node);
+            distance[slots.slot(start_node)] = 0;
+            parent[slots.slot(start_node)] = u64::MAX;
+            queue.push(start_node);
 
-            while let Some(current) = queue.pop_front() {
-                let current_dist = distances[&current];
+            let mut head = 0;
+            while let Some(&current) = queue.get(head) {
+                head += 1;
+                let current_slot = slots.slot(current);
+                let current_dist = distance[current_slot];
                 // Cycles found from here are at least 2 * dist (undirected) or dist + 1
                 // (directed) long, so stop once they can't beat the best so far
                 if let Some(current_min) = min_cycle {
@@ -3995,12 +4061,13 @@ impl Graph {
                     continue;
                 };
                 for &neighbor in neighbors {
+                    let slot = slots.slot(neighbor);
                     let cycle_length = if self.directed {
                         (neighbor == start_node).then_some(current_dist + 1)
-                    } else if parent.get(&current) == Some(&neighbor) {
+                    } else if parent[current_slot] == neighbor {
                         None
                     } else {
-                        distances.get(&neighbor).map(|&d| current_dist + d + 1)
+                        (distance[slot] != usize::MAX).then(|| current_dist + distance[slot] + 1)
                     };
                     if let Some(len) = cycle_length {
                         min_cycle = Some(min_cycle.map_or(len, |prev| prev.min(len)));
@@ -4008,12 +4075,10 @@ impl Graph {
                         if len <= if self.directed { 2 } else { 3 } {
                             return min_cycle;
                         }
-                    } else if let std::collections::hash_map::Entry::Vacant(e) =
-                        distances.entry(neighbor)
-                    {
-                        e.insert(current_dist + 1);
-                        parent.insert(neighbor, current);
-                        queue.push_back(neighbor);
+                    } else if distance[slot] == usize::MAX {
+                        distance[slot] = current_dist + 1;
+                        parent[slot] = current;
+                        queue.push(neighbor);
                     }
                 }
             }
@@ -5120,7 +5185,12 @@ impl Graph {
             if !self.is_connected() {
                 return Ok(0);
             }
-            if crate::algorithms::bridges::has_bridges(self)? {
+            // A node with one edge (besides self-loops) is cut off by removing it
+            let pendant = self
+                .adjacency_list
+                .iter()
+                .any(|(&node, neighbors)| neighbors.iter().filter(|&&v| v != node).count() == 1);
+            if pendant || crate::algorithms::bridges::has_bridges(self)? {
                 return Ok(1);
             }
         }
@@ -5424,58 +5494,42 @@ impl Graph {
         }
 
         let n = self.nodes.len();
-        let mut node_ids = Vec::with_capacity(n);
-        node_ids.extend(self.nodes.keys().copied());
-
-        // Calculate in-degree for each node - preallocate with capacity n
-        let mut in_degree = FxHashMap::with_capacity_and_hasher(n, Default::default());
-        for &id in &node_ids {
-            in_degree.insert(id, 0);
-        }
-
-        // Count incoming edges for each node
-        for edge in &self.edges {
-            if !self.deleted_edge_ids.contains(&edge.id) {
-                *in_degree.entry(edge.target).or_insert(0) += 1;
+        let slots = NodeSlots::new(self);
+        let mut in_degree = vec![0usize; slots.len];
+        for neighbors in self.adjacency_list.values() {
+            for &target in neighbors {
+                in_degree[slots.slot(target)] += 1;
             }
         }
 
-        // Queue of nodes with in-degree 0 - preallocate with reasonable capacity
-        let mut queue = VecDeque::with_capacity(n);
-        for &id in &node_ids {
-            if in_degree[&id] == 0 {
-                queue.push_back(id);
-            }
-        }
-
-        let mut result = Vec::with_capacity(n);
-
-        // Process nodes in topological order
-        while let Some(node) = queue.pop_front() {
-            result.push(node);
-
-            // Get outgoing neighbors from this node
+        // Kahn's algorithm, `result` serving as the queue: the nodes with no incoming edge
+        // first, then each node once its last incoming edge is taken away
+        let mut result: Vec<u64> = Vec::with_capacity(n);
+        result.extend(
+            self.nodes
+                .keys()
+                .filter(|&&id| in_degree[slots.slot(id)] == 0),
+        );
+        let mut head = 0;
+        while let Some(&node) = result.get(head) {
+            head += 1;
             if let Some(neighbors) = self.adjacency_list.get(&node) {
                 for &target in neighbors {
-                    // Decrease in-degree
-                    if let Some(degree) = in_degree.get_mut(&target) {
-                        *degree -= 1;
-
-                        // If in-degree becomes 0, add to queue
-                        if *degree == 0 {
-                            queue.push_back(target);
-                        }
+                    let degree = &mut in_degree[slots.slot(target)];
+                    *degree -= 1;
+                    if *degree == 0 {
+                        result.push(target);
                     }
                 }
             }
         }
 
         // Check if all nodes were processed (cycle detection)
-        if result.len() != node_ids.len() {
+        if result.len() != n {
             return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(format!(
                 "Graph contains a cycle - not a DAG. Processed {} of {} nodes",
                 result.len(),
-                node_ids.len()
+                n
             )));
         }
 
@@ -6001,127 +6055,6 @@ impl Graph {
         }
 
         Ok(spanner)
-    }
-
-    /// Helper: compute sum of all pairwise shortest path distances (parallel)
-    #[inline]
-    fn compute_total_distances_parallel(&self) -> f64 {
-        use rayon::prelude::*;
-
-        let n = self.num_nodes();
-        let mut node_ids = Vec::with_capacity(n);
-        node_ids.extend(self.nodes.keys().copied());
-
-        node_ids
-            .par_iter()
-            .map(|&start| {
-                let distances = self.bfs_distances_optimized(start);
-                distances.values().sum::<usize>() as f64
-            })
-            .sum()
-    }
-
-    /// Helper: compute sum of all pairwise shortest path distances
-    fn compute_total_distances(&self) -> f64 {
-        let mut total = 0.0;
-
-        for &start in self.nodes.keys() {
-            let distances = self.bfs_distances_optimized(start);
-            total += distances.values().sum::<usize>() as f64;
-        }
-
-        total
-    }
-
-    /// Helper: compute total distances excluding a specific node
-    #[inline]
-    fn compute_total_distances_without_node(&self, excluded: u64) -> f64 {
-        let mut total = 0.0;
-
-        for &start in self.nodes.keys() {
-            if start == excluded {
-                continue;
-            }
-
-            let distances = self.bfs_distances_excluding_optimized(start, excluded);
-            total += distances.values().sum::<usize>() as f64;
-        }
-
-        total
-    }
-
-    /// Helper: Optimized BFS to compute distances from a start node
-    /// Preallocates capacity for better performance
-    #[inline]
-    fn bfs_distances_optimized(&self, start: u64) -> FxHashMap<u64, usize> {
-        let n = self.num_nodes();
-        let mut distances = FxHashMap::with_capacity_and_hasher(n, Default::default());
-        let mut queue = std::collections::VecDeque::with_capacity(n);
-
-        distances.insert(start, 0);
-        queue.push_back(start);
-
-        while let Some(current) = queue.pop_front() {
-            let current_dist = *distances.get(&current).unwrap();
-
-            if let Some(neighbors) = self.adjacency_list.get(&current) {
-                for &neighbor in neighbors {
-                    if let std::collections::hash_map::Entry::Vacant(e) = distances.entry(neighbor)
-                    {
-                        e.insert(current_dist + 1);
-                        queue.push_back(neighbor);
-                    }
-                }
-            }
-        }
-
-        distances
-    }
-
-    /// Helper: BFS to compute distances from a start node
-    #[inline]
-    fn bfs_distances(&self, start: u64) -> FxHashMap<u64, usize> {
-        self.bfs_distances_optimized(start)
-    }
-
-    /// Helper: Optimized BFS excluding a specific node
-    #[inline]
-    fn bfs_distances_excluding_optimized(
-        &self,
-        start: u64,
-        excluded: u64,
-    ) -> FxHashMap<u64, usize> {
-        let n = self.num_nodes();
-        let mut distances = FxHashMap::with_capacity_and_hasher(n, Default::default());
-        let mut queue = std::collections::VecDeque::with_capacity(n);
-
-        distances.insert(start, 0);
-        queue.push_back(start);
-
-        while let Some(current) = queue.pop_front() {
-            let current_dist = *distances.get(&current).unwrap();
-
-            if let Some(neighbors) = self.adjacency_list.get(&current) {
-                for &neighbor in neighbors {
-                    if neighbor == excluded {
-                        continue;
-                    }
-                    if let std::collections::hash_map::Entry::Vacant(e) = distances.entry(neighbor)
-                    {
-                        e.insert(current_dist + 1);
-                        queue.push_back(neighbor);
-                    }
-                }
-            }
-        }
-
-        distances
-    }
-
-    /// Helper: BFS excluding a specific node
-    #[inline]
-    fn bfs_distances_excluding(&self, start: u64, excluded: u64) -> FxHashMap<u64, usize> {
-        self.bfs_distances_excluding_optimized(start, excluded)
     }
 
     /// Get k-core decomposition (coreness for each node)
@@ -8108,20 +8041,18 @@ impl Graph {
 
         // The degree at each end of an edge: the total degree on an undirected graph, and on a
         // directed one the out-degree of the source and the in-degree of the target. The sums
-        // below add whole numbers, so they're exact in any order.
+        // over the edges are whole numbers, added exactly (in any order) from the neighbor lists:
+        // a node's degree is how many edges it is the end of, and an undirected edge is listed
+        // at both ends.
         let slots = NodeSlots::new(self);
-        let mut out_degree = vec![0.0f64; slots.len];
-        let mut in_degree = if self.directed {
-            vec![0.0f64; slots.len]
-        } else {
-            Vec::new()
-        };
-        for edge in &self.edges {
-            out_degree[slots.slot(edge.source)] += 1.0;
+        let mut out_degree = vec![0u64; slots.len];
+        let mut in_degree = vec![0u64; if self.directed { slots.len } else { 0 }];
+        for (&node, neighbors) in &self.adjacency_list {
+            out_degree[slots.slot(node)] = neighbors.len() as u64;
             if self.directed {
-                in_degree[slots.slot(edge.target)] += 1.0;
-            } else {
-                out_degree[slots.slot(edge.target)] += 1.0;
+                for &v in neighbors {
+                    in_degree[slots.slot(v)] += 1;
+                }
             }
         }
         let in_degree = if self.directed {
@@ -8129,18 +8060,36 @@ impl Graph {
         } else {
             &out_degree
         };
-
-        let m_f64 = m as f64;
-        let (mut num1, mut sum_x, mut sum_y, mut sum_x2, mut sum_y2) = (0.0, 0.0, 0.0, 0.0, 0.0);
-        for edge in &self.edges {
-            let x = out_degree[slots.slot(edge.source)];
-            let y = in_degree[slots.slot(edge.target)];
-            num1 += x * y;
-            sum_x += x;
-            sum_y += y;
-            sum_x2 += x * x;
-            sum_y2 += y * y;
+        let (mut num1, mut sum_x, mut sum_y, mut sum_x2, mut sum_y2) = (0u128, 0, 0, 0, 0);
+        for (&node, neighbors) in &self.adjacency_list {
+            let x = out_degree[slots.slot(node)] as u128;
+            let ends: u128 = neighbors
+                .iter()
+                .map(|&v| in_degree[slots.slot(v)] as u128)
+                .sum();
+            num1 += x * ends;
+            sum_x += x * x;
+            sum_x2 += x * x * x;
         }
+        for &y in in_degree {
+            let y = y as u128;
+            sum_y += y * y;
+            sum_y2 += y * y * y;
+        }
+        if !self.directed {
+            // Each edge was counted from both ends, as were its ends' degrees
+            num1 /= 2;
+            (sum_x, sum_y) = (sum_x / 2, sum_y / 2);
+            (sum_x2, sum_y2) = (sum_x2 / 2, sum_y2 / 2);
+        }
+        let m_f64 = m as f64;
+        let (num1, sum_x, sum_y, sum_x2, sum_y2) = (
+            num1 as f64,
+            sum_x as f64,
+            sum_y as f64,
+            sum_x2 as f64,
+            sum_y2 as f64,
+        );
 
         // Apply undirected/directed normalization (same as assortativity())
         let (numerator, denominator) = if !self.directed {
