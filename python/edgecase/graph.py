@@ -31273,64 +31273,26 @@ class Graph:
             narration=narration,
         )
 
-    def _wl_labels(self, node_attr, edge_attr):
-        """Neighborhood structure and initial labels for the Weisfeiler-Lehman hashes, with the
-        conventions of NetworkX (parallel edges collapse; a self-loop adds 2 to the degree)."""
-        ids = self.get_node_ids(limit=None)
-        directed = self.is_directed()
-        evals = self.get_edge_attrs_by_id(edge_attr) if edge_attr else {}
-        succ: dict = {n: {} for n in ids}
-        pred: dict = {n: {} for n in ids}
-        for eid, s, t in sorted(self.get_edges_as_tuples()):
-            if edge_attr and eid not in evals:
-                raise ValueError(f"edge {eid} has no attribute {edge_attr!r}")
-            value = evals.get(eid)
-            succ[s].setdefault(t, value)
-            if directed:
-                pred[t].setdefault(s, value)
-            else:
-                succ[t].setdefault(s, value)
+    def _wl_rounds(self, node_attr, edge_attr, rounds, digest_size, counts=False):
+        """Weisfeiler-Lehman relabeling, with the conventions of NetworkX (parallel edges
+        collapse; a self-loop adds 2 to the degree): the node IDs, the digests of their
+        initial labels and each round's labels, in the order of the IDs; or, with `counts`,
+        each round's sorted (label, count) pairs."""
+        node_labels = edge_labels = None
+        if edge_attr:
+            evals = self.get_edge_attrs_by_id(edge_attr)
+            missing = [eid for eid, _, _ in self.get_edges_as_tuples() if eid not in evals]
+            if missing:
+                raise ValueError(f"edge {min(missing)} has no attribute {edge_attr!r}")
+            edge_labels = {eid: str(value) for eid, value in evals.items()}
         if node_attr:
             nvals = self.get_node_attrs(node_attr)
-            missing = [n for n in ids if n not in nvals]
+            missing = [n for n in self.get_node_ids(limit=None) if n not in nvals]
             if missing:
                 raise ValueError(f"node {missing[0]} has no attribute {node_attr!r}")
-            labels = {n: str(nvals[n]) for n in ids}
-        elif edge_attr:
-            labels = dict.fromkeys(ids, "")
-        elif directed:
-            labels = {n: f"{len(pred[n])}_{len(succ[n])}" for n in ids}
-        else:
-            labels = {n: str(len(succ[n]) + (n in succ[n])) for n in ids}
-        return ids, succ, pred, labels
-
-    @staticmethod
-    def _wl_step(ids, succ, pred, labels, directed, edge_attr, digest_size):
-        import hashlib
-
-        new = {}
-        for n in ids:
-            if directed:
-                # The direction prefix is kept with edge labels too, as in NetworkX #8946
-                # (earlier NetworkX dropped it, so an in-star and an out-star collided)
-                s = sorted(
-                    "s_" + ("" if edge_attr is None else str(v)) + labels[w]
-                    for w, v in succ[n].items()
-                )
-                p = sorted(
-                    "p_" + ("" if edge_attr is None else str(v)) + labels[w]
-                    for w, v in pred[n].items()
-                )
-                label = labels[n] + "".join(s) + "".join(p)
-            else:
-                label = labels[n] + "".join(
-                    sorted(
-                        ("" if edge_attr is None else str(v)) + labels[w]
-                        for w, v in succ[n].items()
-                    )
-                )
-            new[n] = hashlib.blake2b(label.encode("ascii"), digest_size=digest_size).hexdigest()
-        return new
+            node_labels = {n: str(value) for n, value in nvals.items()}
+        relabel = rust.weisfeiler_lehman_counts if counts else rust.weisfeiler_lehman_rounds
+        return relabel(self._graph, rounds, digest_size, node_labels, edge_labels)
 
     def weisfeiler_lehman_graph_hash(
         self,
