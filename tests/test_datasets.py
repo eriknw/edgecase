@@ -955,7 +955,7 @@ class TestDatasetPages:
         import edgecase as ec
 
         names = list_registered_datasets()
-        assert len(names) == 19
+        assert len(names) == 18
         assert [n for n in names if not hasattr(ec, n)] == [
             "karate",
             "ca_hepph",
@@ -964,11 +964,11 @@ class TestDatasetPages:
         ]
         registry = pl.DataFrame([get_dataset_info(n) for n in names])
         directed = registry.filter(directed=True)
-        assert directed.height == 7
-        assert directed.sort("nodes")["location"].to_list()[-2:] == ["remote", "remote"]
-        assert registry.filter(location="remote").height == 3
-        info = get_dataset_info("soc_livejournal")
-        assert (info["edges"], info["compressed_mb"]) == (68993773, 120)
+        assert directed.height == 6
+        assert directed.sort("nodes")["location"].to_list()[-1] == "remote"
+        assert registry.filter(location="remote").height == 2
+        info = get_dataset_info("web_google")
+        assert (info["edges"], info["compressed_mb"]) == (5105039, 21)
 
         # Other tests briefly write `test_*` files to the data directory
         files = sorted(f for f in list_available_datasets() if not f.startswith("test_"))
@@ -1159,27 +1159,23 @@ class TestRepositoryDatasetPages:
         out_degrees = [gnutella.get_out_degree(n) for n in ids]
         assert (gnutella.reciprocity(), len(largest), out_degrees.count(0)) == (0.0, 2068, 3836)
 
-    @pytest.mark.parametrize(
-        "name, graph_name",
-        [("web_google", "Google Web Graph"), ("soc_livejournal", "LiveJournal Social Network")],
-    )
-    def test_remote_loaders(self, name, graph_name, tmp_path, monkeypatch):
+    def test_remote_loader(self, tmp_path, monkeypatch):
         import edgecase as ec
         import edgecase.datasets as datasets
 
-        # The loaders go through `load_dataset()`, so a cached file loads with the registry's
+        # The loader goes through `load_dataset()`, so a cached file loads with the registry's
         # metadata, and a missing one is downloaded (here, turned off)
         monkeypatch.setattr(datasets, "CACHE_DIR", tmp_path)
         monkeypatch.setattr(datasets, "ALLOW_DOWNLOAD", False)
         with pytest.raises(RuntimeError, match="EDGECASE_NO_DOWNLOAD"):
-            getattr(ec, name)()
+            ec.web_google()
 
-        (tmp_path / f"{name}.mtx").write_text(
+        (tmp_path / "web_google.mtx").write_text(
             "%%MatrixMarket matrix coordinate pattern general\n3 3 3\n1 2\n2 3\n3 1\n"
         )
-        graph = getattr(ec, name)()
+        graph = ec.web_google()
         assert (graph.get_graph_name(), graph.is_directed(), graph.count_edges()) == (
-            graph_name,
+            "Google Web Graph",
             True,
             3,
         )
