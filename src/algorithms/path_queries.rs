@@ -6,7 +6,7 @@
 //! edges; a missing weight counts as 1.0) and Dijkstra's algorithm is used; on an unweighted
 //! graph every step costs one hop. Directed graphs are followed in edge direction.
 
-use crate::graph::Graph;
+use crate::graph::{Graph, NodeSlots};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -331,6 +331,13 @@ pub fn multi_source_distances<'py>(
     cutoff: Option<f64>,
 ) -> PyResult<Bound<'py, PyDict>> {
     reject_negative_weights(graph, graph.is_weighted())?;
+    if !graph.is_weighted() {
+        let out = PyDict::new(py);
+        for (id, d) in hop_distances(graph, &sources, cutoff)? {
+            out.set_item(id, d)?;
+        }
+        return Ok(out);
+    }
     let g = IndexedGraph::new(graph, graph.is_weighted());
     let src = resolve_sources(&g, &sources)?;
     let s = dijkstra(&g, &src, None, cutoff, false);
@@ -346,6 +353,59 @@ pub fn multi_source_distances<'py>(
         }
     }
     Ok(out)
+}
+
+/// Hop distances from the nearest of `sources` to every reachable node, as `(ID, hops)` in ID
+/// order, found by a breadth-first search over the graph's own lists. Same results as
+/// `level_search()`, without building the indexed view.
+fn hop_distances(graph: &Graph, sources: &[u64], cutoff: Option<f64>) -> PyResult<Vec<(u64, u32)>> {
+    if sources.is_empty() {
+        return Err(pyo3::exceptions::PyValueError::new_err(
+            "At least one source node is required",
+        ));
+    }
+    let slots = NodeSlots::new(graph);
+    let adjacency = graph.get_adjacency_list();
+    let mut dist = vec![u32::MAX; slots.len];
+    let mut queue: Vec<u64> = Vec::new();
+    for &s in sources {
+        if !graph.has_node_id(s) {
+            return Err(pyo3::exceptions::PyKeyError::new_err(format!(
+                "Node {} does not exist",
+                s
+            )));
+        }
+        if dist[slots.slot(s)] != 0 {
+            dist[slots.slot(s)] = 0;
+            queue.push(s);
+        }
+    }
+    let beyond = |d: u32| {
+        let d = d as f64;
+        cutoff.is_some_and(|cut| d > cut && !same_cost(d, cut))
+    };
+    let mut head = 0;
+    while head < queue.len() {
+        let u = queue[head];
+        head += 1;
+        let next = dist[slots.slot(u)] + 1;
+        // Nodes come off the queue in order of distance, so the rest are beyond it too
+        if beyond(next) {
+            break;
+        }
+        for &v in adjacency.get(&u).map_or(&[][..], Vec::as_slice) {
+            let slot = slots.slot(v);
+            if dist[slot] == u32::MAX {
+                dist[slot] = next;
+                queue.push(v);
+            }
+        }
+    }
+    queue.sort_unstable();
+    Ok(queue
+        .into_iter()
+        .map(|id| (id, dist[slots.slot(id)]))
+        .collect())
 }
 
 /// One shortest path from the nearest of `sources` to every reachable node.
