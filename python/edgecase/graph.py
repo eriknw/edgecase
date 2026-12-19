@@ -103525,8 +103525,9 @@ class Graph:
 
         `Kf(G) = n × Σₖ (1/λₖ)`
 
-        where `λₖ` are the non-zero eigenvalues of the Laplacian matrix. This method uses the
-        eigenvalue form, which needs a single eigendecomposition.
+        where `λₖ` are the non-zero eigenvalues of the Laplacian matrix. This method finds that
+        sum without the eigenvalues, as the trace of the inverse of `L + J/n` (minus one), from
+        a single Cholesky factorization.
 
         The Kirchhoff index is a single-number summary of how well-connected a whole network is,
         treating every edge as a 1-ohm resistor (see `resistance_distance()`). Lower values
