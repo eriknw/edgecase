@@ -10633,15 +10633,16 @@ impl Graph {
                 "HITS algorithm requires a directed graph",
             ));
         }
-        let ids: Vec<u64> = self.nodes.keys().copied().collect();
+        use crate::algorithms::csr::Positions;
+        use rayon::prelude::*;
+        let (ids, positions) = Positions::of_nodes(self);
         let n = ids.len();
         if n == 0 {
             return Ok((FxHashMap::default(), FxHashMap::default()));
         }
-        let idx: FxHashMap<u64, usize> = ids.iter().enumerate().map(|(i, &id)| (id, i)).collect();
 
-        // Arc weights, summed over parallel arcs
-        let mut link: FxHashMap<(usize, usize), f64> = FxHashMap::default();
+        // Arc weights, summed over parallel arcs, as rows: each node's arcs out, and in
+        let mut arcs: Vec<(u32, u32, f64)> = Vec::with_capacity(self.edges.len());
         for e in &self.edges {
             let w = if weighted {
                 e.weight.unwrap_or(1.0)
@@ -10653,10 +10654,47 @@ impl Graph {
                     "HITS needs non-negative edge weights",
                 ));
             }
-            *link.entry((idx[&e.source], idx[&e.target])).or_insert(0.0) += w;
+            arcs.push((positions.get(e.source), positions.get(e.target), w));
         }
-        let arcs: Vec<(usize, usize, f64)> =
-            link.into_iter().map(|((u, v), w)| (u, v, w)).collect();
+        arcs.sort_unstable_by_key(|&(u, v, _)| (u, v));
+        arcs.dedup_by(|later, kept| {
+            let same = (later.0, later.1) == (kept.0, kept.1);
+            if same {
+                kept.2 += later.2;
+            }
+            same
+        });
+        let rows = |arcs: &[(u32, u32, f64)], from: fn(&(u32, u32, f64)) -> (u32, u32)| {
+            let mut start = vec![0usize; n + 1];
+            for arc in arcs {
+                start[from(arc).0 as usize + 1] += 1;
+            }
+            for i in 0..n {
+                start[i + 1] += start[i];
+            }
+            let mut fill = start[..n].to_vec();
+            let mut ends = vec![(0u32, 0.0); arcs.len()];
+            for arc in arcs {
+                let (row, end) = from(arc);
+                ends[fill[row as usize]] = (end, arc.2);
+                fill[row as usize] += 1;
+            }
+            (start, ends)
+        };
+        let out = rows(&arcs, |&(u, v, _)| (u, v));
+        let inn = rows(&arcs, |&(u, v, _)| (v, u));
+        // Each node's sum over its row of the weight times the other end's score
+        let pull = |(start, ends): &(Vec<usize>, Vec<(u32, f64)>), x: &[f64], into: &mut [f64]| {
+            into.par_iter_mut()
+                .enumerate()
+                .with_min_len(1024)
+                .for_each(|(i, sum)| {
+                    *sum = ends[start[i]..start[i + 1]]
+                        .iter()
+                        .map(|&(j, w)| w * x[j as usize])
+                        .sum();
+                });
+        };
 
         let normalize = |x: &mut [f64]| {
             let norm = x.iter().map(|v| v * v).sum::<f64>().sqrt();
@@ -10669,22 +10707,20 @@ impl Graph {
         // Start from all ones
         let mut auth = vec![1.0; n];
         let mut hub = vec![1.0; n];
+        let mut new_auth = vec![0.0; n];
+        let mut new_hub = vec![0.0; n];
         for _ in 0..max_iter {
             // authority: weighted sum of hub scores pointing in; hub: of
             // authority scores pointed to
-            let mut new_auth = vec![0.0; n];
-            let mut new_hub = vec![0.0; n];
-            for &(u, v, w) in &arcs {
-                new_auth[v] += w * hub[u];
-                new_hub[u] += w * auth[v];
-            }
+            pull(&inn, &hub, &mut new_auth);
+            pull(&out, &auth, &mut new_hub);
             normalize(&mut new_auth);
             normalize(&mut new_hub);
 
             let auth_diff: f64 = new_auth.iter().zip(&auth).map(|(a, b)| (a - b).abs()).sum();
             let hub_diff: f64 = new_hub.iter().zip(&hub).map(|(a, b)| (a - b).abs()).sum();
-            auth = new_auth;
-            hub = new_hub;
+            std::mem::swap(&mut auth, &mut new_auth);
+            std::mem::swap(&mut hub, &mut new_hub);
             if auth_diff < tol && hub_diff < tol {
                 break;
             }
