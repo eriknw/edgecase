@@ -44,8 +44,8 @@ whether its answer matches NetworkX's and igraph's (✓ / ✓), by a check that 
 | football                   |    115 |     613 |
 
 Of the 64 tasks that both EdgeCase and NetworkX ran, EdgeCase was faster on 64. Its median speed-up
-was 11× (10× on one thread). Of the 54 tasks that both EdgeCase and igraph ran, EdgeCase was faster
-on 32. Its median speed-up was 1.2× (0.86× on one thread).
+was 11× (11× on one thread). Of the 54 tasks that both EdgeCase and igraph ran, EdgeCase was faster
+on 36. Its median speed-up was 1.3× (0.96× on one thread).
 
 ### Construction
 
@@ -74,14 +74,14 @@ on 32. Its median speed-up was 1.2× (0.86× on one thread).
 | Task                              | Graph                | EdgeCase | 1 thread | NetworkX |  igraph | vs NetworkX | vs igraph | Agrees |
 | :-------------------------------- | :------------------- | -------: | -------: | -------: | ------: | ----------: | --------: | :----: |
 | Connected components              | condmat              |  2.16 ms |  1.85 ms |  8.63 ms | 2.53 ms |        4.0× |      1.2× | ✓ / ✓  |
-| Strongly connected components     | Wikipedia votes      |  2.77 ms |  2.71 ms |  15.6 ms | 1.84 ms |        5.6× |     0.66× | ✓ / ✓  |
+| Strongly connected components     | Wikipedia votes      |  1.93 ms |  2.04 ms |  16.0 ms | 1.91 ms |        8.3× |     0.99× | ✓ / ✓  |
 | Articulation points               | condmat              |  2.57 ms |  2.61 ms |  37.9 ms | 3.21 ms |         15× |      1.2× | ✓ / ✓  |
 | Bridges                           | condmat              |  2.58 ms |  2.66 ms |   217 ms | 3.45 ms |         84× |      1.3× | ✓ / ✓  |
 | Biconnected components            | condmat              |  15.7 ms |  15.8 ms |  77.5 ms | 16.4 ms |        4.9× |      1.0× | ✓ / ✓  |
 | k-core decomposition              | condmat              |  2.73 ms |  2.72 ms |  55.1 ms | 2.24 ms |         20× |     0.82× | ✓ / ✓  |
 | Maximum flow value                | power grid, weighted |  0.70 ms |  0.69 ms |  95.9 ms | 1.91 ms |        136× |      2.7× | ✓ / ✓  |
 | Global minimum cut (Stoer-Wagner) | power grid, weighted |   1.20 s |   1.20 s |     25 s |  1.70 s |         21× |      1.4× | ✓ / ✓  |
-| Edge connectivity                 | power grid           |  1.12 ms |  1.11 ms |   6.93 s | 0.18 ms |      6,207× |     0.16× | ✓ / ✓  |
+| Edge connectivity                 | power grid           |  0.16 ms |  0.17 ms |   6.92 s | 0.20 ms |     43,438× |      1.3× | ✓ / ✓  |
 
 ### Centrality
 
@@ -92,12 +92,12 @@ on 32. Its median speed-up was 1.2× (0.86× on one thread).
 | Betweenness (exact)    | power grid                 |   264 ms |   2.07 s |     22 s |  376 ms |         85× |      1.4× | ✓ / ✓  |
 | Edge betweenness       | power grid                 |   176 ms |   1.05 s |     26 s |  478 ms |        147× |      2.7× | ✓ / ✓  |
 | Closeness              | power grid                 |  28.3 ms |   211 ms |   5.03 s |  208 ms |        178× |      7.4× | ✓ / ✓  |
-| Harmonic centrality    | power grid                 |   143 ms |   1.23 s |   7.69 s |  186 ms |         54× |      1.3× | ✓ / ✓  |
+| Harmonic centrality    | power grid                 |  21.6 ms |   148 ms |   7.34 s |  186 ms |        339× |      8.6× | ✓ / ✓  |
 | Eigenvector centrality | condmat, largest component |  16.3 ms |  17.4 ms |  77.5 ms | 30.6 ms |        4.8× |      1.9× | ✓ / ✓  |
 | Katz centrality        | power grid                 |  2.98 ms |  2.98 ms |   145 ms |       – |         49× |         – | ✓ / –  |
-| HITS hub scores        | Wikipedia votes            |  8.35 ms |  8.10 ms |  38.6 ms | 6.90 ms |        4.6× |     0.83× | ✓ / ✓  |
+| HITS hub scores        | Wikipedia votes            |  5.33 ms |  6.23 ms |  37.9 ms | 6.46 ms |        7.1× |      1.2× | ✓ / ✓  |
 | Burt's constraint      | power grid                 |  0.86 ms |  0.83 ms |  8.73 ms | 0.96 ms |         10× |      1.1× | ✓ / ✓  |
-| Subgraph centrality    | C. elegans                 |  16.6 ms |  34.3 ms |  16.7 ms |       – |        1.0× |         – | ✓ / –  |
+| Subgraph centrality    | C. elegans                 |  12.4 ms |  25.8 ms |  13.7 ms |       – |        1.1× |         – | ✓ / –  |
 
 - PageRank: NetworkX's tol is per node, so it gets 1e-6 / n to match EdgeCase's total of 1e-6.
 - Eigenvector centrality: NetworkX's eigenvector_centrality_numpy (ARPACK).
@@ -135,10 +135,10 @@ on 32. Its median speed-up was 1.2× (0.86× on one thread).
 
 | Task                  | Graph                | EdgeCase | 1 thread | NetworkX |  igraph | vs NetworkX | vs igraph | Agrees |
 | :-------------------- | :------------------- | -------: | -------: | -------: | ------: | ----------: | --------: | :----: |
-| Topological sort      | condmat, as a DAG    |  1.74 ms |  1.69 ms |  16.6 ms | 1.07 ms |        9.5× |     0.61× | ✓ / ✓  |
+| Topological sort      | condmat, as a DAG    |  1.18 ms |  1.26 ms |  15.9 ms | 1.03 ms |         13× |     0.87× | ✓ / ✓  |
 | Longest path in a DAG | condmat, as a DAG    |  4.74 ms |  4.80 ms |  50.3 ms |       – |         11× |         – | ✓ / –  |
 | Transitive reduction  | power grid, as a DAG |  2.55 ms |  2.61 ms |  17.5 ms |       – |        6.9× |         – | ✓ / –  |
-| Triad census          | Gnutella             |  18.6 ms |  18.4 ms |   814 ms | 15.0 ms |         44× |     0.81× | ✓ / ✓  |
+| Triad census          | Gnutella             |  0.99 ms |  3.37 ms |   816 ms | 14.7 ms |        822× |       15× | ✓ / ✓  |
 | Reciprocity           | Wikipedia votes      |  0.85 ms |  0.85 ms |   118 ms | 0.71 ms |        139× |     0.83× | ✓ / ✓  |
 
 ### Matching and coloring
@@ -146,7 +146,7 @@ on 32. Its median speed-up was 1.2× (0.86× on one thread).
 | Task                    | Graph                | EdgeCase | 1 thread | NetworkX |  igraph | vs NetworkX | vs igraph | Agrees |
 | :---------------------- | :------------------- | -------: | -------: | -------: | ------: | ----------: | --------: | :----: |
 | Maximum weight matching | power grid, weighted |   166 ms |   165 ms |   6.13 s |       – |         37× |         – | ✓ / –  |
-| Greedy coloring         | condmat              |  6.77 ms |  7.92 ms |  31.0 ms | 9.42 ms |        4.6× |      1.4× | ✓ / ✓  |
+| Greedy coloring         | condmat              |  4.85 ms |  5.90 ms |  23.6 ms | 7.34 ms |        4.9× |      1.5× | ✓ / ✓  |
 | Dominating set          | condmat              |  3.77 ms |  3.66 ms |  6.96 ms |       – |        1.8× |         – | ✓ / –  |
 | Maximal independent set | condmat              |  4.54 ms |  4.56 ms |   270 ms |       – |         59× |         – | ✓ / –  |
 
@@ -154,11 +154,11 @@ on 32. Its median speed-up was 1.2× (0.86× on one thread).
 
 | Task                              | Graph      | EdgeCase | 1 thread | NetworkX |  igraph | vs NetworkX | vs igraph | Agrees |
 | :-------------------------------- | :--------- | -------: | -------: | -------: | ------: | ----------: | --------: | :----: |
-| Degree assortativity              | condmat    |  0.34 ms |  0.34 ms |   120 ms | 0.11 ms |        352× |     0.34× | ✓ / ✓  |
-| Girth                             | power grid |  0.08 ms |  0.08 ms |  7.02 ms | 0.02 ms |         89× |     0.23× | ✓ / ✓  |
+| Degree assortativity              | condmat    |  0.47 ms |  0.48 ms |   114 ms | 0.11 ms |        241× |     0.24× | ✓ / ✓  |
+| Girth                             | power grid |  0.06 ms |  0.06 ms |  6.98 ms | 0.02 ms |        126× |     0.36× | ✓ / ✓  |
 | Planarity test                    | power grid |  1.41 ms |  1.44 ms |  24.2 ms |       – |         17× |         – | ✓ / –  |
 | Algebraic connectivity            | power grid |   296 ms |   328 ms |   1.24 s |       – |        4.2× |         – | ✓ / –  |
-| Isomorphism with a shuffled copy  | power grid |  14.9 ms |  15.0 ms |  > 300 s | 11.6 ms |   > 20,090× |     0.78× | – / ✓  |
+| Isomorphism with a shuffled copy  | power grid |  11.0 ms |  10.9 ms |  > 300 s | 12.0 ms |   > 27,195× |      1.1× | – / ✓  |
 | Weisfeiler-Lehman hash            | condmat    |  26.5 ms |  55.5 ms |   114 ms |       – |        4.3× |         – | ✓ / –  |
 | Line graph                        | condmat    |  61.8 ms |  64.7 ms |   3.80 s | 90.9 ms |         61× |      1.5× | ✓ / ✓  |
 | Jaccard coefficient, 20,000 pairs | condmat    |  5.97 ms |  8.24 ms |  64.8 ms | 5.43 ms |         11× |     0.91× | ✓ / ✓  |
@@ -447,7 +447,7 @@ time, 2 for quadratic. The arguments of each call are in `scripts/benchmarks/res
 | `is_dag()`          | directed | < 0.01 ms |   0.02 ms |   0.08 ms |   0.28 ms |   1.07 ms |      – |
 | `is_directed()`     | sparse   | < 0.01 ms | < 0.01 ms | < 0.01 ms | < 0.01 ms | < 0.01 ms |      – |
 | `is_forest()`       | sparse   |   0.02 ms |   0.06 ms |   0.21 ms |   0.88 ms |   4.20 ms |      – |
-| `is_isomorphic()`   | sparse   |   0.65 ms |   2.87 ms |   11.9 ms |   54.0 ms |    441 ms |    1.5 |
+| `is_isomorphic()`   | sparse   |   0.50 ms |   2.18 ms |   8.95 ms |   40.5 ms |    242 ms |    1.3 |
 | `is_k_regular()`    | sparse   |   0.02 ms |   0.03 ms |   0.10 ms |   0.36 ms |   1.20 ms |      – |
 | `is_planar()`       | sparse   |   0.12 ms |   0.46 ms |   1.81 ms |   7.54 ms |   33.1 ms |    1.1 |
 | `is_regular()`      | sparse   |   0.01 ms |   0.03 ms |   0.09 ms |   0.35 ms |   1.21 ms |      – |
@@ -587,7 +587,7 @@ time, 2 for quadratic. The arguments of each call are in `scripts/benchmarks/res
 | :-------------------------------------------------- | :------- | ------: | ------: | ------: | ------: | ------: | -----: |
 | `alpha_centrality()`                                | sparse   | 0.28 ms | 1.01 ms | 4.01 ms | 17.5 ms | 81.3 ms |    1.1 |
 | `approximate_current_flow_betweenness_centrality()` | sparse   | 1.60 ms | 4.39 ms | 22.3 ms |  124 ms |  1.22 s |    1.7 |
-| `authority_centrality()`                            | directed | 0.34 ms | 1.27 ms | 5.25 ms | 26.0 ms |  120 ms |    1.1 |
+| `authority_centrality()`                            | directed | 0.34 ms | 1.28 ms | 11.3 ms | 29.0 ms | 92.9 ms |    0.8 |
 | `average_neighbor_degree()`                         | sparse   | 0.22 ms | 0.75 ms | 2.80 ms | 11.2 ms | 54.9 ms |    1.1 |
 | `betweenness_centrality()`                          | sparse   | 1.06 ms | 13.3 ms |  198 ms |  4.02 s |         |    2.2 |
 | `betweenness_centrality_subset()`                   | sparse   | 0.43 ms | 1.59 ms | 7.20 ms | 31.2 ms |  164 ms |    1.2 |
@@ -614,8 +614,8 @@ time, 2 for quadratic. The arguments of each call are in `scripts/benchmarks/res
 | `group_betweenness_centrality()`                    | sparse   | 5.16 ms | 92.5 ms |  1.69 s |         |         |    2.1 |
 | `group_closeness_centrality()`                      | sparse   | 0.06 ms | 0.13 ms | 0.45 ms | 1.92 ms | 8.98 ms |    1.1 |
 | `group_degree_centrality()`                         | sparse   | 0.03 ms | 0.04 ms | 0.09 ms | 0.29 ms | 1.13 ms |      – |
-| `harmonic_centrality()`                             | sparse   | 0.75 ms | 7.25 ms |  112 ms |  2.06 s |         |    2.1 |
-| `hub_centrality()`                                  | directed | 0.33 ms | 1.19 ms | 5.27 ms | 25.2 ms |  112 ms |    1.1 |
+| `harmonic_centrality()`                             | sparse   | 0.43 ms | 2.57 ms | 29.7 ms |  510 ms |  8.52 s |    2.0 |
+| `hub_centrality()`                                  | directed | 0.35 ms | 1.39 ms | 11.6 ms | 29.0 ms | 91.6 ms |    0.8 |
 | `incremental_closeness_centrality()`                | sparse   | 0.30 ms | 1.90 ms | 29.1 ms |  490 ms |    10 s |    2.2 |
 | `katz_centrality()`                                 | sparse   | 0.25 ms | 0.99 ms | 3.98 ms | 17.1 ms | 74.3 ms |    1.1 |
 | `knotty_centrality()`                               | sparse   | 1.02 ms | 12.3 ms |  193 ms |  3.90 s |         |    2.2 |
@@ -631,7 +631,7 @@ time, 2 for quadratic. The arguments of each call are in `scripts/benchmarks/res
 | `percolation_threshold_analysis()`                  | sparse   | 9.95 ms | 39.5 ms |  166 ms |  756 ms |  4.70 s |    1.3 |
 | `prominent_group()`                                 | sparse   |  119 ms |  1.61 s |         |         |         |    1.9 |
 | `second_order_centrality()`                         | sparse   | 1.42 ms | 12.5 ms |  218 ms |  9.11 s |         |    2.7 |
-| `subgraph_centrality()`                             | sparse   | 8.91 ms |  511 ms |    42 s |         |         |    3.2 |
+| `subgraph_centrality()`                             | sparse   | 3.77 ms | 93.2 ms |  3.58 s |         |         |    2.6 |
 | `trophic_differences()`                             | dag      | 0.11 ms | 0.45 ms | 2.14 ms | 9.44 ms | 46.9 ms |    1.2 |
 | `trophic_incoherence_parameter()`                   | dag      | 0.15 ms | 0.63 ms | 2.59 ms | 10.8 ms | 54.4 ms |    1.2 |
 | `trophic_levels()`                                  | dag      | 0.23 ms | 0.81 ms | 3.36 ms | 14.0 ms | 73.3 ms |    1.2 |
@@ -641,7 +641,7 @@ time, 2 for quadratic. The arguments of each call are in `scripts/benchmarks/res
 
 | Method                    | Graph  |     250 |   1,000 |   4,000 |  16,000 |  64,000 | Growth |
 | :------------------------ | :----- | ------: | ------: | ------: | ------: | ------: | -----: |
-| `closeness_vitality()`    | sparse | 1.60 ms | 22.4 ms |  467 ms |  9.96 s |         |    2.2 |
+| `closeness_vitality()`    | sparse | 1.60 ms | 22.8 ms |  461 ms |  9.65 s |         |    2.2 |
 | `coreness()`              | sparse | 0.15 ms | 0.48 ms | 1.82 ms | 7.36 ms | 34.5 ms |    1.1 |
 | `k_core()`                | sparse | 0.14 ms | 0.43 ms | 1.52 ms | 7.18 ms | 47.1 ms |    1.4 |
 | `k_corona()`              | sparse | 0.07 ms | 0.18 ms | 0.81 ms | 3.46 ms | 16.8 ms |    1.1 |
@@ -652,73 +652,73 @@ time, 2 for quadratic. The arguments of each call are in `scripts/benchmarks/res
 
 ### Distance and Paths
 
-| Method                                 | Graph    |     250 |   1,000 |   4,000 |   16,000 |  64,000 | Growth |
-| :------------------------------------- | :------- | ------: | ------: | ------: | -------: | ------: | -----: |
-| `ada_star_search()`                    | sparse   | 0.18 ms | 0.60 ms | 3.24 ms |  17.3 ms | 75.1 ms |    1.1 |
-| `all_pairs_all_shortest_paths()`       | sparse   |  131 ms |  3.61 s |         |          |         |    2.4 |
-| `all_pairs_shortest_path()`            | sparse   | 17.3 ms |  339 ms |  > 8 GB |          |         |    2.1 |
-| `all_pairs_shortest_path_length()`     | sparse   | 8.20 ms |  149 ms |  2.48 s |          |         |    2.0 |
-| `all_shortest_paths()`                 | sparse   | 0.05 ms | 0.16 ms | 0.54 ms |  1.98 ms | 8.12 ms |    1.0 |
-| `alt_heuristic()`                      | sparse   | 0.20 ms | 0.71 ms | 2.41 ms | 10.00 ms | 54.6 ms |    1.2 |
-| `astar_path()`                         | sparse   | 0.07 ms | 0.21 ms | 0.74 ms |  3.11 ms | 18.2 ms |    1.3 |
-| `astar_path_length()`                  | sparse   | 0.07 ms | 0.19 ms | 0.75 ms |  3.17 ms | 16.9 ms |    1.2 |
-| `bellman_ford_shortest_path()`         | sparse   | 0.21 ms | 0.61 ms | 2.41 ms |  11.6 ms | 68.9 ms |    1.3 |
-| `bfs()`                                | sparse   | 1.54 ms | 6.43 ms | 27.9 ms |   117 ms |  696 ms |    1.3 |
-| `bfs_beam_edges()`                     | sparse   | 1.41 ms | 5.75 ms | 25.6 ms |   109 ms |  645 ms |    1.3 |
-| `bfs_edges()`                          | sparse   | 1.27 ms | 5.26 ms | 23.5 ms |  98.2 ms |  569 ms |    1.3 |
-| `bfs_layers()`                         | sparse   | 0.11 ms | 0.43 ms | 1.76 ms |  7.58 ms | 33.4 ms |    1.1 |
-| `bfs_predecessors()`                   | sparse   | 0.08 ms | 0.22 ms | 0.96 ms |  4.07 ms | 18.3 ms |    1.1 |
-| `bfs_successors()`                     | sparse   | 0.07 ms | 0.26 ms | 1.17 ms |  4.63 ms | 24.2 ms |    1.2 |
-| `bfs_tree()`                           | sparse   | 1.52 ms | 6.22 ms | 27.2 ms |   136 ms |  709 ms |    1.2 |
-| `bidirectional_dijkstra()`             | sparse   | 0.04 ms | 0.09 ms | 0.31 ms |  1.16 ms | 4.69 ms |    1.0 |
-| `descendants_at_distance()`            | sparse   | 0.07 ms | 0.22 ms | 0.94 ms |  3.91 ms | 17.1 ms |    1.1 |
-| `dfs()`                                | sparse   | 1.47 ms | 5.94 ms | 25.6 ms |   113 ms |  693 ms |    1.3 |
-| `dfs_edges()`                          | sparse   | 1.23 ms | 5.08 ms | 22.8 ms |  97.7 ms |  571 ms |    1.3 |
-| `dfs_labeled_edges()`                  | sparse   | 1.36 ms | 5.73 ms | 25.9 ms |   128 ms |  672 ms |    1.2 |
-| `dfs_postorder_nodes()`                | sparse   | 0.22 ms | 0.91 ms | 3.69 ms |  15.6 ms | 69.7 ms |    1.1 |
-| `dfs_predecessors()`                   | sparse   | 0.06 ms | 0.22 ms | 0.99 ms |  4.27 ms | 19.3 ms |    1.1 |
-| `dfs_successors()`                     | sparse   | 0.06 ms | 0.28 ms | 1.18 ms |  5.02 ms | 25.4 ms |    1.2 |
-| `dfs_tree()`                           | sparse   | 1.48 ms | 6.03 ms | 28.0 ms |   135 ms |  699 ms |    1.2 |
-| `diameter()`                           | sparse   | 1.82 ms | 34.2 ms |  591 ms |     10 s |         |    2.1 |
-| `eccentricity()`                       | sparse   | 1.90 ms | 35.2 ms |  597 ms |     10 s |         |    2.0 |
-| `edge_bfs()`                           | sparse   | 0.79 ms | 3.58 ms | 14.8 ms |  70.2 ms |  396 ms |    1.2 |
-| `edge_dfs()`                           | sparse   | 0.83 ms | 3.79 ms | 16.6 ms |  78.5 ms |  422 ms |    1.2 |
-| `find_negative_cycle()`                | weighted | 0.27 ms | 4.56 ms | 79.5 ms |   1.44 s |         |    2.1 |
-| `floyd_warshall()`                     | sparse   | 20.3 ms |  733 ms |    38 s |          |         |    2.8 |
-| `generic_bfs_edges()`                  | sparse   | 1.25 ms | 5.22 ms | 23.5 ms |  99.4 ms |  579 ms |    1.3 |
-| `generic_edge_bfs()`                   | sparse   | 0.75 ms | 3.51 ms | 15.2 ms |  69.8 ms |  348 ms |    1.2 |
-| `girth()`                              | sparse   | 0.02 ms | 0.04 ms | 0.15 ms |  0.94 ms | 36.4 ms |      – |
-| `goldberg_radzik()`                    | sparse   | 0.28 ms | 1.11 ms | 4.78 ms |  19.4 ms | 88.6 ms |    1.1 |
-| `has_path()`                           | sparse   | 0.01 ms | 0.02 ms | 0.03 ms |  0.05 ms | 0.07 ms |      – |
-| `johnson()`                            | sparse   | 27.3 ms |  405 ms |  > 8 GB |          |         |    1.9 |
-| `k_shortest_paths()`                   | sparse   | 0.25 ms | 1.39 ms | 9.15 ms |  42.7 ms |  324 ms |    1.5 |
-| `mean_distance()`                      | sparse   | 1.60 ms | 30.2 ms |  535 ms |   8.99 s |         |    2.0 |
-| `multi_source_shortest_path()`         | sparse   | 0.41 ms | 1.76 ms | 7.73 ms |  34.2 ms |  194 ms |    1.3 |
-| `multi_source_shortest_path_length()`  | sparse   | 0.17 ms | 0.57 ms | 2.28 ms |  9.27 ms | 54.8 ms |    1.3 |
-| `negative_edge_cycle()`                | sparse   | 0.02 ms | 0.04 ms | 0.10 ms |  0.40 ms | 2.36 ms |      – |
-| `predecessor()`                        | sparse   | 0.32 ms | 1.46 ms | 6.35 ms |  29.5 ms |  148 ms |    1.2 |
-| `radiality()`                          | sparse   | 3.57 ms | 69.5 ms |  1.20 s |          |         |    2.1 |
-| `radius()`                             | sparse   | 1.70 ms | 30.9 ms |  539 ms |   9.01 s |         |    2.0 |
-| `reachability_index()`                 | sparse   | 0.07 ms | 0.19 ms | 0.46 ms |  1.85 ms | 7.55 ms |    1.0 |
-| `shortest_path()`                      | sparse   | 0.07 ms | 0.13 ms | 0.45 ms |  1.75 ms | 7.72 ms |    1.1 |
-| `shortest_path_length()`               | sparse   | 0.02 ms | 0.02 ms | 0.03 ms |  0.06 ms | 0.08 ms |      – |
-| `single_source_all_shortest_paths()`   | sparse   | 0.47 ms | 2.70 ms | 12.6 ms |  58.6 ms |  296 ms |    1.2 |
-| `single_source_shortest_path()`        | sparse   | 0.63 ms | 2.88 ms | 14.6 ms |  66.5 ms |  355 ms |    1.2 |
-| `single_source_shortest_path_length()` | sparse   | 0.16 ms | 0.53 ms | 2.21 ms |  9.68 ms | 52.4 ms |    1.2 |
-| `single_target_shortest_path()`        | sparse   | 0.25 ms | 1.21 ms | 5.74 ms |  25.7 ms |  128 ms |    1.2 |
-| `single_target_shortest_path_length()` | sparse   | 0.17 ms | 0.70 ms | 2.91 ms |  12.8 ms | 64.5 ms |    1.2 |
+| Method                                 | Graph    |       250 |   1,000 |   4,000 |   16,000 |  64,000 | Growth |
+| :------------------------------------- | :------- | --------: | ------: | ------: | -------: | ------: | -----: |
+| `ada_star_search()`                    | sparse   |   0.18 ms | 0.60 ms | 3.24 ms |  17.3 ms | 75.1 ms |    1.1 |
+| `all_pairs_all_shortest_paths()`       | sparse   |    131 ms |  3.61 s |         |          |         |    2.4 |
+| `all_pairs_shortest_path()`            | sparse   |   17.3 ms |  339 ms |  > 8 GB |          |         |    2.1 |
+| `all_pairs_shortest_path_length()`     | sparse   |   8.20 ms |  149 ms |  2.48 s |          |         |    2.0 |
+| `all_shortest_paths()`                 | sparse   |   0.05 ms | 0.16 ms | 0.54 ms |  1.98 ms | 8.12 ms |    1.0 |
+| `alt_heuristic()`                      | sparse   |   0.20 ms | 0.71 ms | 2.41 ms | 10.00 ms | 54.6 ms |    1.2 |
+| `astar_path()`                         | sparse   |   0.07 ms | 0.21 ms | 0.74 ms |  3.11 ms | 18.2 ms |    1.3 |
+| `astar_path_length()`                  | sparse   |   0.07 ms | 0.19 ms | 0.75 ms |  3.17 ms | 16.9 ms |    1.2 |
+| `bellman_ford_shortest_path()`         | sparse   |   0.21 ms | 0.61 ms | 2.41 ms |  11.6 ms | 68.9 ms |    1.3 |
+| `bfs()`                                | sparse   |   1.54 ms | 6.43 ms | 27.9 ms |   117 ms |  696 ms |    1.3 |
+| `bfs_beam_edges()`                     | sparse   |   1.41 ms | 5.75 ms | 25.6 ms |   109 ms |  645 ms |    1.3 |
+| `bfs_edges()`                          | sparse   |   1.27 ms | 5.26 ms | 23.5 ms |  98.2 ms |  569 ms |    1.3 |
+| `bfs_layers()`                         | sparse   |   0.11 ms | 0.43 ms | 1.76 ms |  7.58 ms | 33.4 ms |    1.1 |
+| `bfs_predecessors()`                   | sparse   |   0.08 ms | 0.22 ms | 0.96 ms |  4.07 ms | 18.3 ms |    1.1 |
+| `bfs_successors()`                     | sparse   |   0.07 ms | 0.26 ms | 1.17 ms |  4.63 ms | 24.2 ms |    1.2 |
+| `bfs_tree()`                           | sparse   |   1.52 ms | 6.22 ms | 27.2 ms |   136 ms |  709 ms |    1.2 |
+| `bidirectional_dijkstra()`             | sparse   |   0.04 ms | 0.09 ms | 0.31 ms |  1.16 ms | 4.69 ms |    1.0 |
+| `descendants_at_distance()`            | sparse   |   0.07 ms | 0.22 ms | 0.94 ms |  3.91 ms | 17.1 ms |    1.1 |
+| `dfs()`                                | sparse   |   1.47 ms | 5.94 ms | 25.6 ms |   113 ms |  693 ms |    1.3 |
+| `dfs_edges()`                          | sparse   |   1.23 ms | 5.08 ms | 22.8 ms |  97.7 ms |  571 ms |    1.3 |
+| `dfs_labeled_edges()`                  | sparse   |   1.36 ms | 5.73 ms | 25.9 ms |   128 ms |  672 ms |    1.2 |
+| `dfs_postorder_nodes()`                | sparse   |   0.22 ms | 0.91 ms | 3.69 ms |  15.6 ms | 69.7 ms |    1.1 |
+| `dfs_predecessors()`                   | sparse   |   0.06 ms | 0.22 ms | 0.99 ms |  4.27 ms | 19.3 ms |    1.1 |
+| `dfs_successors()`                     | sparse   |   0.06 ms | 0.28 ms | 1.18 ms |  5.02 ms | 25.4 ms |    1.2 |
+| `dfs_tree()`                           | sparse   |   1.48 ms | 6.03 ms | 28.0 ms |   135 ms |  699 ms |    1.2 |
+| `diameter()`                           | sparse   |   1.82 ms | 34.2 ms |  591 ms |     10 s |         |    2.1 |
+| `eccentricity()`                       | sparse   |   1.90 ms | 35.2 ms |  597 ms |     10 s |         |    2.0 |
+| `edge_bfs()`                           | sparse   |   0.79 ms | 3.58 ms | 14.8 ms |  70.2 ms |  396 ms |    1.2 |
+| `edge_dfs()`                           | sparse   |   0.83 ms | 3.79 ms | 16.6 ms |  78.5 ms |  422 ms |    1.2 |
+| `find_negative_cycle()`                | weighted |   0.27 ms | 4.56 ms | 79.5 ms |   1.44 s |         |    2.1 |
+| `floyd_warshall()`                     | sparse   |   3.81 ms | 61.6 ms |  1.61 s |          |         |    2.4 |
+| `generic_bfs_edges()`                  | sparse   |   1.25 ms | 5.22 ms | 23.5 ms |  99.4 ms |  579 ms |    1.3 |
+| `generic_edge_bfs()`                   | sparse   |   0.75 ms | 3.51 ms | 15.2 ms |  69.8 ms |  348 ms |    1.2 |
+| `girth()`                              | sparse   | < 0.01 ms | 0.02 ms | 0.06 ms |  0.27 ms | 2.40 ms |      – |
+| `goldberg_radzik()`                    | sparse   |   0.28 ms | 1.11 ms | 4.78 ms |  19.4 ms | 88.6 ms |    1.1 |
+| `has_path()`                           | sparse   |   0.01 ms | 0.02 ms | 0.03 ms |  0.05 ms | 0.07 ms |      – |
+| `johnson()`                            | sparse   |   27.3 ms |  405 ms |  > 8 GB |          |         |    1.9 |
+| `k_shortest_paths()`                   | sparse   |   0.25 ms | 1.39 ms | 9.15 ms |  42.7 ms |  324 ms |    1.5 |
+| `mean_distance()`                      | sparse   |   1.60 ms | 30.2 ms |  535 ms |   8.99 s |         |    2.0 |
+| `multi_source_shortest_path()`         | sparse   |   0.41 ms | 1.76 ms | 7.73 ms |  34.2 ms |  194 ms |    1.3 |
+| `multi_source_shortest_path_length()`  | sparse   |   0.17 ms | 0.57 ms | 2.28 ms |  9.27 ms | 54.8 ms |    1.3 |
+| `negative_edge_cycle()`                | sparse   |   0.02 ms | 0.04 ms | 0.10 ms |  0.40 ms | 2.36 ms |      – |
+| `predecessor()`                        | sparse   |   0.32 ms | 1.46 ms | 6.35 ms |  29.5 ms |  148 ms |    1.2 |
+| `radiality()`                          | sparse   |   3.57 ms | 69.5 ms |  1.20 s |          |         |    2.1 |
+| `radius()`                             | sparse   |   1.70 ms | 30.9 ms |  539 ms |   9.01 s |         |    2.0 |
+| `reachability_index()`                 | sparse   |   0.07 ms | 0.19 ms | 0.46 ms |  1.85 ms | 7.55 ms |    1.0 |
+| `shortest_path()`                      | sparse   |   0.07 ms | 0.13 ms | 0.45 ms |  1.75 ms | 7.72 ms |    1.1 |
+| `shortest_path_length()`               | sparse   |   0.02 ms | 0.02 ms | 0.03 ms |  0.06 ms | 0.08 ms |      – |
+| `single_source_all_shortest_paths()`   | sparse   |   0.47 ms | 2.70 ms | 12.6 ms |  58.6 ms |  296 ms |    1.2 |
+| `single_source_shortest_path()`        | sparse   |   0.63 ms | 2.88 ms | 14.6 ms |  66.5 ms |  355 ms |    1.2 |
+| `single_source_shortest_path_length()` | sparse   |   0.16 ms | 0.53 ms | 2.21 ms |  9.68 ms | 52.4 ms |    1.2 |
+| `single_target_shortest_path()`        | sparse   |   0.25 ms | 1.21 ms | 5.74 ms |  25.7 ms |  128 ms |    1.2 |
+| `single_target_shortest_path_length()` | sparse   |   0.17 ms | 0.70 ms | 2.91 ms |  12.8 ms | 64.5 ms |    1.2 |
 
 ### Path Analysis
 
-| Method                   | Graph    |     250 |   1,000 |   4,000 |  16,000 |  64,000 | Growth |
-| :----------------------- | :------- | ------: | ------: | ------: | ------: | ------: | -----: |
-| `count_walks()`          | sparse   | 1.76 ms | 33.1 ms |  585 ms |  > 8 GB |         |    2.1 |
-| `is_simple_path()`       | sparse   | 0.05 ms | 0.18 ms | 0.68 ms | 2.82 ms | 12.6 ms |    1.1 |
-| `random_edge_walk()`     | sparse   | 0.30 ms | 1.10 ms | 3.88 ms | 16.7 ms | 80.2 ms |    1.1 |
-| `random_walk()`          | sparse   | 0.24 ms | 0.89 ms | 3.40 ms | 14.2 ms | 64.6 ms |    1.1 |
-| `topological_sort()`     | dag      | 0.02 ms | 0.06 ms | 0.21 ms | 0.94 ms | 4.58 ms |      – |
-| `transitive_closure()`   | directed | 2.90 ms | 50.6 ms |  813 ms |         |         |    2.0 |
-| `transitive_reduction()` | dag      | 1.12 ms | 17.1 ms |  237 ms |  3.69 s |         |    2.0 |
+| Method                   | Graph    |       250 |   1,000 |   4,000 |  16,000 |  64,000 | Growth |
+| :----------------------- | :------- | --------: | ------: | ------: | ------: | ------: | -----: |
+| `count_walks()`          | sparse   |   1.76 ms | 33.1 ms |  585 ms |  > 8 GB |         |    2.1 |
+| `is_simple_path()`       | sparse   |   0.05 ms | 0.18 ms | 0.68 ms | 2.82 ms | 12.6 ms |    1.1 |
+| `random_edge_walk()`     | sparse   |   0.30 ms | 1.10 ms | 3.88 ms | 16.7 ms | 80.2 ms |    1.1 |
+| `random_walk()`          | sparse   |   0.24 ms | 0.89 ms | 3.40 ms | 14.2 ms | 64.6 ms |    1.1 |
+| `topological_sort()`     | dag      | < 0.01 ms | 0.03 ms | 0.14 ms | 0.63 ms | 3.75 ms |      – |
+| `transitive_closure()`   | directed |   2.90 ms | 50.6 ms |  813 ms |         |         |    2.0 |
+| `transitive_reduction()` | dag      |   1.12 ms | 17.1 ms |  237 ms |  3.69 s |         |    2.0 |
 
 ### Directed Acyclic Graphs
 
@@ -741,7 +741,7 @@ time, 2 for quadratic. The arguments of each call are in `scripts/benchmarks/res
 | `is_d_separator()`                        | dag      | 0.14 ms | 0.65 ms | 5.31 ms | 13.0 ms | 81.6 ms |    1.3 |
 | `is_lowest_common_ancestor()`             | dag      | 0.12 ms | 0.58 ms | 2.63 ms | 12.2 ms | 69.7 ms |    1.3 |
 | `is_minimal_d_separator()`                | dag      | 0.42 ms | 2.04 ms | 8.73 ms | 45.9 ms |  328 ms |    1.4 |
-| `lexicographical_topological_sort()`      | dag      | 0.34 ms | 1.59 ms | 6.55 ms | 30.0 ms |  151 ms |    1.2 |
+| `lexicographical_topological_sort()`      | dag      | 0.34 ms | 1.55 ms | 6.66 ms | 29.5 ms |  148 ms |    1.2 |
 | `lowest_common_ancestor()`                | dag      | 0.04 ms | 0.10 ms | 0.38 ms | 1.47 ms | 5.92 ms |    1.0 |
 | `moral_graph()`                           | directed | 2.93 ms | 13.3 ms | 57.2 ms |  374 ms |  1.95 s |    1.2 |
 | `topological_generations()`               | dag      | 0.11 ms | 0.41 ms | 1.70 ms | 6.90 ms | 32.0 ms |    1.1 |
@@ -800,7 +800,7 @@ time, 2 for quadratic. The arguments of each call are in `scripts/benchmarks/res
 | `motif_census()`       | sparse   |   0.13 ms |   0.42 ms |   1.78 ms |   7.26 ms |   29.5 ms |    1.0 |
 | `motif_significance()` | sparse   |   3.65 ms |   14.5 ms |   60.5 ms |    249 ms |    1.15 s |    1.1 |
 | `triad_type()`         | directed |   0.09 ms |   0.47 ms |   2.15 ms |   10.7 ms |   67.6 ms |    1.3 |
-| `triadic_census()`     | directed |   0.20 ms |   0.65 ms |   2.63 ms |   11.8 ms |   50.3 ms |    1.0 |
+| `triadic_census()`     | directed |   0.19 ms |   0.21 ms |   0.53 ms |   1.32 ms |   4.66 ms |    0.9 |
 | `triads_by_type()`     | directed |    1.78 s |           |           |           |           |      – |
 
 ### Clique Operations
@@ -875,7 +875,7 @@ time, 2 for quadratic. The arguments of each call are in `scripts/benchmarks/res
 | :----------------------------------- | :-------- | ------: | ------: | ------: | ------: | ------: | -----: |
 | `biadjacency_matrix()`               | bipartite | 0.16 ms | 1.21 ms | 12.6 ms |         |         |    1.7 |
 | `bipartite_betweenness_centrality()` | bipartite | 10.4 ms |  165 ms |  2.62 s |         |         |    2.0 |
-| `bipartite_closeness_centrality()`   | bipartite | 1.37 ms | 22.3 ms |  365 ms |  5.87 s |         |    2.0 |
+| `bipartite_closeness_centrality()`   | bipartite | 0.33 ms | 1.43 ms | 14.5 ms |  237 ms |  3.98 s |    2.0 |
 | `bipartite_degree_centrality()`      | bipartite | 0.15 ms | 0.52 ms | 1.99 ms | 8.76 ms | 46.6 ms |    1.2 |
 | `bipartite_projection()`             | bipartite | 2.55 ms | 12.6 ms | 52.0 ms |  324 ms |  1.60 s |    1.2 |
 | `bipartite_sets()`                   | bipartite | 0.03 ms | 0.12 ms | 0.44 ms | 2.01 ms | 8.95 ms |    1.1 |
@@ -886,7 +886,7 @@ time, 2 for quadratic. The arguments of each call are in `scripts/benchmarks/res
 | `maximal_extendability()`            | bipartite | 15.0 ms |  955 ms | 0.85 ms | 5.27 ms | 34.0 ms |    1.3 |
 | `node_redundancy()`                  | sparse    | 0.62 ms | 2.93 ms | 11.7 ms | 50.4 ms |  250 ms |    1.2 |
 | `robins_alexander_clustering()`      | sparse    | 1.57 ms | 8.15 ms | 32.2 ms |  135 ms |  789 ms |    1.3 |
-| `spectral_bipartivity()`             | sparse    | 8.56 ms |  507 ms |    42 s |         |         |    3.2 |
+| `spectral_bipartivity()`             | sparse    | 2.16 ms | 54.8 ms |  1.71 s |         |         |    2.5 |
 
 ### Seed Module Discovery
 
@@ -964,7 +964,7 @@ time, 2 for quadratic. The arguments of each call are in `scripts/benchmarks/res
 | `automorphism_cosets()`               | sparse | 0.52 ms | 2.58 ms | 15.5 ms |  143 ms |  1.96 s |    1.9 |
 | `canonical_labeling()`                | sparse | 0.18 ms | 0.66 ms | 2.73 ms | 12.2 ms | 53.6 ms |    1.1 |
 | `could_be_isomorphic()`               | sparse | 1.03 ms | 5.56 ms | 22.9 ms | 96.1 ms |  514 ms |    1.2 |
-| `find_isomorphism()`                  | sparse | 0.67 ms | 2.85 ms | 12.1 ms | 55.9 ms |  417 ms |    1.5 |
+| `find_isomorphism()`                  | sparse | 0.52 ms | 2.07 ms | 9.05 ms | 40.8 ms |  247 ms |    1.3 |
 | `is_subgraph_isomorphic()`            | sparse | 0.10 ms | 0.32 ms | 1.36 ms | 5.64 ms | 42.9 ms |    1.5 |
 | `largest_common_subgraph()`           | sparse | 0.19 ms | 0.65 ms | 2.55 ms | 10.7 ms | 61.0 ms |    1.3 |
 | `subgraph_isomorphisms()`             | sparse | 0.24 ms | 0.78 ms | 3.17 ms | 13.8 ms | 84.5 ms |    1.3 |
@@ -1024,17 +1024,17 @@ time, 2 for quadratic. The arguments of each call are in `scripts/benchmarks/res
 | `all_pairs_node_connectivity()` | sparse   |    1.67 s |           |           |           |           |      – |
 | `articulation_points()`         | sparse   |   0.03 ms |   0.07 ms |   0.28 ms |   1.24 ms |   7.99 ms |    1.3 |
 | `average_node_connectivity()`   | sparse   |    1.69 s |           |           |           |           |      – |
-| `barycenter()`                  | sparse   |   0.48 ms |   5.72 ms |   97.8 ms |    1.83 s |           |    2.1 |
+| `barycenter()`                  | sparse   |   0.30 ms |   1.66 ms |   24.3 ms |    452 ms |    7.78 s |    2.1 |
 | `biconnected_components()`      | sparse   |   0.14 ms |   0.49 ms |   1.96 ms |   8.33 ms |   38.7 ms |    1.1 |
 | `boundary_expansion()`          | sparse   |   0.11 ms |   0.37 ms |   1.41 ms |   5.80 ms |   26.9 ms |    1.1 |
-| `center()`                      | sparse   |   2.08 ms |   37.4 ms |    657 ms |      11 s |           |    2.0 |
+| `center()`                      | sparse   |   0.30 ms |   1.81 ms |   24.9 ms |    458 ms |    7.82 s |    2.0 |
 | `chain_decomposition()`         | sparse   |   0.55 ms |   2.43 ms |   10.1 ms |   43.3 ms |    185 ms |    1.0 |
 | `cohesion()`                    | sparse   |   56.1 ms |    1.33 s |           |           |           |    2.3 |
 | `conductance()`                 | sparse   |   0.23 ms |   0.86 ms |   3.62 ms |   15.7 ms |   78.6 ms |    1.2 |
 | `cut_size()`                    | sparse   |   0.24 ms |   0.85 ms |   3.60 ms |   15.3 ms |   78.8 ms |    1.2 |
 | `density()`                     | sparse   | < 0.01 ms | < 0.01 ms | < 0.01 ms | < 0.01 ms | < 0.01 ms |      – |
 | `edge_boundary()`               | sparse   |   0.25 ms |   0.85 ms |   3.58 ms |   15.4 ms |   78.9 ms |    1.2 |
-| `edge_connectivity()`           | sparse   |   0.07 ms |   0.26 ms |   0.87 ms |   4.67 ms |   16.6 ms |    0.9 |
+| `edge_connectivity()`           | sparse   |   0.04 ms |   0.15 ms |   0.15 ms |   2.31 ms |   3.18 ms |    0.2 |
 | `edge_disjoint_paths()`         | sparse   |   0.06 ms |   0.16 ms |   0.48 ms |   2.03 ms |   10.1 ms |    1.2 |
 | `edge_expansion()`              | sparse   |   0.25 ms |   0.87 ms |   3.59 ms |   15.1 ms |   77.8 ms |    1.2 |
 | `find_cohesive_blocks()`        | sparse   |    151 ms |    3.08 s |           |           |           |    2.2 |
@@ -1071,14 +1071,14 @@ time, 2 for quadratic. The arguments of each call are in `scripts/benchmarks/res
 | Method                                  | Graph    |     250 |   1,000 |   4,000 |  16,000 |  64,000 | Growth |
 | :-------------------------------------- | :------- | ------: | ------: | ------: | ------: | ------: | -----: |
 | `attracting_components()`               | directed | 0.18 ms | 0.67 ms | 1.59 ms | 12.6 ms | 40.5 ms |    0.8 |
-| `count_strongly_connected_components()` | sparse   | 0.02 ms | 0.05 ms | 0.18 ms | 0.86 ms | 4.06 ms |      – |
+| `count_strongly_connected_components()` | sparse   | 0.01 ms | 0.04 ms | 0.15 ms | 0.72 ms | 3.28 ms |      – |
 | `count_weakly_connected_components()`   | sparse   | 0.02 ms | 0.05 ms | 0.20 ms | 0.87 ms | 4.21 ms |      – |
 | `is_attracting_component()`             | directed | 0.09 ms | 0.39 ms | 1.60 ms | 6.66 ms | 37.1 ms |    1.2 |
 | `is_semiconnected()`                    | directed | 0.08 ms | 0.38 ms | 1.68 ms | 6.66 ms | 38.4 ms |    1.3 |
 | `is_strongly_connected()`               | sparse   | 0.02 ms | 0.06 ms | 0.20 ms | 0.84 ms | 4.54 ms |      – |
 | `is_weakly_connected()`                 | sparse   | 0.02 ms | 0.06 ms | 0.20 ms | 0.90 ms | 4.43 ms |      – |
 | `node_connected_component()`            | sparse   | 0.16 ms | 0.75 ms | 3.44 ms | 15.0 ms | 94.0 ms |    1.3 |
-| `strongly_connected_components()`       | sparse   | 0.02 ms | 0.07 ms | 0.26 ms | 1.10 ms | 5.49 ms |    1.2 |
+| `strongly_connected_components()`       | sparse   | 0.02 ms | 0.06 ms | 0.25 ms | 0.99 ms | 4.33 ms |      – |
 | `weakly_connected_components()`         | sparse   | 0.03 ms | 0.09 ms | 0.31 ms | 1.32 ms | 5.85 ms |    1.1 |
 
 ### Graph Type Conversions
@@ -1139,7 +1139,7 @@ time, 2 for quadratic. The arguments of each call are in `scripts/benchmarks/res
 | :------------------------------- | :----- | ------: | ------: | ------: | ------: | ------: | -----: |
 | `chromatic_number_upper_bound()` | sparse | 0.17 ms | 0.59 ms | 2.33 ms | 9.42 ms | 42.3 ms |    1.1 |
 | `edge_coloring()`                | sparse | 0.05 ms | 0.20 ms | 0.89 ms | 3.80 ms | 18.7 ms |    1.1 |
-| `greedy_color()`                 | sparse | 0.17 ms | 0.58 ms | 2.25 ms | 9.24 ms | 39.3 ms |    1.0 |
+| `greedy_color()`                 | sparse | 0.07 ms | 0.25 ms | 0.90 ms | 3.12 ms | 12.3 ms |    1.0 |
 | `is_valid_coloring()`            | sparse | 0.02 ms | 0.07 ms | 0.23 ms | 0.95 ms | 4.55 ms |      – |
 | `is_valid_edge_coloring()`       | sparse | 0.14 ms | 0.76 ms | 3.57 ms | 17.1 ms | 81.0 ms |    1.1 |
 
@@ -1225,17 +1225,17 @@ time, 2 for quadratic. The arguments of each call are in `scripts/benchmarks/res
 
 ### Assortativity
 
-| Method                                     | Graph  |       250 |     1,000 |   4,000 |  16,000 |  64,000 | Growth |
-| :----------------------------------------- | :----- | --------: | --------: | ------: | ------: | ------: | -----: |
-| `assortativity()`                          | sparse |   0.02 ms |   0.09 ms | 0.30 ms | 1.40 ms | 13.4 ms |    1.6 |
-| `assortativity_degree()`                   | sparse | < 0.01 ms | < 0.01 ms | 0.02 ms | 0.07 ms | 0.31 ms |      – |
-| `assortativity_nominal()`                  | sparse |   0.05 ms |   0.20 ms | 0.73 ms | 3.33 ms | 23.6 ms |    1.4 |
-| `attribute_mixing_dict()`                  | sparse |   0.27 ms |   1.16 ms | 4.93 ms | 20.2 ms |  101 ms |    1.2 |
-| `attribute_mixing_matrix()`                | sparse |   0.28 ms |   1.22 ms | 5.03 ms | 20.5 ms |  102 ms |    1.2 |
-| `average_degree_connectivity()`            | sparse |   0.04 ms |   0.09 ms | 0.35 ms | 1.38 ms | 6.56 ms |    1.1 |
-| `degree_mixing_dict()`                     | sparse |   0.07 ms |   0.17 ms | 0.67 ms | 2.76 ms | 12.1 ms |    1.1 |
-| `degree_mixing_matrix()`                   | sparse |   0.08 ms |   0.18 ms | 0.71 ms | 2.79 ms | 12.1 ms |    1.1 |
-| `degree_pearson_correlation_coefficient()` | sparse |   0.08 ms |   0.17 ms | 0.71 ms | 2.75 ms | 12.1 ms |    1.1 |
+| Method                                     | Graph  |       250 |   1,000 |   4,000 |  16,000 |  64,000 | Growth |
+| :----------------------------------------- | :----- | --------: | ------: | ------: | ------: | ------: | -----: |
+| `assortativity()`                          | sparse |   0.02 ms | 0.06 ms | 0.22 ms | 1.16 ms | 10.2 ms |    1.6 |
+| `assortativity_degree()`                   | sparse | < 0.01 ms | 0.01 ms | 0.06 ms | 0.24 ms | 1.02 ms |      – |
+| `assortativity_nominal()`                  | sparse |   0.05 ms | 0.20 ms | 0.73 ms | 3.33 ms | 23.6 ms |    1.4 |
+| `attribute_mixing_dict()`                  | sparse |   0.27 ms | 1.16 ms | 4.93 ms | 20.2 ms |  101 ms |    1.2 |
+| `attribute_mixing_matrix()`                | sparse |   0.28 ms | 1.22 ms | 5.03 ms | 20.5 ms |  102 ms |    1.2 |
+| `average_degree_connectivity()`            | sparse |   0.04 ms | 0.09 ms | 0.35 ms | 1.38 ms | 6.56 ms |    1.1 |
+| `degree_mixing_dict()`                     | sparse |   0.07 ms | 0.17 ms | 0.67 ms | 2.76 ms | 12.1 ms |    1.1 |
+| `degree_mixing_matrix()`                   | sparse |   0.08 ms | 0.18 ms | 0.71 ms | 2.79 ms | 12.1 ms |    1.1 |
+| `degree_pearson_correlation_coefficient()` | sparse |   0.08 ms | 0.17 ms | 0.71 ms | 2.75 ms | 12.1 ms |    1.1 |
 
 ### Spectral Analysis
 
@@ -1246,17 +1246,17 @@ time, 2 for quadratic. The arguments of each call are in `scripts/benchmarks/res
 | `algebraic_connectivity()`      | sparse   | 8.57 ms | 11.6 ms | 45.6 ms | 231 ms | 714 ms |    0.8 |
 | `attr_matrix()`                 | sparse   | 0.23 ms | 3.47 ms | 43.9 ms |        |        |    1.8 |
 | `bethe_hessian_matrix()`        | sparse   | 0.70 ms | 14.8 ms |  290 ms |        |        |    2.1 |
-| `bethe_hessian_spectrum()`      | sparse   | 8.01 ms |  460 ms |    39 s |        |        |    3.2 |
+| `bethe_hessian_spectrum()`      | sparse   | 2.77 ms | 56.0 ms |  1.78 s |        |        |    2.5 |
 | `directed_laplacian_matrix()`   | directed | 6.49 ms |  172 ms |  7.75 s |        |        |    2.7 |
 | `fiedler_vector()`              | sparse   | 8.66 ms | 12.5 ms | 48.2 ms | 245 ms | 777 ms |    0.8 |
 | `incidence_matrix()`            | sparse   | 0.94 ms | 15.9 ms |  326 ms |        |        |    2.2 |
-| `kemeny_constant()`             | sparse   | 8.07 ms |  464 ms |    39 s |        |        |    3.2 |
+| `kemeny_constant()`             | sparse   | 2.32 ms | 57.0 ms |  1.78 s |        |        |    2.5 |
 | `laplacian_matrix()`            | sparse   | 0.95 ms | 12.0 ms |  282 ms |        |        |    2.3 |
 | `laplacian_spectrum()`          | sparse   | 8.59 ms | 21.6 ms | 84.3 ms | 418 ms | 1.50 s |    0.9 |
 | `magnetic_laplacian_matrix()`   | directed | 0.98 ms | 14.4 ms |  313 ms |        |        |    2.2 |
 | `magnetic_spectrum()`           | directed | 32.8 ms |  1.99 s |         |        |        |    3.0 |
 | `modularity_matrix()`           | sparse   | 0.63 ms | 11.5 ms |  294 ms |        |        |    2.3 |
-| `modularity_spectrum()`         | sparse   | 7.93 ms |  462 ms |    39 s |        |        |    3.2 |
+| `modularity_spectrum()`         | sparse   | 2.43 ms | 57.6 ms |  1.79 s |        |        |    2.5 |
 | `normalized_laplacian_matrix()` | sparse   | 0.70 ms | 11.1 ms |  301 ms |        |        |    2.4 |
 | `spectral_bisection()`          | sparse   | 8.69 ms | 12.2 ms | 48.0 ms | 242 ms | 752 ms |    0.8 |
 | `spectral_ordering()`           | sparse   | 8.57 ms | 11.7 ms | 46.8 ms | 237 ms | 738 ms |    0.8 |
@@ -1265,19 +1265,19 @@ time, 2 for quadratic. The arguments of each call are in `scripts/benchmarks/res
 
 | Method                | Graph  |     250 |   1,000 |   4,000 |  16,000 |  64,000 | Growth |
 | :-------------------- | :----- | ------: | ------: | ------: | ------: | ------: | -----: |
-| `global_efficiency()` | sparse | 3.52 ms | 57.3 ms |  958 ms |    16 s |         |    2.0 |
+| `global_efficiency()` | sparse | 0.28 ms | 1.74 ms | 25.8 ms |  477 ms |  8.11 s |    2.0 |
 | `local_efficiency()`  | sparse | 0.10 ms | 0.38 ms | 1.54 ms | 6.62 ms | 27.6 ms |    1.0 |
 
 ### Distance Metrics
 
 | Method                         | Graph  |     250 |   1,000 |   4,000 |  16,000 |  64,000 | Growth |
 | :----------------------------- | :----- | ------: | ------: | ------: | ------: | ------: | -----: |
-| `estrada_index()`              | sparse | 7.89 ms |  461 ms |    39 s |         |         |    3.2 |
-| `hyper_wiener_index()`         | sparse | 2.97 ms | 51.6 ms |  917 ms |    16 s |         |    2.1 |
+| `estrada_index()`              | sparse | 2.25 ms | 55.2 ms |  1.70 s |         |         |    2.5 |
+| `hyper_wiener_index()`         | sparse | 0.30 ms | 1.78 ms | 26.0 ms |  481 ms |  8.28 s |    2.1 |
 | `kirchhoff_index()`            | sparse | 1.12 ms | 12.1 ms |  233 ms |  9.24 s |         |    2.7 |
 | `resistance_distance()`        | sparse | 0.13 ms | 0.57 ms | 2.61 ms | 12.5 ms | 62.1 ms |    1.2 |
 | `resistance_distance_matrix()` | sparse | 8.69 ms |  168 ms |  4.75 s |         |         |    2.4 |
-| `wiener_index()`               | sparse | 2.99 ms | 53.2 ms |  967 ms |    17 s |         |    2.1 |
+| `wiener_index()`               | sparse | 0.24 ms | 1.75 ms | 25.8 ms |  477 ms |  8.17 s |    2.0 |
 
 ### Not timed
 
