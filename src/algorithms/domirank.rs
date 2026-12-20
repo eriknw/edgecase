@@ -54,12 +54,17 @@ pub fn domirank(
     }
     if epsilon <= 0.0 {
         return Err(pyo3::exceptions::PyValueError::new_err(
-            "epsilon must be positive (epsilon > 0)",
+            "tol must be positive (tol > 0)",
+        ));
+    }
+    if patience == 0 {
+        return Err(pyo3::exceptions::PyValueError::new_err(
+            "patience must be at least 1",
         ));
     }
     if patience * 3 > max_iter {
         return Err(pyo3::exceptions::PyValueError::new_err(
-            "max_iter must be > 3 * patience",
+            "max_iter must be at least 3 * patience",
         ));
     }
 
@@ -312,5 +317,8 @@ mod tests {
 
         // Invalid patience/max_iter ratio
         assert!(domirank(&graph, None, 0.95, 0.1, 1e-5, 10, 10, 50).is_err());
+
+        // No patience (it divides max_iter)
+        assert!(domirank(&graph, None, 0.95, 0.1, 1e-5, 0, 0, 50).is_err());
     }
 }
