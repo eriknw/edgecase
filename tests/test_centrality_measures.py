@@ -1680,6 +1680,18 @@ class TestCurrentFlowVariants:
             ref = nx.current_flow_betweenness_centrality_subset(U, list(U), list(U), weight=None)
             assert _lab(g, full) == pytest.approx(ref)
 
+    def test_empty_subsets_carry_no_current(self):
+        _, g, gw = next(_connected_cases())
+        for graph in (g, gw):
+            a = _ids(graph, [0])
+            for S, T in (([], []), (a, []), ([], a)):
+                nodes = graph.current_flow_betweenness_centrality_subset(S, T, return_dict=True)
+                edges = graph.edge_current_flow_betweenness_centrality_subset(
+                    S, T, return_dict=True
+                )
+                assert set(nodes.values()) == {0.0}
+                assert set(edges.values()) == {0.0}
+
     def test_approximation(self):
         for U, g, gw in _connected_cases():
             for graph in (g, gw):
