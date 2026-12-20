@@ -1622,15 +1622,18 @@ pub struct NxWlGraph {
 #[pymethods]
 impl NxWlGraph {
     /// Arcs `src[i] -> dst[i]` (node IDs `1..=n`; both ways for an undirected edge) with an
-    /// optional per-arc edge label (`str` of the edge attribute)
+    /// optional per-arc edge label (`str` of the edge attribute). A directed graph's labels
+    /// are prefixed with `s_` and `p_` unless `labeled_directions` is false, as NetworkX 3.7
+    /// leaves them when there are edge labels
     #[new]
-    #[pyo3(signature = (n, src, dst, directed, edge_labels=None))]
+    #[pyo3(signature = (n, src, dst, directed, edge_labels=None, labeled_directions=true))]
     fn new(
         n: usize,
         src: Vec<u64>,
         dst: Vec<u64>,
         directed: bool,
         edge_labels: Option<Vec<String>>,
+        labeled_directions: bool,
     ) -> PyResult<Self> {
         if src.len() != dst.len() || edge_labels.as_ref().is_some_and(|e| e.len() != src.len()) {
             return Err(pyo3::exceptions::PyValueError::new_err(
@@ -1640,12 +1643,17 @@ impl NxWlGraph {
         let src = positions_of(src, n)?;
         let dst = positions_of(dst, n)?;
         let label = |i: usize| edge_labels.as_ref().map_or(String::new(), |e| e[i].clone());
+        let (s, p) = if labeled_directions || edge_labels.is_none() {
+            ("s_", "p_")
+        } else {
+            ("", "")
+        };
         let mut succ: Vec<Vec<(usize, String)>> = vec![Vec::new(); n];
         let mut pred: Vec<Vec<(usize, String)>> = vec![Vec::new(); n];
         for i in 0..src.len() {
             if directed {
-                succ[src[i]].push((dst[i], format!("s_{}", label(i))));
-                pred[dst[i]].push((src[i], format!("p_{}", label(i))));
+                succ[src[i]].push((dst[i], format!("{s}{}", label(i))));
+                pred[dst[i]].push((src[i], format!("{p}{}", label(i))));
             } else {
                 succ[src[i]].push((dst[i], label(i)));
             }
