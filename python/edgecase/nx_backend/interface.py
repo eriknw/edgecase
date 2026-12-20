@@ -7,6 +7,7 @@ import os
 from edgecase.nx_backend import algorithms as _algorithms  # noqa: F401 (registers them)
 from edgecase.nx_backend.graph import EdgecaseGraph, from_networkx, to_networkx
 from edgecase.nx_backend.registry import algorithms
+from edgecase.nx_backend.versions import UNSUPPORTED
 
 __all__ = ["BackendInterface", "backend_interface"]
 
@@ -96,6 +97,8 @@ class BackendInterface:
         mark_tests(items)
 
     def can_run(self, name, args, kwargs):
+        if UNSUPPORTED:
+            return UNSUPPORTED
         func = algorithms.get(name)
         if func is not None:
             return func.can_run(*args, **kwargs)
