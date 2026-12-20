@@ -36,14 +36,16 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Any, Optional
 
-from lightrag.base import BaseGraphStorage
-from lightrag.kg import STORAGE_ENV_REQUIREMENTS, STORAGE_IMPLEMENTATIONS, STORAGES
-from lightrag.types import KnowledgeGraph, KnowledgeGraphEdge, KnowledgeGraphNode
-from lightrag.utils import logger, validate_workspace
-
+from edgecase._extras import needs_extra
 from edgecase.graph import Graph
 from edgecase.io import _upsert_knowledge, from_parquet, to_parquet
 from edgecase.steps import KIND_REMOVE, StepDelta
+
+with needs_extra("edgecase.integrations.lightrag", "lightrag"):
+    from lightrag.base import BaseGraphStorage
+    from lightrag.kg import STORAGE_ENV_REQUIREMENTS, STORAGE_IMPLEMENTATIONS, STORAGES
+    from lightrag.types import KnowledgeGraph, KnowledgeGraphEdge, KnowledgeGraphNode
+    from lightrag.utils import logger, validate_workspace
 
 __all__ = ["EdgeCaseGraphStorage", "register"]
 
