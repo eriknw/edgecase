@@ -40,12 +40,7 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from htmltools import HTMLDependency, Tag, div
-from shiny.input_handler import input_handlers
-from shiny.module import resolve_id
-from shiny.render.renderer import Renderer
-from shiny.session import Session, require_active_session
-
+from edgecase._extras import needs_extra
 from edgecase.svg_renderer import (
     STATES,
     _app_html,
@@ -54,6 +49,13 @@ from edgecase.svg_renderer import (
     _app_value,
     _runtime_file,
 )
+
+with needs_extra("edgecase.shiny", "shiny"):
+    from htmltools import HTMLDependency, Tag, div
+    from shiny.input_handler import input_handlers
+    from shiny.module import resolve_id
+    from shiny.render.renderer import Renderer
+    from shiny.session import Session, require_active_session
 
 __all__ = ["output_graph", "render_graph", "update_graph"]
 
