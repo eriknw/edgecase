@@ -24,14 +24,16 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from langchain_neo4j.graphs.graph_document import GraphDocument
-from langchain_neo4j.graphs.graph_store import GraphStore
-from neo4j_graphrag.schema import format_schema
-
+from edgecase._extras import needs_extra
 from edgecase.cypher import labels_of
 from edgecase.graph import Graph
 from edgecase.integrations._common import _sanitized
 from edgecase.io import _field, from_graph_documents
+
+with needs_extra("edgecase.integrations.langchain", "langchain"):
+    from langchain_neo4j.graphs.graph_document import GraphDocument
+    from langchain_neo4j.graphs.graph_store import GraphStore
+    from neo4j_graphrag.schema import format_schema
 
 __all__ = ["EdgeCaseGraph"]
 
