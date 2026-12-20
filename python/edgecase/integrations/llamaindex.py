@@ -29,24 +29,26 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any, Optional
 
-from llama_index.core.graph_stores.types import (
-    TRIPLET_SOURCE_KEY,
-    ChunkNode,
-    EntityNode,
-    LabelledNode,
-    PropertyGraphStore,
-    Relation,
-    Triplet,
-)
-from llama_index.core.vector_stores.types import VectorStoreQuery
-from llama_index.core.vector_stores.utils import build_metadata_filter_fn
-
 from edgecase import vectors as _vectors
+from edgecase._extras import needs_extra
 from edgecase.cypher import labels_of
 from edgecase.graph import Graph
 from edgecase.integrations._common import _sanitized
 from edgecase.io import _merge_types, _upsert_knowledge
 from edgecase.steps import KIND_REMOVE, StepDelta
+
+with needs_extra("edgecase.integrations.llamaindex", "llamaindex"):
+    from llama_index.core.graph_stores.types import (
+        TRIPLET_SOURCE_KEY,
+        ChunkNode,
+        EntityNode,
+        LabelledNode,
+        PropertyGraphStore,
+        Relation,
+        Triplet,
+    )
+    from llama_index.core.vector_stores.types import VectorStoreQuery
+    from llama_index.core.vector_stores.utils import build_metadata_filter_fn
 
 __all__ = ["EdgeCaseGraphStore"]
 
