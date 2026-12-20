@@ -198,6 +198,10 @@ fn grounded_columns(
             .map(|&s| c.column(s).iter().copied().collect())
             .collect())
     };
+    // Empty sources or targets ask for no columns
+    if nodes.is_empty() {
+        return Ok(Vec::new());
+    }
     if n <= 1 || nodes.len() * 8 > n {
         return dense();
     }
