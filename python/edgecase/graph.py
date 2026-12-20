@@ -51022,11 +51022,11 @@ class Graph:
 
         Degree assortativity measured as the Pearson correlation between the degrees of the two
         endpoints over all edges (Newman, 2002): positive when hubs link to hubs, negative when
-        hubs link to low-degree nodes. On an undirected graph this equals
-        `assortativity_degree()`; the directed `source_mode=`/`target_mode=` options choose
-        which degree of the source and target to correlate (for example, out-degree of the
-        source against in-degree of the target). Matches NetworkX's
-        `degree_pearson_correlation_coefficient()`.
+        hubs link to low-degree nodes. On an undirected graph without weights this equals
+        `assortativity_degree()`, which counts edges whatever their weights; the directed
+        `source_mode=`/`target_mode=` options choose which degree of the source and target to
+        correlate (for example, out-degree of the source against in-degree of the target).
+        Matches NetworkX's `degree_pearson_correlation_coefficient()`.
 
         Parameters
         ----------
@@ -72875,7 +72875,8 @@ class Graph:
         patience
             Number of steps between convergence checks. Defaults to `10`. At each check the solver
             tests for convergence and stops early, flagging divergence, if the largest update has
-            grown at three consecutive checks. Must satisfy `max_iter >= 3 * patience`.
+            grown at three consecutive checks. Must be at least `1`, with
+            `max_iter >= 3 * patience`.
         max_depth
             Maximum bisection steps for finding smallest eigenvalue (when auto-computing sigma).
             Defaults to `50`. Each step runs the iterative solver once, so lower values speed up
@@ -72907,8 +72908,8 @@ class Graph:
         Raises
         ------
         ValueError
-            If `method=` is not `"iterative"`, `alpha=` <= `0`, `tol=` <= `0`, or
-            `max_iter=` < `3 * patience`.
+            If `method=` is not `"iterative"`, `alpha=` <= `0`, `tol=` <= `0`, `patience=` < `1`,
+            or `max_iter=` < `3 * patience`.
 
         Warns
         -----
