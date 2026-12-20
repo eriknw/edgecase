@@ -21,9 +21,7 @@ from __future__ import annotations
 
 from typing import Any
 
-import panel as pn
-import param
-
+from edgecase._extras import needs_extra
 from edgecase.svg_renderer import (
     STATES,
     _app_html,
@@ -32,6 +30,10 @@ from edgecase.svg_renderer import (
     _app_value,
     _runtime_file,
 )
+
+with needs_extra("edgecase.panel", "panel"):
+    import panel as pn
+    import param
 
 __all__ = ["GraphPane"]
 
