@@ -1,9 +1,10 @@
 name: Release
 
-# Pushing a `v*` tag builds the wheels and the sdist with the tag's version (v0.2.0 makes
-# 0.2.0), publishes them to PyPI and drafts a GitHub release. The test suite doesn't run here:
-# the Release dry run workflow runs it against the same build beforehand, so this only checks
-# that each wheel installs and imports with the right version.
+# A `v*` tag builds the wheels and the sdist with the tag's version (v0.2.0 makes 0.2.0),
+# publishes them to PyPI and attaches them to the GitHub release. The tag can come from
+# publishing a release in GitHub's interface, or be pushed from Git, which drafts the release.
+# The test suite doesn't run here: the Release dry run workflow runs it against the same build
+# beforehand, so this only checks that each wheel installs and imports with the right version.
 on:
   push:
     tags: ["v*"]
@@ -58,7 +59,7 @@ jobs:
           password: ${{ secrets.PYPI_API_TOKEN }}
 
   github-release:
-    name: Draft the GitHub release
+    name: Attach the files to the GitHub release
     needs: publish-pypi
     runs-on: ubuntu-latest
     permissions:
@@ -70,15 +71,20 @@ jobs:
           path: dist
           merge-multiple: true
 
-      # A draft, so the notes can be written before it goes public (the docs changelog is
-      # built from the published releases)
-      - name: Create the draft release
+      # A release published in GitHub's interface makes the tag, and so is already there: the
+      # files are added to it. A tag pushed from Git gets a draft release, so the notes can be
+      # written before it goes public (the docs changelog is built from the published releases)
+      - name: Attach the files, or draft the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/* \
-            --repo "$GITHUB_REPOSITORY" \
-            --verify-tag \
-            --draft \
-            --title "$GITHUB_REF_NAME" \
-            --generate-notes
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --verify-tag \
+              --draft \
+              --title "$GITHUB_REF_NAME" \
+              --generate-notes
+          fi
