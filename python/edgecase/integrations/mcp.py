@@ -38,15 +38,18 @@ from functools import wraps
 from typing import Annotated, Any, Literal, Optional, Sequence, Union
 
 import polars as pl
-from mcp.server.mcpserver import MCPServer
-from mcp.server.mcpserver.exceptions import ToolError
-from mcp.types import CallToolResult, TextContent, ToolAnnotations
-from pydantic import Field
 
 from edgecase import datasets
+from edgecase._extras import needs_extra
 from edgecase.graph import Graph, _report_texts
 from edgecase.integrations._common import _sanitized
 from edgecase.io import from_parquet, load_kg
+
+with needs_extra("edgecase.integrations.mcp", "mcp"):
+    from mcp.server.mcpserver import MCPServer
+    from mcp.server.mcpserver.exceptions import ToolError
+    from mcp.types import CallToolResult, TextContent, ToolAnnotations
+    from pydantic import Field
 
 __all__ = ["make_server", "main"]
 
