@@ -22,8 +22,7 @@ from __future__ import annotations
 import hashlib
 from typing import Any, Callable, Dict, Optional
 
-import streamlit as st
-
+from edgecase._extras import needs_extra
 from edgecase.svg_renderer import (
     STATES,
     _app_html,
@@ -32,6 +31,9 @@ from edgecase.svg_renderer import (
     _app_value,
     _runtime_js,
 )
+
+with needs_extra("edgecase.streamlit", "streamlit"):
+    import streamlit as st
 
 __all__ = ["st_graph"]
 
