@@ -188,6 +188,13 @@ class TestDomiRankParameters:
         assert len(result1) == 3
         assert len(result2) == 3
 
+    def test_zero_patience(self):
+        """Test patience=0 raises error rather than dividing by zero."""
+        g = _build_graph([("A", "B")])
+
+        with pytest.raises(ValueError, match="patience must be at least 1"):
+            g.domirank_centrality(patience=0, max_iter=0)
+
     def test_invalid_method(self):
         """Test invalid method raises error."""
         g = _build_graph([("A", "B")])
