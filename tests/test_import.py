@@ -98,3 +98,28 @@ def test_only_the_base_install():
         for dist in distributions.get(module, [])
     }
     assert used - {"edgecase"} <= base_install()
+
+
+# each module that needs an extra, the extra, and the first module of its framework it imports
+NEEDS_EXTRA = [
+    ("edgecase.shiny", "shiny", "htmltools"),
+    ("edgecase.streamlit", "streamlit", "streamlit"),
+    ("edgecase.panel", "panel", "panel"),
+    ("edgecase.solara", "solara", "solara"),
+    ("edgecase.integrations.langchain", "langchain", "langchain_neo4j.graphs.graph_document"),
+    ("edgecase.integrations.lightrag", "lightrag", "lightrag.base"),
+    ("edgecase.integrations.llamaindex", "llamaindex", "llama_index.core.graph_stores.types"),
+    ("edgecase.integrations.mcp", "mcp", "mcp.server.mcpserver"),
+]
+
+
+@pytest.mark.parametrize(("module", "extra", "framework"), NEEDS_EXTRA)
+def test_missing_framework_names_the_extra(monkeypatch, module, extra, framework):
+    import importlib
+
+    # None in sys.modules makes importing the framework fail as if it weren't installed
+    monkeypatch.setitem(sys.modules, framework, None)
+    monkeypatch.delitem(sys.modules, module, raising=False)
+    package = framework.split(".")[0]
+    with pytest.raises(ModuleNotFoundError, match=rf"needs {package}, .*edgecase\[{extra}\]"):
+        importlib.import_module(module)
