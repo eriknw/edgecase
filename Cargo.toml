@@ -61,7 +61,8 @@ opt-level = 3
 lto = "fat"
 codegen-units = 1
 strip = true
-panic = "abort"  # Remove panic unwinding code for better performance
+# Panics unwind (no `panic = "abort"`), so that a bug raises PanicException in Python instead of
+# ending the process, and with it the user's notebook kernel
 
 [profile.dev]
 opt-level = 0
