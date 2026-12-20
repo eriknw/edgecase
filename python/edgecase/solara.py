@@ -24,8 +24,7 @@ from __future__ import annotations
 
 from typing import Any, Callable, Optional
 
-import solara
-
+from edgecase._extras import needs_extra
 from edgecase.svg_renderer import (
     STATES,
     _app_html,
@@ -34,6 +33,9 @@ from edgecase.svg_renderer import (
     _app_value,
     _widget_class,
 )
+
+with needs_extra("edgecase.solara", "solara"):
+    import solara
 
 __all__ = ["GraphView"]
 
