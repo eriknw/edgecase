@@ -7823,8 +7823,7 @@ class Graph:
         whichever way it runs, and a parallel edge as often as it runs, while self-loops are left
         out. These are the cores that `plot(reduce="core")` draws, so the core that the profile
         shows to have a given size is the one that `reduce={"to": "core", "k": ...}` draws.
-        `coreness()` differs on graphs with self-loops, which it counts, and on directed graphs,
-        whose cores it finds by out-degree.
+        `coreness()` differs only on graphs with self-loops, which it counts.
 
         Parameters
         ----------
