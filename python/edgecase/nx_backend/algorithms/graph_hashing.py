@@ -6,6 +6,10 @@ Python's `hashlib`, as NetworkX does, so the hashes are NetworkX's, warnings inc
 Hashing dominates the time, so this is only modestly faster than NetworkX (Measured: about
 1.2x on an already converted graph of 20,000 nodes); automatic dispatch therefore uses it
 only for converted graphs.
+
+NetworkX after 3.7 prefixes a directed graph's edge labels with their directions, and words
+its warning for directed graphs to say so; the hashes and the warnings are those of the
+NetworkX installed.
 """
 
 from __future__ import annotations
@@ -15,8 +19,11 @@ from collections import Counter
 from hashlib import blake2b
 
 from edgecase.nx_backend.registry import networkx_algorithm
+from edgecase.nx_backend.versions import NETWORKX
 
 __all__ = ["weisfeiler_lehman_graph_hash", "weisfeiler_lehman_subgraph_hashes"]
+
+_LABELED_DIRECTIONS = NETWORKX >= (3, 7, 1)
 
 
 def _hash_label(label, digest_size):
@@ -47,16 +54,22 @@ def _init_node_labels(G, edge_attr, node_attr):
     return [str(d) for d in _degrees(G, None, "all")]
 
 
-def _warn_directed(G, version="version v3.5"):
+def _warn_directed(G, version="version v3.5", bugfix=" to track in and out edges separately"):
     # (NetworkX words the two functions' warnings slightly differently)
-    if G.is_directed():
-        warnings.warn(
+    if not G.is_directed():
+        return
+    if _LABELED_DIRECTIONS:
+        message = (
             f"The hashes produced for directed graphs changed in {version}"
             " to track in and out edges separately, and in version 3.8 to include"
-            " direction prefixes when edge_attr is used (see documentation).",
-            UserWarning,
-            stacklevel=4,
+            " direction prefixes when edge_attr is used (see documentation)."
         )
+    else:
+        message = (
+            f"The hashes produced for directed graphs changed in {version}"
+            f" due to a bugfix{bugfix} (see documentation)."
+        )
+    warnings.warn(message, UserWarning, stacklevel=4)
 
 
 def _wl_graph(G, edge_attr):
@@ -69,7 +82,7 @@ def _wl_graph(G, edge_attr):
         if any(v is MISSING for v in values):
             raise KeyError(edge_attr)
         edge_labels = [str(v) for v in values]
-    return NxWlGraph(len(G.nodes), G.src, G.dst, G.is_directed(), edge_labels)
+    return NxWlGraph(len(G.nodes), G.src, G.dst, G.is_directed(), edge_labels, _LABELED_DIRECTIONS)
 
 
 @networkx_algorithm(linear_time=True)
@@ -98,7 +111,7 @@ def weisfeiler_lehman_subgraph_hashes(
     digest_size=16,
     include_initial_labels=False,
 ):
-    _warn_directed(G, "v3.5")
+    _warn_directed(G, "v3.5", bugfix="")
     if iterations <= 0:
         raise ValueError("The WL algorithm requires that `iterations` be positive")
     labels = _init_node_labels(G, edge_attr, node_attr)
